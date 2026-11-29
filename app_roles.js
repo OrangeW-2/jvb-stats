@@ -13,7 +13,8 @@
     rallies: r[5], act: r[6], dumps: r[7], sum_delta: r[8], s_eff_raw: r[9],
     s_eff: (100 * r[8]) / (r[6] + 40), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
     att_pct: r[13], err_pct: r[14], tm_hit: r[15], tm_att: r[16],
-    box_ast_pct: r[17], box_ast: r[18], box_sets: r[19], vpm: r[20], dump_epa: r[21]
+    box_ast_pct: r[17], box_ast: r[18], box_sets: r[19], vpm: r[20], dump_epa: r[21],
+    blk_epa: r[22], blk_n: r[23]
   })) : [];
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
@@ -21,7 +22,7 @@
     rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_raw: r[10],
     l_eff: (100 * r[9]) / (r[6] + 40), l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
     fc_share: r[14], fc_per_r: r[15], in_sys: r[16], clean: r[17], err_pct: r[18], sc_pct: r[19],
-    blk_epa: r[20], blk_n: r[21], d_vpm: r[22]
+    d_vpm: r[20]
   })) : [];
 
   // Attach qualified role efficiency metrics onto main scatter player objects
@@ -390,7 +391,7 @@
       xLabel: "Setting workload (set + dump actions / rally)",
       yLabel: `S-Eff (pts / 100 set acts, m=${state.rSM})`,
       selIdx: state.rSSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} dmp) · Att%: ${fmt(p.att_pct, 1)}%`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} dmp) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
     });
 
@@ -415,7 +416,9 @@
         ["Attackable% / Err%", `${fmt(p.att_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Box Ast/Set", p.box_ast_pct !== null ? `${fmt(p.box_ast_pct, 1)}% (${p.box_ast}/${p.box_sets})` : "-", ""],
         ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
-        ["Dump EPA / VPM", `${fmt(p.dump_epa, 1, true)} / ${fmt(p.vpm, 1, true)}`, ""]
+        ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
+        ["Dump EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
+        ["Overall VPM", fmt(p.vpm, 1, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-s-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
     const btn = document.getElementById("r-s-open-prof");
@@ -433,6 +436,7 @@
       { k: "err_pct", lbl: "Err%", tip: "Direct terminal set or dump error rate" },
       { k: "tm_hit", lbl: "TmHit%", tip: "Teammate TrueHit% immediately after player's set" },
       { k: "box_ast_pct", lbl: "Ast/Set", tip: "Box-score assist conversion % (>=10 box sets)" },
+      { k: "blk_epa", lbl: "BlkEPA", tip: "Front-row block Markov EPA per 100 rallies (secondary setter role)" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-setter-tbl-head", "r-setter-tbl-body", list, cols, state.rSSort, state.rSSel,
@@ -450,6 +454,7 @@
         <td class="right">${fmt(r.err_pct, 1)}%</td>
         <td class="right">${fmt(r.tm_hit, 3)}</td>
         <td class="right">${r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-"}</td>
+        <td class="right">${fmt(r.blk_epa, 2, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`);
 
     renderRoleHBar("r-set-ladder-svg", ROLES.set_ladder, 100,
@@ -511,12 +516,12 @@
       ${detailGridHtml([
         [`SR-Eff (${p.sr_n} SR)`, fmt(p.sr_eff, 2, true), valCls(p.sr_eff)],
         [`Dig-Eff (${p.dig_n} Digs)`, fmt(p.dig_eff, 2, true), valCls(p.dig_eff)],
-        ["L-Eff raw / L-VPM", `${fmt(p.l_eff_raw, 2, true)} / ${fmt(p.l_vpm, 2, true)}`, ""],
+        ["L-Eff raw (m=0)", fmt(p.l_eff_raw, 2, true), valCls(p.l_eff_raw)],
+        ["L-VPM (/100R)", fmt(p.l_vpm, 2, true), valCls(p.l_vpm)],
         [`FC (${p.fc_n}) / FC%T`, `${fmt(p.fc_share, 1)}% (${fmt(p.fc_per_r, 2)}/R)`, ""],
         ["In-System% / Clean%", `${fmt(p.in_sys, 1)}% / ${fmt(p.clean, 1)}%`, ""],
         ["Err% / Shank+Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
-        ["D-VPM (All defense)", fmt(p.d_vpm, 2, true), valCls(p.d_vpm)],
-        ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)]
+        ["D-VPM (All defense)", fmt(p.d_vpm, 2, true), valCls(p.d_vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-l-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
     const btn = document.getElementById("r-l-open-prof");
@@ -534,8 +539,7 @@
       { k: "in_sys", lbl: "InSys%", tip: "Share of passes leading to clean attack/dump (G3)" },
       { k: "clean", lbl: "Clean%", tip: "Passes avoiding terminal error, shank, or carom" },
       { k: "sc_pct", lbl: "SC%", tip: "Shank + Carom rate on first contacts" },
-      { k: "d_vpm", lbl: "D-VPM", tip: "Overall Defensive VPM (Serve RAPM + Blocking)" },
-      { k: "blk_epa", lbl: "BlkEPA", tip: "Front-row block Markov EPA per 100 rallies" }
+      { k: "d_vpm", lbl: "D-VPM", tip: "Overall Defensive VPM (Serve RAPM + Blocking)" }
     ];
     renderRoleTable("r-libero-tbl-head", "r-libero-tbl-body", list, cols, state.rLSort, state.rLSel,
       k => { state.rLSort = { key: k, dir: state.rLSort.key === k ? -state.rLSort.dir : (k === "name" ? 1 : -1) }; renderLiberoTab(); },
@@ -552,8 +556,7 @@
         <td class="right">${fmt(r.in_sys, 1)}%</td>
         <td class="right">${fmt(r.clean, 1)}%</td>
         <td class="right">${fmt(r.sc_pct, 1)}%</td>
-        <td class="right">${fmt(r.d_vpm, 2, true)}</td>
-        <td class="right">${fmt(r.blk_epa, 2, true)}</td>`);
+        <td class="right">${fmt(r.d_vpm, 2, true)}</td>`);
 
     renderRoleHBar("r-pass-ladder-svg", ROLES.pass_ladder, 100,
       r => r[2] >= 55 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 5 ? "var(--warn)" : "var(--neg)")),

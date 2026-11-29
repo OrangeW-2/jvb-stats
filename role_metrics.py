@@ -661,6 +661,7 @@ def compute_role_metrics(
                     _clean_num(tm_hit, 3), sa["tm_att"],
                     _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
                     _clean_num(vpm, 2), _clean_num(dump_100, 2),
+                    blk_epa_100r, p_blk_n[k],
                 ],
             ))
 
@@ -691,7 +692,7 @@ def compute_role_metrics(
                         _clean_num(fc_share, 1), _clean_num(fcn / nr, 3),
                         _clean_num(100.0 * la["g3"] / fcn, 1), _clean_num(100.0 * la["clean"] / fcn, 1),
                         _clean_num(100.0 * la["err"] / fcn, 1), _clean_num(100.0 * la["sc"] / fcn, 1),
-                        blk_epa_100r, p_blk_n[k], _clean_num(d_vpm, 2),
+                        _clean_num(d_vpm, 2),
                     ],
                 ))
 
