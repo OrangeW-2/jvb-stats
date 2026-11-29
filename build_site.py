@@ -746,7 +746,9 @@ def build_site(
 
     box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid)
     box_res = compute_box_metrics(box_data["matches"])
-    pbp_data = ing.extract_pbp_rallies(local_root, include_local, sid_latest, name_to_sid)
+    pbp_data = ing.extract_pbp_rallies(
+        local_root, include_local, sid_latest, name_to_sid, archive_path=SITE_DIR / "pbp_archive.json.gz"
+    )
     rallies = pbp_data["rallies"]
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 

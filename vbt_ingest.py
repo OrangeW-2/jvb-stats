@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import json
 import pathlib
 import struct
@@ -222,135 +223,236 @@ def _read_vbtsess_all_events(path: pathlib.Path) -> tuple[dict, list[dict]] | No
     return hdr, evs
 
 
+def _clean_rally(r: dict) -> dict:
+    return {
+        "rally_id": r["rally_id"],
+        "session": r["session"],
+        "seed": r.get("seed"),
+        "ts": r.get("ts", 0.0),
+        "mode": r.get("mode", ""),
+        "team_pos": list(r.get("team_pos", [])),
+        "team_neg": list(r.get("team_neg", [])),
+        "winner_side": int(r["winner_side"]),
+        "reason": r.get("reason", ""),
+        "contacts": [
+            {
+                "key": c.get("key"),
+                "name": c.get("name"),
+                "side": int(c["side"]),
+                "kind": str(c["kind"]),
+                "touch_no": int(c["touch_no"]),
+                "power": round(float(c.get("power", 0.0)), 4),
+                "is_float": bool(c.get("is_float", False)),
+            }
+            for c in r.get("contacts", [])
+        ],
+    }
+
+
+def _relink_key(
+    key: str | None,
+    sid_latest: dict[str, str],
+    name_to_sid: dict[str, str],
+) -> tuple[str | None, str | None]:
+    if not key or key == _ing.CPU_KEY:
+        return key, None
+    if key.startswith("NAME::"):
+        nm = key.split("::", 1)[1]
+        new_key, disp = _ing.resolve_player_key(nm, None, False, sid_latest, name_to_sid)
+        return new_key, disp
+    if key.startswith("SID::"):
+        sid = key.split("::", 1)[1]
+        return key, sid_latest.get(sid)
+    return key, None
+
+
+def _relink_rally(
+    r: dict,
+    sid_latest: dict[str, str],
+    name_to_sid: dict[str, str],
+) -> dict:
+    r = _clean_rally(r)
+    r["team_pos"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_pos"]]
+    r["team_neg"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_neg"]]
+    for c in r["contacts"]:
+        nk, disp = _relink_key(c.get("key"), sid_latest, name_to_sid)
+        c["key"] = nk
+        if disp:
+            c["name"] = disp
+    return r
+
+
+def _session_key(r: dict) -> str:
+    seed = r.get("seed")
+    return f"seed:{seed}" if seed is not None else f"file:{r['session']}"
+
+
+def _merge_rallies_by_session(archived: list[dict], live: list[dict]) -> list[dict]:
+    arch_by_sess: dict[str, list[dict]] = defaultdict(list)
+    live_by_sess: dict[str, list[dict]] = defaultdict(list)
+    for r in archived:
+        arch_by_sess[_session_key(r)].append(r)
+    for r in live:
+        live_by_sess[_session_key(r)].append(r)
+
+    merged: list[dict] = []
+    for sk in sorted(set(arch_by_sess) | set(live_by_sess)):
+        a_rs = arch_by_sess.get(sk, [])
+        l_rs = live_by_sess.get(sk, [])
+        chosen = l_rs if len(l_rs) >= len(a_rs) else a_rs
+        merged.extend(chosen)
+    merged.sort(key=lambda r: (r["session"], r["rally_id"]))
+    return merged
+
+
 def extract_pbp_rallies(
     local_root: pathlib.Path | None,
     include_local: bool,
     sid_latest: dict[str, str],
     name_to_sid: dict[str, str],
+    archive_path: pathlib.Path | None = None,
 ) -> dict:
-    if not (include_local and local_root and (local_root / "vbt").exists() and zstd is not None):
+    if not include_local:
         return {"rallies": [], "stats": {}}
 
-    candidates: dict[str, list[tuple[int, pathlib.Path, dict, list[dict]]]] = defaultdict(list)
     stats = Counter()
-    for p in sorted((local_root / "vbt").rglob("*.vbtsess")):
-        res = _read_vbtsess_all_events(p)
-        if res is None:
-            stats["skipped_offline_or_practice"] += 1
-            continue
-        hdr, evs = res
-        stats["online_files"] += 1
-        seed = hdr.get("meta", {}).get("match_seed")
-        dedup_key = f"seed_{seed}" if seed is not None else f"file_{p.name}"
-        re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")
-        candidates[dedup_key].append((re_cnt, p, hdr, evs))
-
-    selected = []
-    for lst in candidates.values():
-        lst.sort(key=lambda x: (x[0], x[1].stat().st_size), reverse=True)
-        selected.append(lst[0])
-        if len(lst) > 1:
-            stats["deduped_seed_copies"] += len(lst) - 1
-
     rallies_out: list[dict] = []
-    contact_ok = contact_mismatch = 0
-    for _, p, hdr, evs in sorted(selected, key=lambda x: x[1].name):
-        meta = hdr.get("meta", {})
-        seed = meta.get("match_seed")
-        ts_z = int(meta.get("team_size", 0))
-        mode = f"{ts_z}v{ts_z}" if ts_z else ""
-        session_ts = p.stat().st_mtime
-        evs_sorted = sorted(enumerate(evs), key=lambda x: (int(x[1].get("t", 0)), x[0]))
+    if local_root and (local_root / "vbt").exists() and zstd is not None:
+        candidates: dict[str, list[tuple[int, pathlib.Path, dict, list[dict]]]] = defaultdict(list)
+        for p in sorted((local_root / "vbt").rglob("*.vbtsess")):
+            res = _read_vbtsess_all_events(p)
+            if res is None:
+                stats["skipped_offline_or_practice"] += 1
+                continue
+            hdr, evs = res
+            stats["online_files"] += 1
+            seed = hdr.get("meta", {}).get("match_seed")
+            dedup_key = f"seed_{seed}" if seed is not None else f"file_{p.name}"
+            re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")
+            candidates[dedup_key].append((re_cnt, p, hdr, evs))
 
-        active_slots: dict[int, dict] = {}
-        last_global_switch_t = -10**9
-        cur_contacts: list[dict] = []
-        rally_idx = side_touch_no = last_touch_side = 0
-        rally_has_mismatch = False
+        selected = []
+        for lst in candidates.values():
+            lst.sort(key=lambda x: (x[0], x[1].stat().st_size), reverse=True)
+            selected.append(lst[0])
+            if len(lst) > 1:
+                stats["deduped_seed_copies"] += len(lst) - 1
 
-        for _, ev in evs_sorted:
-            et = ev.get("type")
-            t = int(ev.get("t", 0))
-            if et == "slot_assign":
-                sl = int(ev.get("slot", -1))
-                ent = ev.get("entity") or {}
-                if sl >= 0 and ent:
-                    rname = str(ent.get("name", "")).strip()
-                    key, disp = _ing.resolve_player_key(rname, None, bool(ent.get("is_bot", False)), sid_latest, name_to_sid)
-                    active_slots[sl] = {"key": key, "name": disp, "side": int(ent.get("side", 0))}
-            elif et == "slot_release":
-                active_slots.pop(int(ev.get("slot", -1)), None)
-            elif et == "side_switch":
-                active_sides = {s: info["side"] for s, info in active_slots.items()}
-                if _is_global_side_switch(ev, active_sides) and t - last_global_switch_t > SIDE_SWITCH_COOLDOWN_TICKS:
-                    for info in active_slots.values():
-                        info["side"] = -info["side"]
-                    last_global_switch_t = t
-            elif et == "rally_start":
-                cur_contacts, side_touch_no, last_touch_side, rally_has_mismatch = [], 0, 0, False
-            elif et == "contact":
-                sl = int(ev.get("slot", -1))
-                c_side = int(ev.get("side", 0))
-                kind = str(ev.get("kind", "other"))
-                if sl >= 0 and sl in active_slots:
-                    s_info = active_slots[sl]
-                    if c_side != 0 and s_info["side"] != 0:
-                        if c_side == s_info["side"]:
-                            contact_ok += 1
-                        else:
-                            contact_mismatch += 1
-                            rally_has_mismatch = True
-                    p_key, p_name = s_info["key"], s_info["name"]
-                    p_side = c_side if c_side != 0 else s_info["side"]
-                else:
-                    p_key, p_name, p_side = None, None, c_side
+        contact_ok = contact_mismatch = 0
+        for _, p, hdr, evs in sorted(selected, key=lambda x: x[1].name):
+            meta = hdr.get("meta", {})
+            seed = meta.get("match_seed")
+            ts_z = int(meta.get("team_size", 0))
+            mode = f"{ts_z}v{ts_z}" if ts_z else ""
+            session_ts = p.stat().st_mtime
+            evs_sorted = sorted(enumerate(evs), key=lambda x: (int(x[1].get("t", 0)), x[0]))
 
-                if kind == "block":
-                    side_touch_no = last_touch_side = 0
-                else:
-                    side_touch_no = (side_touch_no + 1) if p_side == last_touch_side else 1
-                    last_touch_side = p_side
+            active_slots: dict[int, dict] = {}
+            last_global_switch_t = -10**9
+            cur_contacts: list[dict] = []
+            rally_idx = side_touch_no = last_touch_side = 0
+            rally_has_mismatch = False
 
-                cur_contacts.append(
-                    {
-                        "key": p_key,
-                        "name": p_name,
-                        "side": p_side,
-                        "kind": kind,
-                        "touch_no": side_touch_no,
-                        "power": round(float(ev.get("power", 0.0)), 4),
-                        "is_float": bool(ev.get("float", False)),
-                    }
-                )
-            elif et == "rally_end":
-                winner = int(ev.get("winner", 0))
-                reason = str(ev.get("reason", ""))
-                team_pos = [v["key"] for v in active_slots.values() if v["side"] == 1]
-                team_neg = [v["key"] for v in active_slots.values() if v["side"] == -1]
-                has_pos = any(k != _ing.CPU_KEY for k in team_pos)
-                has_neg = any(k != _ing.CPU_KEY for k in team_neg)
-                if winner in (1, -1) and not rally_has_mismatch and has_pos and has_neg and cur_contacts:
-                    rally_idx += 1
-                    rallies_out.append(
+            for _, ev in evs_sorted:
+                et = ev.get("type")
+                t = int(ev.get("t", 0))
+                if et == "slot_assign":
+                    sl = int(ev.get("slot", -1))
+                    ent = ev.get("entity") or {}
+                    if sl >= 0 and ent:
+                        rname = str(ent.get("name", "")).strip()
+                        key, disp = _ing.resolve_player_key(rname, None, bool(ent.get("is_bot", False)), sid_latest, name_to_sid)
+                        active_slots[sl] = {"key": key, "name": disp, "side": int(ent.get("side", 0))}
+                elif et == "slot_release":
+                    active_slots.pop(int(ev.get("slot", -1)), None)
+                elif et == "side_switch":
+                    active_sides = {s: info["side"] for s, info in active_slots.items()}
+                    if _is_global_side_switch(ev, active_sides) and t - last_global_switch_t > SIDE_SWITCH_COOLDOWN_TICKS:
+                        for info in active_slots.values():
+                            info["side"] = -info["side"]
+                        last_global_switch_t = t
+                elif et == "rally_start":
+                    cur_contacts, side_touch_no, last_touch_side, rally_has_mismatch = [], 0, 0, False
+                elif et == "contact":
+                    sl = int(ev.get("slot", -1))
+                    c_side = int(ev.get("side", 0))
+                    kind = str(ev.get("kind", "other"))
+                    if sl >= 0 and sl in active_slots:
+                        s_info = active_slots[sl]
+                        if c_side != 0 and s_info["side"] != 0:
+                            if c_side == s_info["side"]:
+                                contact_ok += 1
+                            else:
+                                contact_mismatch += 1
+                                rally_has_mismatch = True
+                        p_key, p_name = s_info["key"], s_info["name"]
+                        p_side = c_side if c_side != 0 else s_info["side"]
+                    else:
+                        p_key, p_name, p_side = None, None, c_side
+
+                    if kind == "block":
+                        side_touch_no = last_touch_side = 0
+                    else:
+                        side_touch_no = (side_touch_no + 1) if p_side == last_touch_side else 1
+                        last_touch_side = p_side
+
+                    cur_contacts.append(
                         {
-                            "rally_id": f"{p.stem}#{rally_idx}",
-                            "session": p.name,
-                            "seed": seed,
-                            "ts": round(session_ts, 1),
-                            "mode": mode,
-                            "team_pos": team_pos,
-                            "team_neg": team_neg,
-                            "winner_side": winner,
-                            "reason": reason,
-                            "contacts": cur_contacts,
+                            "key": p_key,
+                            "name": p_name,
+                            "side": p_side,
+                            "kind": kind,
+                            "touch_no": side_touch_no,
+                            "power": round(float(ev.get("power", 0.0)), 4),
+                            "is_float": bool(ev.get("float", False)),
                         }
                     )
-                    stats["rallies_kept"] += 1
-                else:
-                    stats["rallies_skipped"] += 1
-                cur_contacts, side_touch_no, last_touch_side, rally_has_mismatch = [], 0, 0, False
+                elif et == "rally_end":
+                    winner = int(ev.get("winner", 0))
+                    reason = str(ev.get("reason", ""))
+                    team_pos = [v["key"] for v in active_slots.values() if v["side"] == 1]
+                    team_neg = [v["key"] for v in active_slots.values() if v["side"] == -1]
+                    has_pos = any(k != _ing.CPU_KEY for k in team_pos)
+                    has_neg = any(k != _ing.CPU_KEY for k in team_neg)
+                    if winner in (1, -1) and not rally_has_mismatch and has_pos and has_neg and cur_contacts:
+                        rally_idx += 1
+                        rallies_out.append(
+                            {
+                                "rally_id": f"{p.stem}#{rally_idx}",
+                                "session": p.name,
+                                "seed": seed,
+                                "ts": round(session_ts, 1),
+                                "mode": mode,
+                                "team_pos": team_pos,
+                                "team_neg": team_neg,
+                                "winner_side": winner,
+                                "reason": reason,
+                                "contacts": cur_contacts,
+                            }
+                        )
+                        stats["rallies_kept"] += 1
+                    else:
+                        stats["rallies_skipped"] += 1
+                    cur_contacts, side_touch_no, last_touch_side, rally_has_mismatch = [], 0, 0, False
 
-    checked = contact_ok + contact_mismatch
-    if checked and (contact_mismatch / checked) > 0.05:
-        raise AssertionError(f"Contact side mismatch rate too high: {contact_mismatch}/{checked}")
+        checked = contact_ok + contact_mismatch
+        if checked and (contact_mismatch / checked) > 0.05:
+            raise AssertionError(f"Contact side mismatch rate too high: {contact_mismatch}/{checked}")
+
+    if archive_path is not None:
+        archived: list[dict] = []
+        if archive_path.exists():
+            with gzip.open(archive_path, "rt", encoding="utf-8") as gf:
+                archived = json.load(gf).get("rallies", [])
+        arch_sess = {_session_key(r) for r in archived}
+        stats["archived_sessions_loaded"] = len(arch_sess)
+        merged = [_relink_rally(r, sid_latest, name_to_sid) for r in _merge_rallies_by_session(archived, rallies_out)]
+        merged_sess = {_session_key(r) for r in merged}
+        stats["merged_rallies"] = len(merged)
+        if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess:
+            archive_path.parent.mkdir(parents=True, exist_ok=True)
+            with gzip.open(archive_path, "wt", encoding="utf-8") as gf:
+                json.dump({"rallies": merged}, gf, ensure_ascii=False, separators=(",", ":"))
+        return {"rallies": merged, "stats": dict(stats)}
+
     return {"rallies": rallies_out, "stats": dict(stats)}
