@@ -140,12 +140,17 @@
       background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
     }
     .ledger-4 { grid-template-columns: repeat(2, 1fr); }
+    .ledger-5 { grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-sm); }
     .ledger-6 { grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-sm); }
     @media (min-width: 640px) {
       .ledger-4 { grid-template-columns: repeat(4, 1fr); }
+      .ledger-5 { grid-template-columns: repeat(3, 1fr); }
       .ledger-6 { grid-template-columns: repeat(3, 1fr); }
     }
-    @media (min-width: 1024px) { .ledger-6 { grid-template-columns: repeat(6, 1fr); } }
+    @media (min-width: 1024px) {
+      .ledger-5 { grid-template-columns: repeat(5, 1fr); }
+      .ledger-6 { grid-template-columns: repeat(6, 1fr); }
+    }
     .ledger-item {
       padding: 12px 14px; border-right: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
       display: flex; flex-direction: column; gap: 2px; min-width: 0; transition: background-color 160ms var(--ease);
@@ -313,6 +318,7 @@
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="spiker">Spiker</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="setter">Setter</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="libero">Libero</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="specialists">Serve &amp; Block</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="compare">Compare</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="profile">Players</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="engine">Methodology</button>
@@ -356,6 +362,7 @@
               <button type="button" data-preset="use_eff" class="seg-btn" aria-pressed="false">Usage vs Eff</button>
               <button type="button" data-preset="off_def" class="seg-btn" aria-pressed="false">Off vs Def</button>
               <button type="button" data-preset="rapm_eff" class="seg-btn" aria-pressed="false">EPA vs RAPM</button>
+              <button type="button" data-preset="recent7d" class="seg-btn" aria-pressed="false">Last 7d</button>
               <button type="button" data-preset="mvp_margin" class="seg-btn" aria-pressed="false">MVP vs Margin</button>
             </div>
           </div>
@@ -453,6 +460,14 @@
         </div>
       </div>
 
+      <div id="cmp-role-panel" class="panel hidden">
+        <div class="between">
+          <h2>Role skills &amp; uncertainty (&plusmn;1 SE)</h2>
+          <span class="muted">Overlapping range bars show rating &plusmn;1 posterior SE across shared roles.</span>
+        </div>
+        <div id="cmp-role-bars" style="display:flex;flex-direction:column;gap:12px;font-size:var(--text-sm);"></div>
+      </div>
+
       <div class="panel">
         <div class="between">
           <div class="seg-control" role="tablist" aria-label="Leaderboard dataset">
@@ -493,6 +508,7 @@
           </div>
         </div>
         <div id="prof-summary" class="ledger ledger-6"></div>
+        <div id="prof-role-dossier" class="ledger ledger-5 hidden"></div>
         <div class="between">
           <p id="prof-traj-sub" class="muted prose"></p>
           <div class="row" style="gap:16px;">
@@ -616,10 +632,11 @@
                 <b id="r-k-m-val" class="tabnum" style="color:var(--ink);">40</b>
                 <input id="r-k-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
-              <label class="switch"><input id="r-k-primary-only" type="checkbox" /><span>Primary (&ge;25%T)</span></label>
+              <label class="switch"><input id="r-k-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
               <label class="switch"><input id="r-k-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-k-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 attacks or &lt;100 rallies)"><input id="r-k-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Show last 7 days form"><input id="r-k-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-k-search" type="text" placeholder="Filter player..." aria-label="Filter spikers" style="width:140px;" />
             </div>
           </div>
@@ -635,7 +652,7 @@
       <div class="panel">
         <div class="between">
           <h3>Spiker leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 20 attack attempts (spikes and tips). Primary spiker &ge; 25% of touches.</span>
+          <span class="muted">Eligibility: &ge; 20 attacks across designated spiker sessions (&ge;20% of team attacks, non-setter). Primary &ge; 50% of rallies.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -669,6 +686,7 @@
               <label class="switch"><input id="r-s-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;100 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Show last 7 days form"><input id="r-s-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-s-search" type="text" placeholder="Filter player..." aria-label="Filter setters" style="width:140px;" />
             </div>
           </div>
@@ -737,6 +755,7 @@
               <label class="switch"><input id="r-l-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;100 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Show last 7 days form"><input id="r-l-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-l-search" type="text" placeholder="Filter player..." aria-label="Filter liberos" style="width:140px;" />
             </div>
           </div>
@@ -752,7 +771,7 @@
       <div class="panel">
         <div class="between">
           <h3>Libero and first-contact leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 40 cross-net non-block first contacts. Primary libero &ge; 35% of touches.</span>
+          <span class="muted">Eligibility: &ge; 40 first contacts in non-setter sessions. Primary libero &ge; 35% of non-setter touches.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -776,6 +795,61 @@
             <p class="muted prose">Pass-grade L-Eff more than doubles reliability over naive 1-step Markov EPA.</p>
           </div>
           <svg id="r-lib-rel-svg" viewBox="0 0 580 190" class="chart"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: SERVE PRESSURE & FRONT-ROW BLOCKING -->
+    <section id="tab-specialists" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:16px;">
+      <div class="between">
+        <div>
+          <h2>Serve pressure and front-row blocking</h2>
+          <p id="spec-sub" class="muted prose">DataVolley receive-disruption serve pressure (SP-Eff) and centered net blocking efficiency (Blk-Eff).</p>
+        </div>
+        <div class="seg-control" role="group" aria-label="Specialist view mode">
+          <button id="r-spec-mode-srv" type="button" class="seg-btn is-active" aria-pressed="true">Serve Pressure</button>
+          <button id="r-spec-mode-blk" type="button" class="seg-btn" aria-pressed="false">Front-Row Blocking</button>
+        </div>
+      </div>
+
+      <div id="spec-kpis" class="ledger ledger-4"></div>
+
+      <div class="grid-12">
+        <div class="panel col-8">
+          <div class="between">
+            <h3 id="r-spec-chart-title">Serve pressure explorer</h3>
+            <div class="row" style="gap:12px;">
+              <label class="row muted" title="Bayesian shrinkage pseudo-events">
+                <span>Shrinkage m:</span>
+                <b id="r-spec-m-val" class="tabnum" style="color:var(--ink);">40</b>
+                <input id="r-spec-m-slider" type="range" min="0" max="100" step="5" value="40" />
+              </label>
+              <label class="switch"><input id="r-spec-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-spec-err-bars" type="checkbox" checked /><span>Error bars</span></label>
+              <label class="switch" title="Grey out low-confidence sample sizes"><input id="r-spec-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Show last 7 days form"><input id="r-spec-recent" type="checkbox" /><span>Last 7d</span></label>
+              <input id="r-spec-search" type="text" placeholder="Filter player..." aria-label="Filter specialists" style="width:140px;" />
+            </div>
+          </div>
+          <div id="r-spec-legend" class="legend-row"></div>
+          <div class="rel">
+            <svg id="r-spec-svg" viewBox="0 0 640 340" class="chart"></svg>
+            <div id="r-spec-tip" class="tooltip hidden"></div>
+          </div>
+        </div>
+        <div id="r-spec-detail" class="panel col-4"></div>
+      </div>
+
+      <div class="panel">
+        <div class="between">
+          <h3 id="r-spec-tbl-title">Serve pressure leaderboard</h3>
+          <span id="r-spec-tbl-note" class="muted"></span>
+        </div>
+        <div class="tbl-wrap">
+          <table class="tabnum">
+            <thead id="r-spec-tbl-head"></thead>
+            <tbody id="r-spec-tbl-body"></tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -807,6 +881,7 @@
   const SITE_DATA = __SITE_DATA_JSON__;
 __APP_CORE_JS__
 __APP_ROLES_JS__
+__APP_EXTRA_JS__
 __APP_VIEWS_JS__
   </script>
 </body>

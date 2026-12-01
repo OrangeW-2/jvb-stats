@@ -5,7 +5,7 @@
     rallies: r[5], att: r[6], spk: r[7], tip: r[8], sum_epa: r[9], a_eff_raw: r[10],
     a_eff: (100 * r[9]) / (r[6] + 40), a_vpm: r[11], att_share: r[12], att_per_r: r[13],
     true_hit: r[14], kill_pct: r[15], err_pct: r[16], tip_pct: r[17],
-    blk_epa: r[18], blk_n: r[19], o_vpm: r[20], vpm: r[21]
+    blk_epa: r[18], blk_n: r[19], o_vpm: r[20], vpm: r[21], rec_eff: r[22] ?? null, rec_n: r[23] ?? 0
   })) : [];
 
   const roleSetters = ROLES ? ROLES.setters.map((r, i) => ({
@@ -14,7 +14,7 @@
     s_eff: (100 * r[8]) / (r[6] + 40), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
     att_pct: r[13], err_pct: r[14], tm_hit: r[15], tm_att: r[16],
     box_ast_pct: r[17], box_ast: r[18], box_sets: r[19], vpm: r[20], dump_epa: r[21],
-    blk_epa: r[22], blk_n: r[23]
+    blk_epa: r[22], blk_n: r[23], rec_eff: r[24] ?? null, rec_n: r[25] ?? 0
   })) : [];
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
@@ -22,7 +22,7 @@
     rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_raw: r[10],
     l_eff: (100 * r[9]) / (r[6] + 40), l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
     fc_share: r[14], fc_per_r: r[15], in_sys: r[16], clean: r[17], err_pct: r[18], sc_pct: r[19],
-    vpm: r[20]
+    vpm: r[20], rec_eff: r[21] ?? null, rec_n: r[22] ?? 0, blk_neut_pct: r[23] ?? 0
   })) : [];
 
   // Attach qualified role efficiency metrics onto main scatter player objects
@@ -42,9 +42,9 @@
   const LOW_CONF_MIN_EVENTS = 100;
 
   Object.assign(state, {
-    rKM: 40, rKPrimary: false, rKUnqual: true, rKErr: true, rKDimLow: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
-    rSM: 40, rSPrimary: false, rSUnqual: true, rSErr: true, rSDimLow: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
-    rLM: 40, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
+    rKM: 40, rKPrimary: false, rKUnqual: true, rKErr: true, rKDimLow: false, rKRecent: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
+    rSM: 40, rSPrimary: false, rSUnqual: true, rSErr: true, rSDimLow: false, rSRecent: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
+    rLM: 40, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLRecent: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
   });
 
   function valCls(v) {
@@ -317,25 +317,26 @@
     if (!hasPbp || !roleSpikers.length) return;
     const rm = ROLES.meta;
     roleSpikers.forEach(p => {
-      p.a_eff = (100 * p.sum_epa) / (p.att + state.rKM);
-      p.a_se = (rm.spk_sigma || 25.0) / Math.sqrt(p.att + state.rKM);
-      p.low_conf = !p.qualified || p.att < LOW_CONF_MIN_EVENTS;
+      const baseEff = (100 * p.sum_epa) / Math.max(1, p.att + state.rKM);
+      p.a_eff = state.rKRecent ? p.rec_eff : baseEff;
+      p.a_se = (rm.spk_sigma || 25.0) / Math.sqrt(Math.max(1, (state.rKRecent ? p.rec_n : p.att) + state.rKM));
+      p.low_conf = !p.qualified || (state.rKRecent ? p.rec_n < 15 : p.att < LOW_CONF_MIN_EVENTS);
     });
-    const qList = roleSpikers.filter(p => p.qualified);
+    const qList = roleSpikers.filter(p => p.qualified && p.a_eff !== null);
     const byEff = [...qList].sort((a, b) => b.a_eff - a.a_eff);
     const byAvpm = [...qList].sort((a, b) => b.a_vpm - a.a_vpm);
     const byHit = [...qList].sort((a, b) => (b.true_hit ?? -9) - (a.true_hit ?? -9));
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("spiker-kpis", [
-      byEff[0] ? { lbl: `Top Spiker (A-Eff, m=${state.rKM})`, val: byEff[0].name, sub: `${fmt(byEff[0].a_eff, 2, true)} (${byEff[0].att} att)`, tip: "Highest Bayesian-shrunk Attack EPA per 100 attempts", pickIdx: byEff[0].idx } : { lbl: "Top Spiker", val: "-", sub: "" },
+      byEff[0] ? { lbl: `Top Spiker (A-Eff, m=${state.rKM}${state.rKRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].a_eff, 2, true)} (${byEff[0].att} att)`, tip: "Highest Bayesian-shrunk Attack EPA per 100 attempts", pickIdx: byEff[0].idx } : { lbl: "Top Spiker", val: "-", sub: "" },
       byAvpm[0] ? { lbl: "Top volume attack (A-VPM)", val: byAvpm[0].name, sub: `${fmt(byAvpm[0].a_vpm, 2, true)} (${fmt(byAvpm[0].att_per_r, 2)}/R)`, tip: "Highest cumulative attack impact per 100 rallies", pickIdx: byAvpm[0].idx } : { lbl: "Top A-VPM", val: "-", sub: "" },
       byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmt(byHit[0].true_hit, 3)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
-      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=25%T) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 rallies and >=20 attacks" }
+      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 Spiker rallies and >=20 attacks" }
     ], idx => { state.rKSel = idx; renderSpikerTab(); });
 
-    renderRoleLegend("r-spiker-legend", "Primary spiker (>=25%T)", "Secondary / hybrid", state.rKUnqual, state.rKDimLow);
+    renderRoleLegend("r-spiker-legend", "Primary spiker (>=50%R)", "Secondary / spot", state.rKUnqual, state.rKDimLow);
     const q = state.rKSearch.trim().toLowerCase();
-    const list = roleSpikers.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
+    const list = roleSpikers.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!state.rKRecent || p.a_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
     const isLoad = state.rKMode === "load";
     renderRoleScatter("r-spiker-svg", "r-spiker-tip", list, {
       xFn: isLoad ? p => p.att_per_r : p => p.true_hit,
@@ -374,6 +375,7 @@
         ["TrueHit%", fmt(p.true_hit, 3), valCls(p.true_hit)],
         ["Kill% / Err% / Tip%", `${fmt(p.kill_pct, 1)}% / ${fmt(p.err_pct, 1)}% / ${fmt(p.tip_pct, 1)}%`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
+        [`Last 7d (${p.rec_n} att)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
         ["O-VPM / Overall VPM", `${fmt(p.o_vpm, 2, true)} / ${fmt(p.vpm, 2, true)}`, ""]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-k-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
@@ -421,17 +423,18 @@
       `5-fold out-of-fold set-delivery model across ${rm.setter_events_human.toLocaleString()} human setting actions in ${rm.total_rallies.toLocaleString()} rallies (mean drift ${fmt(rm.mean_human_set_delta_100, 2, true)} pts/100).`;
 
     roleSetters.forEach(p => {
-      p.s_eff = (100 * p.sum_delta) / (p.act + state.rSM);
-      p.s_se = (rm.set_sigma || 18.0) / Math.sqrt(p.act + state.rSM);
-      p.low_conf = !p.qualified || p.act < LOW_CONF_MIN_EVENTS;
+      const baseEff = (100 * p.sum_delta) / Math.max(1, p.act + state.rSM);
+      p.s_eff = state.rSRecent ? p.rec_eff : baseEff;
+      p.s_se = (rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, (state.rSRecent ? p.rec_n : p.act) + state.rSM));
+      p.low_conf = !p.qualified || (state.rSRecent ? p.rec_n < 15 : p.act < LOW_CONF_MIN_EVENTS);
     });
-    const qList = roleSetters.filter(p => p.qualified);
+    const qList = roleSetters.filter(p => p.qualified && p.s_eff !== null);
     const byEff = [...qList].sort((a, b) => b.s_eff - a.s_eff);
     const bySvpm = [...qList].sort((a, b) => b.s_vpm - a.s_vpm);
     const byAtt = [...qList].sort((a, b) => b.att_pct - a.att_pct);
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("setter-kpis", [
-      byEff[0] ? { lbl: `Top Setter (S-Eff, m=${state.rSM})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by context-adjusted delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
+      byEff[0] ? { lbl: `Top Setter (S-Eff, m=${state.rSM}${state.rSRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by context-adjusted delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
       byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
       { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=100R and >=35 2nd-touch actions across designated setter sessions)" }
@@ -439,7 +442,7 @@
 
     renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
     const q = state.rSSearch.trim().toLowerCase();
-    const list = roleSetters.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
+    const list = roleSetters.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!state.rSRecent || p.s_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
     renderRoleScatter("r-setter-svg", "r-setter-tip", list, {
       xFn: p => p.sets_per_r, yFn: p => p.s_eff,
       ySeFn: p => p.s_se, showErrBars: state.rSErr, dimLowConf: state.rSDimLow, isLowConfFn: p => p.low_conf,
@@ -474,6 +477,7 @@
         ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
+        [`Last 7d (${p.rec_n} act)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
         ["Overall VPM", fmt(p.vpm, 1, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-s-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
@@ -531,27 +535,28 @@
       `5-fold DataVolley pass-grade model across ${rm.libero_events_human.toLocaleString()} human cross-net first contacts (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100).`;
 
     roleLiberos.forEach(p => {
-      p.l_eff = (100 * p.sum_delta) / (p.fc_n + state.rLM);
-      p.l_se = (rm.lib_sigma || 16.0) / Math.sqrt(p.fc_n + state.rLM);
+      const baseEff = (100 * p.sum_delta) / Math.max(1, p.fc_n + state.rLM);
+      p.l_eff = state.rLRecent ? p.rec_eff : baseEff;
+      p.l_se = (rm.lib_sigma || 16.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.fc_n) + state.rLM));
       p.sr_se = p.sr_n > 0 ? (rm.sr_sigma || 16.0) / Math.sqrt(p.sr_n + 25) : null;
       p.dig_se = p.dig_n > 0 ? (rm.dig_sigma || 16.0) / Math.sqrt(p.dig_n + 25) : null;
-      p.low_conf = !p.qualified || p.fc_n < LOW_CONF_MIN_EVENTS;
+      p.low_conf = !p.qualified || (state.rLRecent ? p.rec_n < 15 : p.fc_n < LOW_CONF_MIN_EVENTS);
     });
-    const qList = roleLiberos.filter(p => p.qualified);
+    const qList = roleLiberos.filter(p => p.qualified && p.l_eff !== null);
     const byLeff = [...qList].sort((a, b) => b.l_eff - a.l_eff);
     const bySr = [...qList].filter(p => p.sr_eff !== null).sort((a, b) => b.sr_eff - a.sr_eff);
     const byDig = [...qList].filter(p => p.dig_eff !== null).sort((a, b) => b.dig_eff - a.dig_eff);
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("libero-kpis", [
-      byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${fmt(byLeff[0].in_sys, 1)}% InSys)`, tip: "Top qualified player by DataVolley pass-grade L-Eff", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
+      byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM}${state.rLRecent ? ", 7d" : ""})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${fmt(byLeff[0].in_sys, 1)}% InSys)`, tip: "Top qualified player by DataVolley pass-grade L-Eff", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
       bySr[0] ? { lbl: "Top serve-receive (SR-Eff)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive efficiency (m=25)", pickIdx: bySr[0].idx } : { lbl: "Top SR-Eff", val: "-", sub: "" },
       byDig[0] ? { lbl: "Top floor dig (Dig-Eff)", val: byDig[0].name, sub: `${fmt(byDig[0].dig_eff, 2, true)} (${byDig[0].dig_n} digs)`, tip: "Top hard-dig efficiency off attacks/tips/blocks (m=25)", pickIdx: byDig[0].idx } : { lbl: "Top Dig-Eff", val: "-", sub: "" },
-      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified players with >=100 rallies and >=40 cross-net first contacts" }
+      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified players with >=100 non-setter rallies and >=40 first contacts" }
     ], idx => { state.rLSel = idx; renderLiberoTab(); });
 
     renderRoleLegend("r-libero-legend", "Primary libero (>=35%T)", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
     const q = state.rLSearch.trim().toLowerCase();
-    const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
+    const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
     const isSrDig = state.rLMode === "sr_dig";
     renderRoleScatter("r-libero-svg", "r-libero-tip", list, {
       xFn: isSrDig ? p => p.sr_eff : p => p.fc_per_r,
@@ -590,6 +595,7 @@
         [`FC (${p.fc_n}) / FC%T`, `${fmt(p.fc_share, 1)}% (${fmt(p.fc_per_r, 2)}/R)`, ""],
         ["In-System% / Clean%", `${fmt(p.in_sys, 1)}% / ${fmt(p.clean, 1)}%`, ""],
         ["Err% / Shank+Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
+        [`Blk-Neutral% / 7d (${p.rec_n})`, `${fmt(p.blk_neut_pct, 1)}% / ${fmt(p.rec_eff, 1, true)}`, ""],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-l-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
@@ -643,6 +649,7 @@
   document.getElementById("r-k-show-unqual").addEventListener("change", e => { state.rKUnqual = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-err-bars").addEventListener("change", e => { state.rKErr = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
+  document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerTab(); });
   document.getElementById("r-spk-mode-load").addEventListener("click", () => {
     state.rKMode = "load";
@@ -664,6 +671,7 @@
   document.getElementById("r-s-show-unqual").addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
+  document.getElementById("r-s-recent").addEventListener("change", e => { state.rSRecent = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterTab(); });
 
   document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoTab(); });
@@ -671,6 +679,7 @@
   document.getElementById("r-l-show-unqual").addEventListener("change", e => { state.rLUnqual = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-err-bars").addEventListener("change", e => { state.rLErr = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
+  document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoTab(); });
   document.getElementById("r-lib-mode-sr").addEventListener("click", () => {
     state.rLMode = "sr_dig";

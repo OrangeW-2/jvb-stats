@@ -1,0 +1,323 @@
+  // SERVE PRESSURE, BLOCKING, PROFILE DOSSIER, MATCH GRADE SHEETS & COMPARE ROLES
+  const SPEC = SITE_DATA.specialists || null;
+  const MATCH_GRADES = SITE_DATA.match_grades || {};
+
+  const specServers = SPEC ? SPEC.servers.map((r, i) => ({
+    idx: i, name: r[0], id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
+    n: r[5], jmp_n: r[6], flt_n: r[7], sum_d: r[8], eff_raw: r[9], sp_vpm: r[10],
+    ace_pct: r[11], err_pct: r[12], opp_g3_pct: r[13], flt_pct: r[14], vpm: r[15],
+    rec_eff: r[16], rec_n: r[17], jmp_eff: r[18], flt_eff: r[19], is_primary: (r[14] ?? 0) < 50
+  })) : [];
+
+  const specBlockers = SPEC ? SPEC.blockers.map((r, i) => ({
+    idx: i, name: r[0], id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
+    n: r[5], stuff_n: r[6], inplay_n: r[7], err_n: r[8], sum_d: r[9], eff_raw: r[10],
+    blk_vpm: r[11], stuff_pct: r[12], inplay_pct: r[13], err_pct: r[14], blk_epa_r: r[15],
+    vpm: r[16], rec_eff: r[17], rec_n: r[18], is_primary: (r[12] ?? 0) >= 35
+  })) : [];
+
+  const srvByKey = new Map(specServers.filter(r => r.qualified).map(r => [r.name + "::" + r.id, r]));
+  const blkByKey = new Map(specBlockers.filter(r => r.qualified).map(r => [r.name + "::" + r.id, r]));
+  players.forEach(p => {
+    const key = p.name + "::" + p.id;
+    const sr = srvByKey.get(key), bl = blkByKey.get(key);
+    p.sp_eff = sr ? (100 * sr.sum_d) / (sr.n + 40) : null;
+    p.blk_eff = bl ? (100 * bl.sum_d) / (bl.n + 25) : null;
+  });
+
+  Object.assign(state, {
+    specMode: "srv", specM: 40, specUnqual: true, specErr: true, specDimLow: false, specRecent: false,
+    specSearch: "", specSelSrv: 0, specSelBlk: 0,
+    specSortSrv: { key: "eff", dir: -1 }, specSortBlk: { key: "eff", dir: -1 }
+  });
+
+  function renderSpecialistsTab() {
+    if (!hasPbp || !SPEC) return;
+    const sm = SPEC.meta;
+    const isSrv = state.specMode === "srv";
+    const mS = state.specM;
+    const rows = isSrv ? specServers : specBlockers;
+    if (!rows.length) return;
+    const sig = isSrv ? (sm.srv_sigma || 20) : (sm.blk_sigma || 30);
+    const lowMin = isSrv ? 60 : 35;
+
+    rows.forEach(p => {
+      p.eff_all = (100 * p.sum_d) / Math.max(1, p.n + mS);
+      p.eff = state.specRecent ? p.rec_eff : p.eff_all;
+      p.se = sig / Math.sqrt(Math.max(1, (state.specRecent ? Math.max(0, p.rec_n) : p.n) + mS));
+      p.per_r = p.n / Math.max(1, p.rallies);
+      p.low_conf = !p.qualified || (state.specRecent ? p.rec_n < 15 : p.n < lowMin);
+    });
+
+    const qList = rows.filter(p => p.qualified && p.eff !== null);
+    const byEff = [...qList].sort((a, b) => b.eff - a.eff);
+    const lblEff = isSrv ? "SP-Eff" : "Blk-Eff";
+    const subSb = isSrv ? `Serve SB ${fmt(sm.srv_sb, 3)}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
+    document.getElementById("spec-sub").textContent = isSrv
+      ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves (receive-disruption + aces - faults; ${subSb}).`
+      : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human blocks (stuff kills, in-play touches, errors; ${subSb}).`;
+    document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
+    document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
+    document.getElementById("r-spec-tbl-note").textContent = isSrv
+      ? "Eligibility: >=20 serves (>=25 serves & >=100R qualified). Teal = Jump server, Green = Float-heavy (>=50%)."
+      : "Eligibility: >=10 blocks (>=15 blocks & >=100R qualified). Teal = >=35% stuff rate.";
+
+    const secondCard = isSrv
+      ? (() => {
+          const bestAce = [...qList].sort((a, b) => (b.ace_pct ?? -9) - (a.ace_pct ?? -9))[0];
+          return bestAce ? { lbl: "Top TrueAce%", val: bestAce.name, sub: `${fmt(bestAce.ace_pct, 1)}% (${fmt(bestAce.err_pct, 1)}% err)`, tip: "Highest true ace rate", pickIdx: bestAce.idx } : { lbl: "Top TrueAce%", val: "-", sub: "" };
+        })()
+      : (() => {
+          const bestStf = [...qList].sort((a, b) => (b.stuff_pct ?? -9) - (a.stuff_pct ?? -9))[0];
+          return bestStf ? { lbl: "Top Stuff%", val: bestStf.name, sub: `${fmt(bestStf.stuff_pct, 1)}% (${bestStf.stuff_n}/${bestStf.n})`, tip: "Highest terminal stuff-block share", pickIdx: bestStf.idx } : { lbl: "Top Stuff%", val: "-", sub: "" };
+        })();
+    const thirdCard = isSrv
+      ? (() => {
+          const lowG3 = [...qList].filter(p => p.opp_g3_pct !== null).sort((a, b) => a.opp_g3_pct - b.opp_g3_pct)[0];
+          return lowG3 ? { lbl: "Lowest Opp InSys%", val: lowG3.name, sub: `${fmt(lowG3.opp_g3_pct, 1)}% G3 allowed`, tip: "Lowest opponent in-system G3 rate allowed on serves", pickIdx: lowG3.idx } : { lbl: "Lowest Opp InSys%", val: "-", sub: "" };
+        })()
+      : (() => {
+          const bestEpa = [...qList].sort((a, b) => b.blk_epa_r - a.blk_epa_r)[0];
+          return bestEpa ? { lbl: "Top BlkEPA/100R", val: bestEpa.name, sub: `${fmt(bestEpa.blk_epa_r, 2, true)} (${bestEpa.n} blk)`, tip: "Highest Markov block EPA per 100 rallies", pickIdx: bestEpa.idx } : { lbl: "Top BlkEPA/100R", val: "-", sub: "" };
+        })();
+
+    const pickSel = idx => { if (isSrv) state.specSelSrv = idx; else state.specSelBlk = idx; renderSpecialistsTab(); };
+    renderRoleKpis("spec-kpis", [
+      byEff[0] ? { lbl: `Top ${lblEff} (m=${mS}${state.specRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].eff, 2, true)} ±${fmt(byEff[0].se, 1)} (${byEff[0].n})`, tip: `Highest ${lblEff}`, pickIdx: byEff[0].idx } : { lbl: `Top ${lblEff}`, val: "-", sub: "" },
+      secondCard,
+      thirdCard,
+      { lbl: isSrv ? "Qualified servers" : "Qualified blockers", val: `${isSrv ? sm.srv_qual_n : sm.blk_qual_n} players`, sub: `${subSb}`, tip: "Reliability of specialist skill" }
+    ], pickSel);
+
+    renderRoleLegend("r-spec-legend", isSrv ? "Jump-heavy (<50% float)" : "High stuff (>=35%)", isSrv ? "Float-heavy (>=50%)" : "Touch / control (<35%)", state.specUnqual, state.specDimLow);
+    const q = state.specSearch.trim().toLowerCase();
+    const list = rows.filter(p => (state.specUnqual || p.qualified) && (!state.specRecent || p.eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const selIdx = isSrv ? state.specSelSrv : state.specSelBlk;
+
+    renderRoleScatter("r-spec-svg", "r-spec-tip", list, {
+      xFn: p => p.per_r, yFn: p => p.eff, ySeFn: p => p.se,
+      showErrBars: state.specErr, dimLowConf: state.specDimLow, isLowConfFn: p => p.low_conf,
+      rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.n) * (isSrv ? 0.55 : 0.78))), xDec: 2,
+      xLabel: isSrv ? "Serve volume (serves / rally)" : "Block volume (blocks / rally)",
+      yLabel: `${lblEff}${state.specRecent ? " (Last 7d)" : ""} (pts / 100, m=${mS})`,
+      selIdx,
+      tipHtml: p => isSrv
+        ? `<b>${esc(p.name)}</b><br/>SP-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SP-VPM: ${fmt(p.sp_vpm, 2, true)}<br/>Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt) · Ace%: ${fmt(p.ace_pct, 1)}% · OppG3: ${fmt(p.opp_g3_pct, 1)}%`
+        : `<b>${esc(p.name)}</b><br/>Blk-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · BlkEPA/100R: ${fmt(p.blk_epa_r, 2, true)}<br/>Blk: ${p.n} (${p.stuff_n} stuff, ${p.inplay_n} touch, ${p.err_n} err)`,
+      onSelect: pickSel
+    });
+
+    const p = rows[selIdx] || rows[0];
+    document.getElementById("r-spec-detail").innerHTML = `
+      <div class="between" style="padding-bottom:6px;">
+        <div>
+          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(unq)</span>'}</h3>
+          <div class="muted">${isSrv ? (p.flt_pct >= 50 ? "Float-heavy" : "Jump server") : (p.stuff_pct >= 35 ? "Stuff blocker" : "Touch blocker")} · ${p.rallies}R</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="muted">${lblEff} (m=${mS})</div>
+          <div class="kpi-val tabnum ${valCls(p.eff)}">${fmt(p.eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.se, 1)}</span></div>
+        </div>
+      </div>
+      ${detailGridHtml(isSrv ? [
+        [`SP-Eff raw (m=0)`, fmt(p.eff_raw, 2, true), valCls(p.eff_raw)],
+        ["SP-VPM (/100R)", fmt(p.sp_vpm, 2, true), valCls(p.sp_vpm)],
+        ["Jump / Float SP-Eff", `${fmt(p.jmp_eff, 1, true)} / ${fmt(p.flt_eff, 1, true)}`, ""],
+        ["Serves (Jmp / Flt)", `${p.n} (${p.jmp_n} / ${p.flt_n})`, ""],
+        ["TrueAce% / SrvErr%", `${fmt(p.ace_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
+        ["Opp InSys% / Float%", `${fmt(p.opp_g3_pct, 1)}% / ${fmt(p.flt_pct, 1)}%`, ""],
+        [`Last 7d (${p.rec_n} srv)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
+        ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
+      ] : [
+        ["Blk-Eff raw (m=0)", fmt(p.eff_raw, 2, true), valCls(p.eff_raw)],
+        ["Blk-VPM (/100R)", fmt(p.blk_vpm, 2, true), valCls(p.blk_vpm)],
+        ["Blocks (Stf/Touch/Err)", `${p.n} (${p.stuff_n}/${p.inplay_n}/${p.err_n})`, ""],
+        ["Stuff% / InPlay% / Err%", `${fmt(p.stuff_pct, 1)}% / ${fmt(p.inplay_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
+        ["BlkEPA / 100R", fmt(p.blk_epa_r, 2, true), valCls(p.blk_epa_r)],
+        [`Last 7d (${p.rec_n} blk)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
+        ["Blocks / Rally", fmt(p.per_r, 2), ""],
+        ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
+      ])}
+      ${p.mmr_idx >= 0 ? `<button id="r-spec-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
+    const btn = document.getElementById("r-spec-open-prof");
+    if (btn) btn.onclick = () => openPlayerProfile(p.mmr_idx);
+
+    const cols = isSrv ? [
+      { k: "name", lbl: "Player", left: true, tip: "Player display name" },
+      { k: "eff", lbl: "SP-Eff", tip: "Serve Pressure pts/100 serves above baseline" },
+      { k: "sp_vpm", lbl: "SP-VPM", tip: "Serve Pressure per 100 rallies (m=150)" },
+      { k: "n", lbl: "Srv", tip: "Total human serves tracked" },
+      { k: "jmp_eff", lbl: "JmpEff", tip: "Jump serve SP-Eff (m=25)" },
+      { k: "flt_eff", lbl: "FltEff", tip: "Float serve SP-Eff (m=25)" },
+      { k: "ace_pct", lbl: "Ace%", tip: "True ace percentage" },
+      { k: "err_pct", lbl: "Err%", tip: "Serve fault percentage" },
+      { k: "opp_g3_pct", lbl: "OppG3%", tip: "Opponent G3 in-system pass rate allowed" },
+      { k: "rec_eff", lbl: "7d", tip: "Last 7 days SP-Eff" },
+      { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
+    ] : [
+      { k: "name", lbl: "Player", left: true, tip: "Player display name" },
+      { k: "eff", lbl: "Blk-Eff", tip: "Centered Block EPA/100 blocks (m slider)" },
+      { k: "blk_vpm", lbl: "BlkVPM", tip: "Block value per 100 rallies (m=150)" },
+      { k: "n", lbl: "Blk", tip: "Total net blocks" },
+      { k: "stuff_pct", lbl: "Stuff%", tip: "Terminal stuff-block rate" },
+      { k: "inplay_pct", lbl: "Touch%", tip: "Blocks kept in play" },
+      { k: "err_pct", lbl: "Err%", tip: "Block error / tool-out terminal rate" },
+      { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Standard Markov block EPA per 100 rallies" },
+      { k: "rec_eff", lbl: "7d", tip: "Last 7 days Blk-Eff" },
+      { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
+    ];
+    const sortSt = isSrv ? state.specSortSrv : state.specSortBlk;
+    renderRoleTable("r-spec-tbl-head", "r-spec-tbl-body", list, cols, sortSt, selIdx,
+      k => { sortSt.dir = sortSt.key === k ? -sortSt.dir : (k === "name" ? 1 : -1); sortSt.key = k; renderSpecialistsTab(); },
+      pickSel,
+      r => isSrv ? `
+        <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
+        <td class="right ${valCls(r.eff)}"><b>${fmt(r.eff, 2, true)}</b></td>
+        <td class="right">${fmt(r.sp_vpm, 2, true)}</td>
+        <td class="right">${r.n}</td>
+        <td class="right">${fmt(r.jmp_eff, 1, true)}</td>
+        <td class="right">${fmt(r.flt_eff, 1, true)}</td>
+        <td class="right">${fmt(r.ace_pct, 1)}%</td>
+        <td class="right">${fmt(r.err_pct, 1)}%</td>
+        <td class="right">${r.opp_g3_pct !== null ? fmt(r.opp_g3_pct, 1) + "%" : "-"}</td>
+        <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
+        <td class="right">${fmt(r.vpm, 2, true)}</td>` : `
+        <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
+        <td class="right ${valCls(r.eff)}"><b>${fmt(r.eff, 2, true)}</b></td>
+        <td class="right">${fmt(r.blk_vpm, 2, true)}</td>
+        <td class="right">${r.n}</td>
+        <td class="right">${fmt(r.stuff_pct, 1)}%</td>
+        <td class="right">${fmt(r.inplay_pct, 1)}%</td>
+        <td class="right">${fmt(r.err_pct, 1)}%</td>
+        <td class="right">${fmt(r.blk_epa_r, 2, true)}</td>
+        <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
+        <td class="right">${fmt(r.vpm, 2, true)}</td>`,
+      r => (state.specDimLow && r.low_conf ? "is-low-conf" : ""));
+  }
+
+  // Event wiring for Serve & Block tab
+  document.getElementById("r-spec-mode-srv").addEventListener("click", () => {
+    state.specMode = "srv";
+    const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
+    sB.classList.add("is-active"); sB.setAttribute("aria-pressed", "true");
+    bB.classList.remove("is-active"); bB.setAttribute("aria-pressed", "false");
+    renderSpecialistsTab();
+  });
+  document.getElementById("r-spec-mode-blk").addEventListener("click", () => {
+    state.specMode = "blk";
+    const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
+    bB.classList.add("is-active"); bB.setAttribute("aria-pressed", "true");
+    sB.classList.remove("is-active"); sB.setAttribute("aria-pressed", "false");
+    renderSpecialistsTab();
+  });
+  document.getElementById("r-spec-m-slider").addEventListener("input", e => { state.specM = Number(e.target.value); document.getElementById("r-spec-m-val").textContent = state.specM; renderSpecialistsTab(); });
+  document.getElementById("r-spec-show-unqual").addEventListener("change", e => { state.specUnqual = e.target.checked; renderSpecialistsTab(); });
+  document.getElementById("r-spec-err-bars").addEventListener("change", e => { state.specErr = e.target.checked; renderSpecialistsTab(); });
+  document.getElementById("r-spec-dim-low").addEventListener("change", e => { state.specDimLow = e.target.checked; renderSpecialistsTab(); });
+  document.getElementById("r-spec-recent").addEventListener("change", e => { state.specRecent = e.target.checked; renderSpecialistsTab(); });
+  document.getElementById("r-spec-search").addEventListener("input", e => { state.specSearch = e.target.value; renderSpecialistsTab(); });
+
+  function renderProfileRoleDossier(pl) {
+    const el = document.getElementById("prof-role-dossier");
+    if (!el || !hasPbp || !ROLES) { if (el) el.classList.add("hidden"); return; }
+    const rm = ROLES.meta, sm = SPEC ? SPEC.meta : {};
+    const findM = arr => arr.find(x => x.mmr_idx === pl.idx);
+    const sp = findM(roleSpikers), st = findM(roleSetters), lb = findM(roleLiberos);
+    const sv = findM(specServers), bk = findM(specBlockers);
+    if (!sp && !st && !lb && !sv && !bk) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden");
+
+    const card = (lbl, obj, effFn, seVal, subTxt, tab, pickFn) => obj
+      ? { lbl, val: `${fmt(effFn(obj), 2, true)} ±${fmt(seVal, 1)}`, sub: subTxt, tab, idx: obj.idx, pickFn }
+      : { lbl, val: "-", sub: "Below sample min", tab: null };
+    const cards = [
+      card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmt(sp.true_hit, 3)}` : "", "spiker", i => { state.rKSel = i; }),
+      card("Setter S-Eff", st, o => (100 * o.sum_delta) / (o.act + 40), st ? (rm.set_sigma || 18) / Math.sqrt(st.act + 40) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
+      card("Libero L-Eff", lb, o => (100 * o.sum_delta) / (o.fc_n + 40), lb ? (rm.lib_sigma || 16) / Math.sqrt(lb.fc_n + 40) : 0, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}%` : "", "libero", i => { state.rLSel = i; }),
+      card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
+      card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })
+    ];
+    el.innerHTML = cards.map((c, ci) => `
+      <div class="ledger-item ${c.tab ? "is-clickable" : ""}" data-doss="${ci}">
+        <div class="muted">${esc(c.lbl)}</div>
+        <div class="kpi-val tabnum">${esc(c.val)}</div>
+        <div class="ledger-sub tabnum">${esc(c.sub)}</div>
+      </div>`).join("");
+    el.querySelectorAll("[data-doss]").forEach(node => {
+      const c = cards[Number(node.dataset.doss)];
+      if (c && c.tab) node.addEventListener("click", () => { c.pickFn(c.idx); switchTab(c.tab); });
+    });
+  }
+
+  function renderMatchGradeSheetHtml(matchIdx) {
+    const rows = MATCH_GRADES[String(matchIdx)];
+    if (!rows || !rows.length) return "";
+    return `
+      <div class="tbl-wrap" style="margin-top:8px;max-height:240px;">
+        <table class="tabnum">
+          <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th>EPA</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
+          <tbody>${rows.map(r => `
+            <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}">
+              <td class="left"><b>${esc(r[0])}</b></td>
+              <td class="left muted">${r[2] === 0 ? "A" : "B"}</td>
+              <td class="right">${r[3]}</td>
+              <td class="right ${valCls(r[4])}"><b>${fmt(r[4], 1, true)}</b></td>
+              <td class="right ${valCls(r[5])}">${r[5] !== null ? `${fmt(r[5], 1, true)} <span class="muted">(${r[6]})</span>` : "-"}</td>
+              <td class="right ${valCls(r[7])}">${r[7] !== null ? `${fmt(r[7], 1, true)} <span class="muted">(${r[8]})</span>` : "-"}</td>
+              <td class="right ${valCls(r[9])}">${r[9] !== null ? `${fmt(r[9], 1, true)} <span class="muted">(${r[10]})</span>` : "-"}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  function wireMatchGradeClicks(container) {
+    container.querySelectorAll("tr[data-gmidx]").forEach(tr => {
+      const idx = Number(tr.dataset.gmidx);
+      if (idx >= 0) tr.addEventListener("click", () => openPlayerProfile(idx));
+    });
+  }
+
+  function renderCompareRoles(pA, pB) {
+    const panel = document.getElementById("cmp-role-panel");
+    const box = document.getElementById("cmp-role-bars");
+    if (!panel || !box || !hasPbp || !ROLES) { if (panel) panel.classList.add("hidden"); return; }
+    const rm = ROLES.meta, sm = SPEC ? SPEC.meta : {};
+    const byNameId = (arr, p) => arr.find(x => (x.name + "::" + x.id) === (p.name + "::" + p.id));
+    const specs = [
+      { lbl: "Spiker A-Eff", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r ? { v: (100 * r.sum_epa) / (r.att + 40), se: (rm.spk_sigma || 25) / Math.sqrt(r.att + 40), n: r.att + " att" } : null; } },
+      { lbl: "Setter S-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleSetters, p); return r ? { v: (100 * r.sum_delta) / (r.act + 40), se: (rm.set_sigma || 18) / Math.sqrt(r.act + 40), n: r.act + " act" } : null; } },
+      { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: (100 * r.sum_delta) / (r.fc_n + 40), se: (rm.lib_sigma || 16) / Math.sqrt(r.fc_n + 40), n: r.fc_n + " FC" } : null; } },
+      { lbl: "Serve SP-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(specServers, p); return r ? { v: (100 * r.sum_d) / (r.n + 40), se: (sm.srv_sigma || 20) / Math.sqrt(r.n + 40), n: r.n + " srv" } : null; } },
+      { lbl: "Block Blk-Eff", lo: -20, hi: 20, get: p => { const r = byNameId(specBlockers, p); return r ? { v: (100 * r.sum_d) / (r.n + 25), se: (sm.blk_sigma || 30) / Math.sqrt(r.n + 25), n: r.n + " blk" } : null; } }
+    ];
+    const items = specs.map(s => ({ ...s, a: s.get(pA), b: s.get(pB) })).filter(x => x.a || x.b);
+    if (!items.length) { panel.classList.add("hidden"); return; }
+    panel.classList.remove("hidden");
+    const pct = (v, lo, hi) => Math.max(0, Math.min(100, (100 * (v - lo)) / (hi - lo)));
+    box.innerHTML = items.map(it => {
+      const band = (o, col) => {
+        if (!o) return `<span class="muted">-</span>`;
+        const l = pct(o.v - o.se, it.lo, it.hi), r = pct(o.v + o.se, it.lo, it.hi), c = pct(o.v, it.lo, it.hi);
+        return `<div style="position:relative;height:14px;background:var(--surface-subtle);border-radius:4px;">
+          <div style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line);"></div>
+          <div style="position:absolute;left:${l}%;width:${Math.max(2, r - l)}%;top:4px;height:6px;background:${col};opacity:0.45;border-radius:3px;"></div>
+          <div style="position:absolute;left:calc(${c}% - 3px);top:2px;width:6px;height:10px;background:${col};border-radius:2px;"></div>
+        </div>`;
+      };
+      return `<div>
+        <div class="between tabnum" style="margin-bottom:4px;">
+          <b>${esc(it.lbl)}</b>
+          <span>
+            <span style="color:var(--chart-1);">${it.a ? `${fmt(it.a.v, 2, true)} ±${fmt(it.a.se, 1)} (${it.a.n})` : "-"}</span>
+            <span class="muted"> vs </span>
+            <span style="color:var(--chart-2);">${it.b ? `${fmt(it.b.v, 2, true)} ±${fmt(it.b.se, 1)} (${it.b.n})` : "-"}</span>
+          </span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          ${band(it.a, "var(--chart-1)")}
+          ${band(it.b, "var(--chart-2)")}
+        </div>
+      </div>`;
+    }).join("");
+  }

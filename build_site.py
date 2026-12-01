@@ -23,6 +23,7 @@ SITE_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SITE_DIR))
 import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
+import extra_metrics as em  # noqa: E402
 
 CPU_KEY = ing.CPU_KEY
 ALLOWED_MODES = {"4v4", "5v5"}
@@ -87,7 +88,7 @@ def compute_elo(matches: list[ing.MatchRecord], k_factor: float = 32.0) -> dict[
     return dict(elo)
 
 
-def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], lam: float = 0.5) -> dict[str, float]:
+def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], lam: float = 0.5) -> tuple[dict[str, float], dict[str, float]]:
     idx = {p: i for i, p in enumerate(players)}
     n = len(players)
     rows_x = []
@@ -103,21 +104,24 @@ def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], la
 
     X = np.vstack(rows_x)
     theta = np.zeros(n, dtype=np.float64)
+    H = np.eye(n, dtype=np.float64)
     for _ in range(50):
         logits = X @ theta
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
         grad = X.T @ (probs - y) + lam * theta
-        if np.linalg.norm(grad, ord=np.inf) < 1e-9:
-            break
         w = probs * (1.0 - probs)
         H = (X.T * w) @ X + lam * np.eye(n)
+        if np.linalg.norm(grad, ord=np.inf) < 1e-9:
+            break
         theta -= np.linalg.solve(H, grad)
 
+    cov_diag = np.diag(np.linalg.inv(H))
     scale = 400.0 / math.log(10.0)
     raw = {p: 1500.0 + scale * float(theta[idx[p]]) for p in players}
+    se_map = {p: scale * math.sqrt(max(0.0, float(cov_diag[idx[p]]))) for p in players}
     hvals = [v for p, v in raw.items() if p != CPU_KEY]
     shift = 1500.0 - (sum(hvals) / len(hvals)) if hvals else 0.0
-    return {p: v + shift for p, v in raw.items()}
+    return {p: v + shift for p, v in raw.items()}, se_map
 
 
 def compute_box_metrics(box_matches: list[dict]) -> dict:
@@ -401,9 +405,13 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     p_full, p_even, p_odd = defaultdict(empty_acc), defaultdict(empty_acc), defaultdict(empty_acc)
     p_seq: dict[str, int] = defaultdict(int)
     p_slot_exp: dict[str, float] = defaultdict(float)
+    rec_cutoff = (max(r["ts"] for r in rallies) - em.RECENT_WINDOW_DAYS * 86400.0) if rallies else 0.0
+    p_rec_r, p_rec_t, p_rec_tot = Counter(), Counter(), defaultdict(float)
+    rally_player_epas: list[float] = []
 
     for ri, r in enumerate(rallies):
         cs, w, reason, epas = r["contacts"], r["winner_side"], r.get("reason", ""), adj_epas[ri]
+        is_rec = r["ts"] >= rec_cutoff
         last = len(cs) - 1
         tpos, tneg = _pad_team(r["team_pos"], r["mode"]), _pad_team(r["team_neg"], r["mode"])
         n_m = len(tpos)
@@ -423,12 +431,19 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             parity[k] = par
             p_full[k]["r"] += 1
             (p_even if par == 0 else p_odd)[k]["r"] += 1
+            if is_rec:
+                p_rec_r[k] += 1
 
+        r_p_tot: dict[str, float] = defaultdict(float)
         for i, c in enumerate(cs):
             k = c.get("key")
             if not k or k == CPU_KEY:
                 continue
             epa = epas[i]
+            r_p_tot[k] += epa
+            if is_rec:
+                p_rec_t[k] += 1
+                p_rec_tot[k] += epa
             kind = c["kind"]
             won = c["side"] == w
             targets = (p_full[k], (p_even if parity[k] == 0 else p_odd)[k])
@@ -471,6 +486,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
                     acc["dt"] += 1
                     if kind == "shank":
                         acc["shk"] += 1
+        for k in in_rally:
+            rally_player_epas.append(100.0 * r_p_tot.get(k, 0.0))
 
     # 3. Full Rally RAPM & Serve/Sideout RAPM
     all_keys = sorted({pk for r in rallies for pk in (_pad_team(r["team_pos"], r["mode"]) + _pad_team(r["team_neg"], r["mode"]))})
@@ -514,7 +531,9 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         return X_r, y_pm, y_bin, srv_cov, X_sp, np.array(s_y, dtype=np.float64)
 
     X_r, y_pm, y_bin, srv_cov, X_sp, s_y = build_rapm_mats(rallies)
-    w_rapm = Ridge(alpha=RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-10).fit(X_r, y_pm).coef_[:n_p]
+    rapm_reg = Ridge(alpha=RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-10).fit(X_r, y_pm)
+    w_rapm = rapm_reg.coef_[:n_p]
+    rapm_se = em.compute_rapm_se(X_r, y_pm, rapm_reg, n_p, RAPM_ALPHA)
     w_split = Ridge(alpha=SPLIT_RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-10).fit(X_sp, s_y).coef_
     w_srv_r, w_side_r = w_split[:n_p], w_split[n_p:]
 
@@ -663,6 +682,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
 
     qual_vpms = [calc_vpm(k)[0] for k in qual_keys]
     repl_vpm = float(np.percentile(qual_vpms, 20)) if qual_vpms else -7.5
+    sig_r = float(np.std(rally_player_epas)) if rally_player_epas else 35.0
 
     rows_out = []
     for pk in cand_keys:
@@ -670,6 +690,14 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         nr, nt = acc["r"], acc["t"]
         is_qual = pk in qual_keys
         vpm, ovpm, dvpm, rp, srp, sdp, ep_r, o_r, d_r = calc_vpm(pk)
+        shr = nr / (nr + m_shr) if nr else 0.0
+        ip = k_idx.get(pk)
+        epa_se = (sig_r / math.sqrt(nr)) * w_epa * shr * k_epa if nr else 0.0
+        r_se = float(rapm_se[ip]) if ip is not None else 0.0
+        vpm_se = math.hypot(epa_se, (1.0 - w_epa) * r_se)
+        rec_r, rec_t = p_rec_r[pk], p_rec_t[pk]
+        rec_vpm = ((1.0 - w_epa) * rp + w_epa * ((100.0 * p_rec_tot[pk] / rec_r) * (rec_r / (rec_r + m_shr)) * k_epa)) if rec_r >= 20 else None
+        rec_veff = (100.0 * p_rec_tot[pk] / rec_t) if rec_t >= 10 else None
         veff = (100.0 * acc["tot"] / nt) if nt else 0.0
         usage = (nt / nr) if nr else 0.0
         slot_exp = p_slot_exp.get(pk, 0.0)
@@ -714,6 +742,10 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             "box_mvp_r": r3(bx["mvp_per_r"]) if bx else None,
             "box_margin": r2(bx["margin_100"]) if bx else None,
             "box_bpm8": r2(bx["bpm8"]) if bx else None,
+            "vpm_se": r2(vpm_se),
+            "rec_vpm": r2(rec_vpm) if rec_vpm is not None else None,
+            "rec_veff": r2(rec_veff) if rec_veff is not None else None,
+            "rec_r": rec_r,
         })
 
     rows_out.sort(key=lambda r: (-int(r["is_qual"]), -r["vpm"], -r["v_eff"]))
@@ -755,7 +787,7 @@ def build_site(
     human_keys = [p for p in all_keys if p != CPU_KEY]
 
     elo_map = compute_elo(matches, k_factor=32.0) if matches else {}
-    bt_map = compute_bradley_terry(matches, all_keys, lam=0.5) if matches else {}
+    bt_map, bt_se_map = compute_bradley_terry(matches, all_keys, lam=0.5) if matches else ({}, {})
 
     gp, wins, losses = Counter(), Counter(), Counter()
     for m in matches:
@@ -775,6 +807,7 @@ def build_site(
             "name": display_names[p],
             "sid4": short_id(p),
             "bt_mmr": round(bt_map[p], 1),
+            "bt_se": round(bt_se_map.get(p, 0.0), 1),
             "elo_mmr": round(elo_map[p], 1),
             "gp": gp[p],
             "w": wins[p],
@@ -788,7 +821,7 @@ def build_site(
     mmr_key_to_idx[CPU_KEY] = -1
 
     mmr_players = [
-        [r["name"], r["sid4"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"]]
+        [r["name"], r["sid4"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["bt_se"]]
         for r in mmr_objs
     ]
     compact_matches = [
@@ -816,12 +849,14 @@ def build_site(
     ]
     box_res = compute_box_metrics(box_matches)
     pbp_data = ing.extract_pbp_rallies(
-        local_root, include_local, sid_latest, name_to_sid, archive_path=SITE_DIR / "pbp_archive.json.gz"
+        local_root, include_local, sid_latest, name_to_sid,
+        archive_path=SITE_DIR / "pbp_archive.json.gz", submissions_dir=submissions_dir,
     )
     rallies = [
         r for r in pbp_data["rallies"]
         if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
     ]
+    rallies.sort(key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 
     pbp_res = (
@@ -829,10 +864,25 @@ def build_site(
         if has_pbp
         else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
     )
-    roles_res = (
-        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names)
+    roles_res, role_ctx = (
+        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names, bt_map=bt_map)
         if has_pbp
+        else (None, None)
+    )
+    spec_res = (
+        em.compute_specialist_metrics(
+            rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"], role_ctx["v_pg_by_rally"],
+            mmr_key_to_idx, display_names, {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
+        )
+        if has_pbp and role_ctx
         else None
+    )
+    match_grades = (
+        em.compute_match_grade_sheets(
+            matches, rallies, role_ctx["oof_std_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
+        )
+        if has_pbp and role_ctx
+        else {}
     )
 
     pbp_players = [
@@ -845,6 +895,7 @@ def build_site(
             r["rallies"], r["touches"], r["bt_mmr"], r["elo_mmr"],
             r["gp"], r["w"], r["l"],
             r["box_m"], r["box_mvp_r"], r["box_margin"], r["box_bpm8"],
+            r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"],
         ]
         for r in pbp_res["pbp_rows"]
     ]
@@ -882,22 +933,26 @@ def build_site(
         "bpm_weights": box_res["weights"],
         "reliability": pbp_res["reliability"],
         "roles": roles_res,
+        "specialists": spec_res,
+        "match_grades": match_grades,
     }
 
     check_finite(bundle)
     template_path = SITE_DIR / "template.html"
     tpl = template_path.read_text(encoding="utf-8")
-    for ph in ("__SITE_DATA_JSON__", "__APP_CORE_JS__", "__APP_ROLES_JS__", "__APP_VIEWS_JS__"):
+    for ph in ("__SITE_DATA_JSON__", "__APP_CORE_JS__", "__APP_ROLES_JS__", "__APP_EXTRA_JS__", "__APP_VIEWS_JS__"):
         if ph not in tpl:
             raise RuntimeError(f"Missing {ph} placeholder in template.html")
     site_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
     core_js = (SITE_DIR / "app_core.js").read_text(encoding="utf-8")
     roles_js = (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")
+    extra_js = (SITE_DIR / "app_extra.js").read_text(encoding="utf-8")
     views_js = (SITE_DIR / "app_views.js").read_text(encoding="utf-8")
     out_html = (
         tpl.replace("__SITE_DATA_JSON__", site_json, 1)
         .replace("__APP_CORE_JS__", core_js, 1)
         .replace("__APP_ROLES_JS__", roles_js, 1)
+        .replace("__APP_EXTRA_JS__", extra_js, 1)
         .replace("__APP_VIEWS_JS__", views_js, 1)
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)

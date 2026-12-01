@@ -22,10 +22,10 @@
   const ARCH_NAMES = ["Elite Both", "Pure Efficiency", "Effective Anchor", "Developing", "Box-Only (<100R)"];
   const ARCH_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 
-  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l]
+  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se]
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => ({
     idx: i, rank: i + 1, name: r[0], id: r[1], bt_mmr: r[2], elo_mmr: r[3],
-    gp: r[4], w: r[5], l: r[6], win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
+    gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null, win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
     peak_elo: r[3], low_elo: r[3], cur_streak: 0, longest_win: 0, timeline: []
   }));
 
@@ -37,7 +37,7 @@
     const getE = i => (i < 0 ? cpuElo : eloByIdx[i]);
     const addE = (i, d) => { if (i < 0) cpuElo += d; else eloByIdx[i] += d; };
 
-    SITE_DATA.matches.forEach(m => {
+    SITE_DATA.matches.forEach((m, mi) => {
       const [ts, mode, stage, sa, sb, wA, tA, tB] = m;
       const rA = tA.reduce((s, x) => s + getE(x), 0) / tA.length;
       const rB = tB.reduce((s, x) => s + getE(x), 0) / tB.length;
@@ -55,7 +55,7 @@
           const eloNow = eloByIdx[pi];
           const gno = pl.timeline.length + 1;
           pl.timeline.push({
-            gno, ts, mode, stage, won, setsStr, elo: eloNow, delta,
+            gno, matchIdx: mi, ts, mode, stage, won, setsStr, elo: eloNow, delta,
             mates: team.filter(x => x !== pi),
             opps: oppTeam.slice()
           });
@@ -88,6 +88,7 @@
     rallies: r[22], touches: r[23], bt_mmr: r[24], elo_mmr: r[25],
     mmr_gp: r[26], mmr_w: r[27], mmr_l: r[28],
     box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
+    vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0,
     custom_vpm: r[4], custom_war: r[20]
   }));
 
@@ -167,8 +168,8 @@
       const topEff = [...qualPlayers].sort((a, b) => b.v_eff - a.v_eff)[0];
       const topRapm = [...qualPlayers].sort((a, b) => b.rapm - a.rapm)[0];
       cards.push(
-        { lbl: "#1 Overall VPM", val: topVpm.name, sub: `${fmt(topVpm.vpm, 2, true)} pts/100R (${topVpm.rallies}R)`, tip: "Volleyball Plus-Minus leader among qualified players", mmrIdx: topVpm.mmr_idx },
-        { lbl: "#1 Global BT MMR", val: topMmr.name, sub: `${topMmr.bt_mmr.toFixed(1)} (${topMmr.w}-${topMmr.l})`, tip: "Global Regularized Bradley-Terry MMR leader across all players", mmrIdx: topMmr.idx },
+        { lbl: "#1 Overall VPM", val: topVpm.name, sub: `${fmt(topVpm.vpm, 2, true)} ±${fmt(topVpm.vpm_se, 1)} (${topVpm.rallies}R)`, tip: "Volleyball Plus-Minus leader among qualified players", mmrIdx: topVpm.mmr_idx },
+        { lbl: "#1 Global BT MMR", val: topMmr.name, sub: `${topMmr.bt_mmr.toFixed(1)} ±${fmt(topMmr.bt_se, 0)} (${topMmr.w}-${topMmr.l})`, tip: "Global Regularized Bradley-Terry MMR leader across all players", mmrIdx: topMmr.idx },
         { lbl: "#1 Touch efficiency (V-Eff)", val: topEff.name, sub: `${fmt(topEff.v_eff, 2, true)} EPA/100T`, tip: "Highest Markov EPA per 100 touches among qualified players", mmrIdx: topEff.mmr_idx },
         { lbl: "#1 Lineup RAPM", val: topRapm.name, sub: `${fmt(topRapm.rapm, 2, true)} pts/100R`, tip: "Highest Ridge Regularized Adjusted Plus-Minus", mmrIdx: topRapm.mmr_idx }
       );
@@ -265,7 +266,11 @@
     { key: "s_eff", label: "S-Eff (Setter Delivery / 100 Acts)", zero: true },
     { key: "l_eff", label: "L-Eff (Libero Pass-Grade / 100 FC)", zero: true },
     { key: "sr_eff", label: "SR-Eff (Serve-Receive / 100 SR)", zero: true },
-    { key: "dig_eff", label: "Dig-Eff (Floor Hard-Dig / 100 Digs)", zero: true }
+    { key: "dig_eff", label: "Dig-Eff (Floor Hard-Dig / 100 Digs)", zero: true },
+    { key: "sp_eff", label: "SP-Eff (Serve Pressure / 100 Srv)", zero: true },
+    { key: "blk_eff", label: "Blk-Eff (Blocking / 100 Blk)", zero: true },
+    { key: "rec_vpm", label: "Last 7d VPM (Pts / 100 Rallies)", zero: true },
+    { key: "rec_veff", label: "Last 7d V-Eff (EPA / 100 Touches)", zero: true }
   ];
   const AXIS_MAP = Object.fromEntries(AXES.map(a => [a.key, a]));
 
@@ -367,7 +372,7 @@
           <div><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></div>
           <div class="muted">${ARCH_NAMES[p.arch]} · ${p.rallies}R · ${p.touches}T</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;margin-top:6px;" class="tabnum">
-            <span>VPM: <b>${fmt(p.vpm, 2, true)}</b></span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span>
+            <span>VPM: <b>${fmt(p.vpm, 2, true)}</b> (±${fmt(p.vpm_se, 1)})</span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span>
             <span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span><span>Use: <b>${fmt(p.usage, 2)}</b></span>
             <span>TrueHit%: <b>${fmt(p.true_hit, 3)}</b></span><span>BT MMR: <b>${fmt(p.bt_mmr, 1)}</b></span>
           </div>`;
@@ -460,9 +465,10 @@
           </div>
         </div>
         <div class="row tabnum" style="gap:4px 14px;font-size:var(--text-sm);">
-          <span>VPM: <b>${fmt(p.vpm, 2, true)}</b> (O ${fmt(p.o_vpm, 1, true)} / D ${fmt(p.d_vpm, 1, true)})</span>
+          <span>VPM: <b>${fmt(p.vpm, 2, true)}</b> ±${fmt(p.vpm_se, 1)} (O ${fmt(p.o_vpm, 1, true)} / D ${fmt(p.d_vpm, 1, true)})</span>
           <span>Custom: <b class="pri">${fmt(p.custom_vpm, 2, true)}</b></span>
           <span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span>
+          <span>7d VPM: <b>${fmt(p.rec_vpm, 1, true)}</b></span>
           <span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span>
           <span>TrueHit%: <b>${fmt(p.true_hit, 3)}</b></span>
           <span>MMR: <b>${fmt(p.bt_mmr, 1)}</b></span>
@@ -658,7 +664,8 @@
     btn.addEventListener("click", () => {
       const presets = {
         eff_vpm: ["v_eff", "vpm", 100], use_eff: ["usage", "v_eff", 100],
-        off_def: ["o_vpm", "d_vpm", 100], rapm_eff: ["v_eff", "rapm", 100], mvp_margin: ["box_mvp_r", "box_margin", 100]
+        off_def: ["o_vpm", "d_vpm", 100], rapm_eff: ["v_eff", "rapm", 100],
+        recent7d: ["rec_veff", "rec_vpm", 100], mvp_margin: ["box_mvp_r", "box_margin", 100]
       };
       const [xk, yk, mr] = presets[btn.dataset.preset];
       state.xKey = xk; state.yKey = yk; state.minRallies = mr; state.activePreset = btn.dataset.preset;
@@ -801,6 +808,7 @@
         </div>
       </div>`;
     }).join("");
+    if (typeof renderCompareRoles === "function") renderCompareRoles(pA, pB);
   }
 
   function renderMainTable() {
@@ -837,7 +845,7 @@
           <td class="left muted">${i + 1}</td>
           <td class="left"><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></td>
           <td class="left"><span class="dot" style="background:${ARCH_COLORS[p.arch]}"></span>${ARCH_NAMES[p.arch]}</td>
-          <td class="right ${valCls(p.vpm)}"><b>${fmt(p.vpm, 2, true)}</b></td>
+          <td class="right ${valCls(p.vpm)}"><b>${fmt(p.vpm, 2, true)}</b> <span class="muted">±${fmt(p.vpm_se, 1)}</span></td>
           <td class="right">${fmt(p.o_vpm, 2, true)}</td>
           <td class="right">${fmt(p.d_vpm, 2, true)}</td>
           <td class="right ${valCls(p.v_eff)}">${fmt(p.v_eff, 2, true)}</td>
@@ -879,7 +887,7 @@
         <tr class="clickable" data-midx="${p.idx}">
           <td class="left muted">${i + 1}</td>
           <td class="left"><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></td>
-          <td class="right"><b>${p.bt_mmr.toFixed(1)}</b></td>
+          <td class="right"><b>${p.bt_mmr.toFixed(1)}</b> <span class="muted">±${fmt(p.bt_se, 0)}</span></td>
           <td class="right">${p.elo_mmr.toFixed(1)}</td>
           <td class="right">${p.peak_elo.toFixed(1)}</td>
           <td class="right">${p.gp}</td>

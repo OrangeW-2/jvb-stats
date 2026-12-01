@@ -64,15 +64,15 @@
     }
 
     const cards = [
-      { lbl: "Global BT MMR", val: pl.bt_mmr.toFixed(1), sub: `Rank #${pl.rank} / ${mmrPlayers.length}` },
+      { lbl: "Global BT MMR", val: `${pl.bt_mmr.toFixed(1)} ±${fmt(pl.bt_se, 0)}`, sub: `Rank #${pl.rank} / ${mmrPlayers.length}` },
       { lbl: "Chronological Elo", val: pl.elo_mmr.toFixed(1), sub: `Peak ${pl.peak_elo.toFixed(1)} · Low ${pl.low_elo.toFixed(1)}` },
       { lbl: "Match record", val: `${pl.w}-${pl.l} (${pl.win_pct.toFixed(1)}%)`, sub: `${pl.gp} online matches` },
       { lbl: "Streaks", val: fmtStreak(pl.cur_streak), sub: `Best win streak: ${pl.longest_win}W` },
       pbp && pbp.qualified
-        ? { lbl: "Impact (VPM / RAPM)", val: `${fmt(pbp.vpm, 2, true)}`, sub: `RAPM ${fmt(pbp.rapm, 2, true)} · ${pbp.rallies}R` }
+        ? { lbl: "Impact (VPM / RAPM)", val: `${fmt(pbp.vpm, 2, true)} ±${fmt(pbp.vpm_se, 1)}`, sub: `RAPM ${fmt(pbp.rapm, 2, true)} · ${pbp.rallies}R` }
         : { lbl: "PBP efficiency", val: pbp ? `${pbp.rallies}R` : "N/A", sub: pbp ? "Unqualified (<100R)" : "No PBP telemetry" },
       pbp && pbp.qualified
-        ? { lbl: "Efficiency (V-Eff)", val: `${fmt(pbp.v_eff, 2, true)}`, sub: `Use ${fmt(pbp.usage, 2)} · Hit ${fmt(pbp.true_hit, 3)}` }
+        ? { lbl: "Efficiency (V-Eff / 7d)", val: `${fmt(pbp.v_eff, 2, true)}`, sub: `7d VPM ${fmt(pbp.rec_vpm, 1, true)} · Hit ${fmt(pbp.true_hit, 3)}` }
         : { lbl: "Wins Above Repl", val: "-", sub: "Needs >=100 PBP rallies" }
     ];
     document.getElementById("prof-summary").innerHTML = cards.map(c => `
@@ -81,6 +81,7 @@
         <div class="kpi-val tabnum">${esc(c.val)}</div>
         <div class="ledger-sub tabnum">${esc(c.sub)}</div>
       </div>`).join("");
+    if (typeof renderProfileRoleDossier === "function") renderProfileRoleDossier(pl);
 
     const tl = pl.timeline;
     const span = tl.length ? `${tl[0].ts.slice(0, 10)} to ${tl[tl.length - 1].ts.slice(0, 10)}` : "";
@@ -170,7 +171,8 @@
     }
 
     const gm = tl[selIdx];
-    document.getElementById("match-inspector").innerHTML = gm ? `
+    const insEl = document.getElementById("match-inspector");
+    insEl.innerHTML = gm ? `
       <div class="between" style="margin-bottom:6px;">
         <b>Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})</b>
         <span class="tabnum ${gm.won ? "pos" : "neg"}" style="font-weight:700;">
@@ -180,7 +182,9 @@
       <div class="grid-2 muted">
         <div><b style="color:var(--ink);">Teammates:</b> ${esc(formatPlayerList(gm.mates))}</div>
         <div><b style="color:var(--ink);">Opponents:</b> ${esc(formatPlayerList(gm.opps))}</div>
-      </div>` : `<span class="muted">No matches recorded.</span>`;
+      </div>
+      ${typeof renderMatchGradeSheetHtml === "function" ? renderMatchGradeSheetHtml(gm.matchIdx) : ""}` : `<span class="muted">No matches recorded.</span>`;
+    if (gm && typeof wireMatchGradeClicks === "function") wireMatchGradeClicks(insEl);
 
     // Match Log table
     document.getElementById("prof-match-log").innerHTML = [...tl].reverse().map(g => `
@@ -391,6 +395,9 @@
         ["Att% (Setter)", "Attackable Set Rate", "Share of setting actions producing a 3rd-touch teammate attack or an active 2nd-touch dump."],
         ["L-Eff / L-VPM", "Libero First-Contact Efficiency & Impact", "DataVolley pass-grade points per 100 cross-net non-block first contacts above the human incoming-ball baseline, shrunk by m=40 (L-Eff) or per 100 rallies at m=150 (L-VPM)."],
         ["SR-Eff / Dig-Eff", "Serve-Receive vs. Floor-Dig Efficiency", "Sub-skill splits of L-Eff (m=25) separating incoming serves (SR-Eff) from incoming attacks, tips, and blocks (Dig-Eff)."],
+        ["SP-Eff / Blk-Eff", "Serve Pressure & Net Blocking", "SP-Eff measures DataVolley receive disruption + aces - errors per 100 serves (m=40); Blk-Eff measures centered net block EPA per 100 blocks (m=25)."],
+        ["Opp-MMR Adj", "Opponent Lobby Baseline", "5-fold OOF linear adjustment on opposing lineup BT MMR so role ratings earned against stronger or weaker lobbies are leveled fairly."],
+        ["+/-1 SE / Last 7d", "Uncertainty & Recent Form", "+/-1 SE shows posterior standard error from per-event variance or Bradley-Terry Hessian; Last 7d isolates the trailing 7 days of telemetry."],
         ["G3 / G2 / G1 / G0", "DataVolley Pass-Grade Ladder", "G3_insys_att leads to attack/dump; G_overpass_nt caps lucky bounce overpasses; G2_insys_tip; G1_shank_alive; G1_oos; G2_blk_neutral and G2_set_neutral neutralize opponent blocks on clean passes (missed setter jumpsets) and setter errors; G0_err is a terminal error."]
       ]
     }
@@ -423,6 +430,7 @@
     else if (state.tab === "spiker") { renderSpikerTab(); }
     else if (state.tab === "setter") { renderSetterTab(); }
     else if (state.tab === "libero") { renderLiberoTab(); }
+    else if (state.tab === "specialists") { renderSpecialistsTab(); }
     else if (state.tab === "compare") { renderCompare(); renderMainTable(); }
     else if (state.tab === "profile") { renderProfile(); }
     else if (state.tab === "engine") { renderEngine(); }
@@ -430,7 +438,7 @@
 
   // Graceful MMR-only mode if dataset has no PBP telemetry
   if (!hasPbp) {
-    ["scatter", "spiker", "setter", "libero", "engine"].forEach(t => {
+    ["scatter", "spiker", "setter", "libero", "specialists", "engine"].forEach(t => {
       document.querySelector(`[data-tab="${t}"]`).classList.add("hidden");
     });
   }
