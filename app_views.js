@@ -357,7 +357,7 @@
       items: [
         ["VPM", "Volleyball Plus-Minus", "Flagship overall effectiveness rating (team-equivalent expected point margin per 100 rallies above average): 75% calibrated PBP EPA/100R + 25% Rally RAPM."],
         ["O-VPM / D-VPM", "Offensive & Defensive VPM", "Additive split of VPM (O-VPM + D-VPM = VPM) combining offensive PBP EPA + Sideout RAPM vs. defensive PBP EPA + Serve RAPM."],
-        ["V-Eff", "Volleyball Touch Efficiency", "Play-by-play Markov Expected Points Added per 100 Touches (EPA/100T). Measures per-touch execution quality independent of touch volume."],
+        ["V-Eff", "Volleyball Touch Efficiency", "Role-centered play-by-play Markov Expected Points Added per 100 Touches (EPA/100T) above human role averages. Measures per-touch execution quality without positional role-mix bias."],
         ["EPA", "Expected Points Added", "Zero-sum change in rally win probability caused by a contact: V(after) - V(before). Positive EPA increases your team's rally win odds."],
         ["Usage (Use)", "Touch Share per Rally", "Attributed contacts divided by rallies played."],
         ["V-WAR", "Volleyball Wins Above Replacement", "Cumulative Best-of-3 (21-pt) match wins contributed above replacement level (p20 of qualified humans), scaled by 1/team_size slot exposure."]
@@ -375,7 +375,7 @@
     {
       title: "Volleyball splits and validation",
       items: [
-        ["TrueHit%", "True Hitting Percentage", "(True Kills - Direct Attack Errors) / Attack Attempts across spikes, tips, and dumps, including kills forced off a failed defensive touch."],
+        ["TrueHit%", "True Hitting Percentage", "(True Kills - Direct & Stuff-Blocked Attack Errors) / Attack Attempts, including kills forced off a failed defensive touch."],
         ["TrueAce% / ServeErr%", "Serve Splits", "TrueAce% counts direct aces plus serves forcing a failed receive/shank; ServeErr% is direct serve fault rate."],
         ["Shank%", "Shank Rate", "Percentage of defensive/receive touches classified as a shank."],
         ["Empirical BPM", "LOO-CV Box Plus-Minus", "Match point-margin weights learned via Leave-One-Out Ridge regression across box-score matches, compared against the game's hardcoded MVP weights."],
@@ -386,12 +386,12 @@
     {
       title: "Role metrics (Spiker, Setter, Libero)",
       items: [
-        ["A-Eff / A-VPM", "Spiker Attack Efficiency & Impact", "Non-terminal Markov attack EPA per 100 attempts (spikes, tips, dumps) shrunk by m=40 (A-Eff), or per 100 rallies at m=150 (A-VPM)."],
-        ["S-Eff / S-VPM", "Setter Delivery Efficiency & Impact", "Expected win-probability points per 100 setting actions (sets touch 1-2 + 2nd-touch dumps) above context-matched human baselines, shrunk by m=40 (S-Eff) or per 100 rallies at m=150 (S-VPM)."],
+        ["A-Eff / A-VPM", "Spiker Attack Efficiency & Impact", "Context-centered non-terminal Markov attack EPA per 100 attempts (spikes and tips, excluding setter dumps) above human baselines, shrunk by m=40 (A-Eff) or per 100 rallies at m=150 (A-VPM)."],
+        ["S-Eff / S-VPM", "Setter Delivery Efficiency & Impact", "Expected win-probability points per 100 2nd-touch setting actions (sets and dumps) above context-matched human baselines, shrunk by m=40 (S-Eff) or per 100 rallies at m=150 (S-VPM)."],
         ["Att% (Setter)", "Attackable Set Rate", "Share of setting actions producing a 3rd-touch teammate attack or an active 2nd-touch dump."],
         ["L-Eff / L-VPM", "Libero First-Contact Efficiency & Impact", "DataVolley pass-grade points per 100 cross-net non-block first contacts above the human incoming-ball baseline, shrunk by m=40 (L-Eff) or per 100 rallies at m=150 (L-VPM)."],
         ["SR-Eff / Dig-Eff", "Serve-Receive vs. Floor-Dig Efficiency", "Sub-skill splits of L-Eff (m=25) separating incoming serves (SR-Eff) from incoming attacks, tips, and blocks (Dig-Eff)."],
-        ["G3 / G2 / G1 / G0", "DataVolley Pass-Grade Ladder", "G3_insys_att leads to attack/dump; G_overpass_nt caps lucky bounce overpasses; G2_insys_tip; G1_shank_alive; G1_oos; G2_set_neutral neutralizes setter errors; G0_err is a terminal error."]
+        ["G3 / G2 / G1 / G0", "DataVolley Pass-Grade Ladder", "G3_insys_att leads to attack/dump; G_overpass_nt caps lucky bounce overpasses; G2_insys_tip; G1_shank_alive; G1_oos; G2_blk_neutral and G2_set_neutral neutralize opponent blocks on clean passes (missed setter jumpsets) and setter errors; G0_err is a terminal error."]
       ]
     }
   ];

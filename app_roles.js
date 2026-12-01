@@ -190,15 +190,15 @@
   }
 
   const LADDER_LABELS = {
-    D_win: "Dump kill",
+    D_win: "2nd-touch kill",
     S_overpass: "Set overpass",
     S_att: "Attackable set",
-    D_alive: "Dump in play",
+    D_alive: "2nd-touch attack in play",
     S_reset: "Reset pass",
     S_tip: "Tipped attack",
     S_oos: "Out of system",
     S_err: "Set error",
-    D_err: "Dump error",
+    D_err: "2nd-touch attack error",
     G3_insys_att: "G3: In-system attack",
     G_overpass_nt: "Overpass (capped)",
     G2_insys_tip: "G2: In-system tip",
@@ -333,11 +333,11 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary spiker (>=25% of touches) vs Hybrid" },
-      { k: "a_eff", lbl: "A-Eff", tip: "Attack Markov EPA per 100 attempts at shrinkage m" },
+      { k: "a_eff", lbl: "A-Eff", tip: "Context-centered attack & tip EPA per 100 attempts above human baseline at shrinkage m" },
       { k: "a_vpm", lbl: "A-VPM", tip: "Attack value per 100 rallies (m=150)" },
-      { k: "att", lbl: "Att", tip: "Total attack attempts (spikes + tips + dumps)" },
+      { k: "att", lbl: "Att", tip: "Total attack attempts (spikes + tips)" },
       { k: "att_share", lbl: "Att%T", tip: "Share of touches that are attacks" },
-      { k: "true_hit", lbl: "TrueHit%", tip: "(True Kills - Direct Attack Errors) / Attempts" },
+      { k: "true_hit", lbl: "TrueHit%", tip: "(True Kills - Direct & Blocked Attack Errors) / Attempts" },
       { k: "kill_pct", lbl: "Kill%", tip: "True kills per attack attempt" },
       { k: "err_pct", lbl: "Err%", tip: "Direct attack error rate" },
       { k: "tip_pct", lbl: "Tip%", tip: "Share of attacks that are tips" },
@@ -376,10 +376,10 @@
     const byAtt = [...qList].sort((a, b) => b.att_pct - a.att_pct);
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("setter-kpis", [
-      byEff[0] ? { lbl: `Top Setter (S-Eff, m=${state.rSM})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} dmp)`, tip: "Top qualified setter by context-adjusted delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
+      byEff[0] ? { lbl: `Top Setter (S-Eff, m=${state.rSM})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by context-adjusted delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
-      byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of sets creating a 3rd-touch attack or active dump", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
-      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified setters (>=100R and >=35 set actions)" }
+      byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
+      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified setters (>=100R, >=35 2nd-touch actions, and >=20 sets)" }
     ], idx => { state.rSSel = idx; renderSetterTab(); });
 
     renderRoleLegend("r-setter-legend", "Primary setter (>=35%T)", "Secondary / spot", state.rSUnqual);
@@ -388,10 +388,10 @@
     renderRoleScatter("r-setter-svg", "r-setter-tip", list, {
       xFn: p => p.sets_per_r, yFn: p => p.s_eff,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.act) * 0.65)), xDec: 2,
-      xLabel: "Setting workload (set + dump actions / rally)",
-      yLabel: `S-Eff (pts / 100 set acts, m=${state.rSM})`,
+      xLabel: "Setting workload (2nd-touch sets + attacks / rally)",
+      yLabel: `S-Eff (pts / 100 2nd-touch acts, m=${state.rSM})`,
       selIdx: state.rSSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} dmp) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
     });
 
@@ -411,13 +411,13 @@
       ${detailGridHtml([
         ["S-Eff raw (m=0)", fmt(p.s_eff_raw, 2, true), valCls(p.s_eff_raw)],
         ["S-VPM (/100R)", fmt(p.s_vpm, 2, true), valCls(p.s_vpm)],
-        ["Actions (Dumps)", `${p.act} (${p.dumps})`, ""],
-        ["Set share / Sets/R", `${fmt(p.set_share, 1)}% / ${fmt(p.sets_per_r, 2)}`, ""],
+        ["Actions (2T Att)", `${p.act} (${p.dumps})`, ""],
+        ["Set share / Acts/R", `${fmt(p.set_share, 1)}% / ${fmt(p.sets_per_r, 2)}`, ""],
         ["Attackable% / Err%", `${fmt(p.att_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Box Ast/Set", p.box_ast_pct !== null ? `${fmt(p.box_ast_pct, 1)}% (${p.box_ast}/${p.box_sets})` : "-", ""],
         ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
-        ["Dump EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
+        ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
         ["Overall VPM", fmt(p.vpm, 1, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-s-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
@@ -427,13 +427,13 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary setter (>=35% of touches) vs Spot" },
-      { k: "s_eff", lbl: "S-Eff", tip: "Set Delivery + Dump pts/100 actions at shrinkage m" },
+      { k: "s_eff", lbl: "S-Eff", tip: "Set Delivery + 2nd-touch attack pts/100 actions at shrinkage m" },
       { k: "s_vpm", lbl: "S-VPM", tip: "Setting impact per 100 rallies played (m=150)" },
-      { k: "act", lbl: "Act", tip: "Total set (touch 1-2) + dump (touch 2) actions" },
-      { k: "dumps", lbl: "Dmp", tip: "2nd-touch setter dumps" },
-      { k: "set_share", lbl: "Set%T", tip: "Share of touches that are sets or dumps" },
-      { k: "att_pct", lbl: "Att%", tip: "Share of sets yielding 3rd-touch attack or active dump" },
-      { k: "err_pct", lbl: "Err%", tip: "Direct terminal set or dump error rate" },
+      { k: "act", lbl: "Act", tip: "Total 2nd-touch set + 2nd-touch attack, tip, and dump actions" },
+      { k: "dumps", lbl: "2T Att", tip: "2nd-touch setter attacks, tips, and dumps" },
+      { k: "set_share", lbl: "Set%T", tip: "Share of touches that are 2nd-touch sets or setter attacks, tips, and dumps" },
+      { k: "att_pct", lbl: "Att%", tip: "Share of 2nd-touch actions yielding 3rd-touch attack or active 2nd-touch attack" },
+      { k: "err_pct", lbl: "Err%", tip: "Direct terminal set or 2nd-touch attack error rate" },
       { k: "tm_hit", lbl: "TmHit%", tip: "Teammate TrueHit% immediately after player's set" },
       { k: "box_ast_pct", lbl: "Ast/Set", tip: "Box-score assist conversion % (>=10 box sets)" },
       { k: "blk_epa", lbl: "BlkEPA", tip: "Front-row block Markov EPA per 100 rallies (secondary setter role)" },

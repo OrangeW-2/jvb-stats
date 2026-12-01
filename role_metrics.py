@@ -27,6 +27,9 @@ ROLE_VPM_SHRINK = 150.0
 
 HARD_DIG_INCOMING = {"attack", "tip", "dump", "block"}
 ATTACK_KINDS = {"attack", "tip", "dump"}
+SPIKER_KINDS = {"attack", "tip"}
+SETTER_OFFENSE_KINDS = {"dump", "attack", "tip"}
+FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
 
 
 def _is_human(key: str | None) -> bool:
@@ -163,7 +166,7 @@ def pass_grade_dv(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
         return "G1_shank_alive"
     n1 = cs[i + 1]
     if n1["side"] != side:
-        return "G_overpass_nt"
+        return "G2_blk_neutral" if n1["kind"] == "block" else "G_overpass_nt"
     nk = n1["kind"]
     if nk in ("dump", "attack"):
         return "G3_insys_att"
@@ -182,13 +185,19 @@ def pass_grade_dv(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
 
 
 def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
-    """Setter action outcome grade covering set (touch 1-2) and dump (touch 2)."""
+    """Setter action outcome grade covering 2nd-touch set and 2nd-touch attack/tip/dump."""
     L = len(cs)
     c = cs[i]
     side = c["side"]
-    if c["kind"] == "dump":
+    if c["kind"] in SETTER_OFFENSE_KINDS:
         if i == L - 1:
             return "D_win" if side == winner_side else "D_err"
+        if i + 1 == L - 1 and cs[i + 1]["side"] != side:
+            nxt = cs[i + 1]
+            if side == winner_side and nxt["kind"] in FAILED_RETURN_KINDS:
+                return "D_win"
+            if side != winner_side and nxt["kind"] == "block":
+                return "D_err"
         return "D_alive"
     if i == L - 1:
         return "S_win" if side == winner_side else "S_err"
@@ -210,9 +219,52 @@ def is_libero_contact(cs: list[dict[str, Any]], i: int) -> bool:
 
 
 def is_setter_contact(c: dict[str, Any]) -> bool:
-    return (c["kind"] == "set" and c["touch_no"] in (1, 2)) or (
-        c["kind"] == "dump" and c["touch_no"] == 2
-    )
+    return c["touch_no"] == 2 and (c["kind"] == "set" or c["kind"] in SETTER_OFFENSE_KINDS)
+
+
+def fit_spiker_baseline(
+    tr: list[dict[str, Any]],
+    tr_epas: list[list[float]],
+) -> Any:
+    """Human-only contextual attack EPA baseline by (touch_no, same_side, prev_kind)."""
+    all_acc = [0.0, 0]
+    t_acc: dict[int, list[Any]] = defaultdict(lambda: [0.0, 0])
+    ctx_acc: dict[tuple[int, bool, str], list[Any]] = defaultdict(lambda: [0.0, 0])
+
+    for r, epas in zip(tr, tr_epas):
+        cs = r["contacts"]
+        for i, c in enumerate(cs):
+            if not _is_human(c.get("key")) or c["kind"] not in SPIKER_KINDS:
+                continue
+            t = _cap_touch(c["kind"], c["touch_no"])
+            if i > 0:
+                pc = cs[i - 1]
+                same = pc["side"] == c["side"]
+                pk = pc["kind"]
+            else:
+                same, pk = False, "none"
+            e = float(epas[i])
+            all_acc[0] += e; all_acc[1] += 1
+            t_acc[t][0] += e; t_acc[t][1] += 1
+            ctx_acc[(t, same, pk)][0] += e; ctx_acc[(t, same, pk)][1] += 1
+
+    g_spk = all_acc[0] / max(1, all_acc[1])
+
+    def e_spk(cs: list[dict[str, Any]], i: int) -> float:
+        c = cs[i]
+        t = _cap_touch(c["kind"], c["touch_no"])
+        if i > 0:
+            pc = cs[i - 1]
+            same = pc["side"] == c["side"]
+            pk = pc["kind"]
+        else:
+            same, pk = False, "none"
+        st, nt = t_acc.get(t, (0.0, 0))
+        pt = (st + CTX_PRIOR_M * g_spk) / (nt + CTX_PRIOR_M)
+        sc, nc = ctx_acc.get((t, same, pk), (0.0, 0))
+        return (sc + CTX_PRIOR_M * pt) / (nc + CTX_PRIOR_M)
+
+    return e_spk
 
 
 def fit_role_fold(
@@ -245,7 +297,7 @@ def fit_role_fold(
                 sg_cnt[sg][1] += 1
 
     v_set_nt = set_nt_w / max(1, set_nt_n)
-    v_pg_map: dict[str, float] = {"G0_err": 0.0, "G2_set_neutral": v_set_nt}
+    v_pg_map: dict[str, float] = {"G0_err": 0.0, "G2_set_neutral": v_set_nt, "G2_blk_neutral": v_set_nt}
     for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_shank_alive", "G_overpass_nt"):
         ww, nn = pg_cnt.get(g, (0, 0))
         v_pg_map[g] = (ww + GRADE_PRIOR_M * 0.5) / (nn + GRADE_PRIOR_M)
@@ -481,10 +533,11 @@ def compute_role_metrics(
     overall_sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
 
     for fold in range(N_FOLDS):
-        tr = [r for r in rallies if sess_fold[r["session"]] != fold]
-        if not tr:
-            tr = rallies
+        tr_idx = [idx for idx, r in enumerate(rallies) if sess_fold[r["session"]] != fold]
+        tr = [rallies[idx] for idx in tr_idx] if tr_idx else rallies
+        tr_epas = [oof_std_epas[idx] for idx in tr_idx] if tr_idx else oof_std_epas
         cuts, v_pg_map, v_sg_map, e_lib, e_set = fit_role_fold(tr, fold, check_invariants)
+        e_spk = fit_spiker_baseline(tr, tr_epas)
 
         for r_idx, r in enumerate(rallies):
             if sess_fold[r["session"]] != fold:
@@ -559,7 +612,7 @@ def compute_role_metrics(
                 if is_setter_contact(c):
                     sg = setter_grade(cs, i, w)
                     delta = v_sg_map[sg] - e_set(cs, i)
-                    is_dump = kind == "dump"
+                    is_dump = kind in SETTER_OFFENSE_KINDS
                     is_attable = int(sg in ("S_att", "D_win", "D_alive"))
                     is_err = int(sg in ("S_err", "D_err"))
 
@@ -580,12 +633,13 @@ def compute_role_metrics(
                                 rem = cs[i + 2 :]
                                 opp_after = [x for x in rem if x["side"] != side]
                                 same_after = [x for x in rem if x["side"] == side]
+                                is_tm_blk = len(rem) == 1 and rem[0]["side"] != side and rem[0]["kind"] == "block" and side != w
                                 if len(same_after) == 0 and len(opp_after) <= 1 and side == w:
                                     sa["tm_kill"] += 1
-                                elif len(rem) == 0 and side != w:
+                                elif (len(rem) == 0 and side != w) or is_tm_blk:
                                     sa["tm_err"] += 1
                                 hk = nc.get("key")
-                                if nc["kind"] in ("attack", "tip") and _is_human(hk) and i > 0:
+                                if nc["kind"] in SPIKER_KINDS and _is_human(hk) and i > 0:
                                     pc = cs[i - 1]
                                     ctx = (pc["side"] == side, pc["kind"], power_bin(pc, cuts))
                                     att_pairs.append((r_idx, k, hk, ctx, std_epas[i + 1]))
@@ -594,29 +648,33 @@ def compute_role_metrics(
                     ev_set_std.append((r_idx, k, std_epas[i]))
                     ev_set_attable.append((r_idx, k, float(is_attable)))
 
-                if kind in ATTACK_KINDS:
+                if kind in SPIKER_KINDS:
                     rem = cs[i + 1 :]
                     opp_after = [x for x in rem if x["side"] != side]
                     same_after = [x for x in rem if x["side"] == side]
                     is_tk = int(len(same_after) == 0 and len(opp_after) <= 1 and side == w)
-                    is_ae = int(len(rem) == 0 and side != w)
+                    is_stuff_blk = len(rem) == 1 and rem[0]["side"] != side and rem[0]["kind"] == "block" and side != w
+                    is_ae = int((len(rem) == 0 and side != w) or is_stuff_blk)
+                    delta_spk = std_epas[i] - e_spk(cs, i)
                     ska = spk_acc[k]
                     ska["att_n"] += 1
                     if kind == "attack":
                         ska["spk_n"] += 1
                     elif kind == "tip":
                         ska["tip_n"] += 1
-                    ska["sum_epa"] += std_epas[i]
+                    ska["sum_epa"] += delta_spk
                     ska["true_kills"] += is_tk
                     ska["att_err"] += is_ae
-                    ev_spk_epa.append((r_idx, k, std_epas[i]))
+                    ev_spk_epa.append((r_idx, k, delta_spk))
                     ev_spk_hit.append((r_idx, k, float(is_tk - is_ae)))
 
     mean_lib_oof = float(np.mean([e[2] for e in ev_lib_eff])) * 100.0 if ev_lib_eff else 0.0
     mean_set_oof = float(np.mean([e[2] for e in ev_set_eff])) * 100.0 if ev_set_eff else 0.0
+    mean_spk_oof = float(np.mean([e[2] for e in ev_spk_epa])) * 100.0 if ev_spk_epa else 0.0
     if check_invariants:
         assert abs(mean_lib_oof) < 0.35, f"OOF human Libero delta drift too high: {mean_lib_oof}"
         assert abs(mean_set_oof) < 0.35, f"OOF human Setter delta drift too high: {mean_set_oof}"
+        assert abs(mean_spk_oof) < 0.35, f"OOF human Spiker delta drift too high: {mean_spk_oof}"
 
     setter_items: list[tuple[bool, float, list[Any]]] = []
     libero_items: list[tuple[bool, float, list[Any]]] = []
@@ -639,7 +697,7 @@ def compute_role_metrics(
         blk_epa_100r = _clean_num(100.0 * p_blk_epa[k] / nr, 2)
 
         sa = set_acc[k]
-        if sa["act"] >= 35:
+        if sa["act"] >= 35 and sa["sets"] >= 20:
             act = sa["act"]
             s_eff = 100.0 * sa["sum_delta"] / (act + ROLE_EFF_SHRINK)
             s_eff_raw = 100.0 * sa["sum_delta"] / act
@@ -768,7 +826,7 @@ def compute_role_metrics(
 
     pass_ladder = [
         [g, overall_pg_cnt[g][1], round(100.0 * overall_pg_cnt[g][0] / overall_pg_cnt[g][1], 1)]
-        for g in ("G3_insys_att", "G_overpass_nt", "G2_insys_tip", "G1_shank_alive", "G1_oos", "G2_set_neutral", "G0_err")
+        for g in ("G3_insys_att", "G2_insys_tip", "G_overpass_nt", "G1_shank_alive", "G1_oos", "G2_blk_neutral", "G2_set_neutral", "G0_err")
         if overall_pg_cnt[g][1] > 0
     ]
     set_ladder = [
@@ -791,6 +849,7 @@ def compute_role_metrics(
             "libero_primary_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[3] == 1),
             "mean_human_lib_delta_100": round(mean_lib_oof, 3),
             "mean_human_set_delta_100": round(mean_set_oof, 3),
+            "mean_human_spk_delta_100": round(mean_spk_oof, 3),
             "dvpm_vs_serve_rapm": _corr_pair(dvpm_v, srapm_v),
             "dvpm_vs_block_epa_100r": _corr_pair(dvpm_v, blk_v),
             "dvpm_vs_fc_std_epa_100r": _corr_pair(dvpm_v, fc_std_v),

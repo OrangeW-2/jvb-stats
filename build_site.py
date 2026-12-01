@@ -25,6 +25,8 @@ import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
 
 CPU_KEY = ing.CPU_KEY
+ALLOWED_MODES = {"4v4", "5v5"}
+MAX_CPUS_PER_TEAM = 1
 OFFENSE_KINDS = {"attack", "tip", "dump", "set", "serve"}
 DEFENSE_KINDS = {"receive", "bump", "dig", "block", "carom", "shank"}
 ATTACK_KINDS = {"attack", "tip", "dump"}
@@ -274,6 +276,44 @@ def _pad_team(team: list[str], mode: str) -> list[str]:
     return out
 
 
+def _is_allowed_game(mode: str, team_a: list[str], team_b: list[str]) -> bool:
+    if mode not in ALLOWED_MODES:
+        return False
+    pa = _pad_team(team_a, mode)
+    pb = _pad_team(team_b, mode)
+    return pa.count(CPU_KEY) <= MAX_CPUS_PER_TEAM and pb.count(CPU_KEY) <= MAX_CPUS_PER_TEAM
+
+
+def _contact_role_bucket(cs: list[dict], i: int) -> str:
+    c = cs[i]
+    kind = c["kind"]
+    if kind == "serve":
+        return "serve"
+    if kind == "block":
+        return "block"
+    if i > 0 and cs[i - 1]["side"] != c["side"]:
+        return "first_contact"
+    if c["touch_no"] == 2 and kind in ("set", "dump"):
+        return "set"
+    if kind in ("attack", "tip"):
+        return "attack"
+    return "other"
+
+
+def _fit_role_means(sub_rallies: list[dict], sub_epas: list[list[float]]) -> dict[str, float]:
+    agg: dict[str, list[Any]] = defaultdict(lambda: [0.0, 0])
+    for r, epas in zip(sub_rallies, sub_epas):
+        cs = r["contacts"]
+        for i, c in enumerate(cs):
+            k = c.get("key")
+            if not k or k == CPU_KEY:
+                continue
+            b = _contact_role_bucket(cs, i)
+            agg[b][0] += epas[i]
+            agg[b][1] += 1
+    return {b: tot / n for b, (tot, n) in agg.items() if n}
+
+
 def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict]) -> dict:
     def parse_ridx(rid: str) -> int:
         try:
@@ -304,6 +344,16 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
                 epas.append(va - vb)
                 v_prev, prev_s = va, s
             rally_epas[ri] = epas
+
+    adj_epas: list[list[float]] = [[] for _ in rallies]
+    for fold in range(n_folds):
+        tr_pairs = [(r, rally_epas[ri]) for ri, r in enumerate(rallies) if sess_fold[r["session"]] != fold]
+        rm_fold = _fit_role_means([x[0] for x in tr_pairs], [x[1] for x in tr_pairs]) if tr_pairs else _fit_role_means(rallies, rally_epas)
+        for ri, r in enumerate(rallies):
+            if sess_fold[r["session"]] != fold:
+                continue
+            cs, epas = r["contacts"], rally_epas[ri]
+            adj_epas[ri] = [epas[i] - rm_fold.get(_contact_role_bucket(cs, i), 0.0) for i in range(len(cs))]
 
     # Markov kind summary + state table
     cuts_all = _fit_power_cuts(rallies, nonterm_only=False)
@@ -353,7 +403,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     p_slot_exp: dict[str, float] = defaultdict(float)
 
     for ri, r in enumerate(rallies):
-        cs, w, reason, epas = r["contacts"], r["winner_side"], r.get("reason", ""), rally_epas[ri]
+        cs, w, reason, epas = r["contacts"], r["winner_side"], r.get("reason", ""), adj_epas[ri]
         last = len(cs) - 1
         tpos, tneg = _pad_team(r["team_pos"], r["mode"]), _pad_team(r["team_neg"], r["mode"])
         n_m = len(tpos)
@@ -400,6 +450,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
                         nxt = cs[i + 1]
                         if nxt["side"] != c["side"] and won and nxt["kind"] in FAILED_RETURN_KINDS:
                             acc["tk"] += 1
+                        elif nxt["side"] != c["side"] and not won and nxt["kind"] == "block":
+                            acc["dae"] += 1
                         elif nxt["side"] == c["side"] and not won and reason in DIRECT_ERROR_REASONS:
                             acc["dae"] += 1
                 elif kind == "serve":
@@ -483,21 +535,29 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         bt_cal = LogisticRegression(C=1e6).fit(np.column_stack([X_dense[tr_i] @ lr_bt.coef_[0], srv_cov[tr_i]]), y_bin[tr_i])
         oof_bt[va_i] = bt_cal.decision_function(np.column_stack([X_dense[va_i] @ lr_bt.coef_[0], srv_cov[va_i]]))
 
-        # Fold EPA
+        # Fold EPA (role-centered OOF)
         v_s, _, lk = fit_markov_model(tr_r, nonterm_only=True)
         fe_ral, fe_tot = Counter(), defaultdict(float)
+        tr_epas: list[list[float]] = []
         for r in tr_r:
             for k in set(_pad_team(r["team_pos"], r["mode"]) + _pad_team(r["team_neg"], r["mode"])):
                 fe_ral[k] += 1
             cs, w = r["contacts"], r["winner_side"]
             vp, ps, last = v_s, cs[0]["side"], len(cs) - 1
+            ep_row = []
             for i, c in enumerate(cs):
                 s = c["side"]
                 vb = vp if s == ps else (1.0 - vp)
                 va = (1.0 if s == w else 0.0) if i == last else lk(c)
-                pk = c.get("key") or CPU_KEY
-                fe_tot[pk] += va - vb
+                ep_row.append(va - vb)
                 vp, ps = va, s
+            tr_epas.append(ep_row)
+        fold_rm = _fit_role_means(tr_r, tr_epas)
+        for r, ep_row in zip(tr_r, tr_epas):
+            cs = r["contacts"]
+            for i, c in enumerate(cs):
+                pk = c.get("key") or CPU_KEY
+                fe_tot[pk] += ep_row[i] - fold_rm.get(_contact_role_bucket(cs, i), 0.0)
         e_vec = np.zeros(n_p)
         for pk, ip in k_idx.items():
             nr = fe_ral[pk]
@@ -681,6 +741,7 @@ def build_site(
     vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid)
     sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid)
     matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, sess_recs)
+    matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
     display_names = {CPU_KEY: "[CPU]"}
     for sid, nm in sid_latest.items():
@@ -745,11 +806,22 @@ def build_site(
     ]
 
     box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid)
-    box_res = compute_box_metrics(box_data["matches"])
+    box_matches = [
+        bm for bm in box_data["matches"]
+        if _is_allowed_game(
+            bm.get("mode", ""),
+            [p["key"] for p in bm["players"] if p["team"] == "A"],
+            [p["key"] for p in bm["players"] if p["team"] == "B"],
+        )
+    ]
+    box_res = compute_box_metrics(box_matches)
     pbp_data = ing.extract_pbp_rallies(
         local_root, include_local, sid_latest, name_to_sid, archive_path=SITE_DIR / "pbp_archive.json.gz"
     )
-    rallies = pbp_data["rallies"]
+    rallies = [
+        r for r in pbp_data["rallies"]
+        if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
+    ]
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 
     pbp_res = (
@@ -758,7 +830,7 @@ def build_site(
         else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
     )
     roles_res = (
-        rm.compute_role_metrics(rallies, box_data["matches"], pbp_res["pbp_rows"], mmr_key_to_idx, display_names)
+        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names)
         if has_pbp
         else None
     )
@@ -792,7 +864,7 @@ def build_site(
             "pbp_sessions": len({r["session"] for r in rallies}),
             "pbp_contacts": sum(len(r["contacts"]) for r in rallies),
             "pbp_qualified": pbp_res["n_qual"],
-            "box_matches": len(box_data["matches"]),
+            "box_matches": len(box_matches),
             "k_epa": pbp_res["k_epa"],
             "default_w_epa": 0.75,
             "default_m": 200.0,
