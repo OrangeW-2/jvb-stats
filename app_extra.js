@@ -255,13 +255,13 @@
     return `
       <div class="tbl-wrap" style="margin-top:8px;max-height:240px;">
         <table class="tabnum">
-          <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th>EPA</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
+          <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
           <tbody>${rows.map(r => `
             <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}">
               <td class="left"><b>${esc(r[0])}</b></td>
               <td class="left muted">${r[2] === 0 ? "A" : "B"}</td>
               <td class="right">${r[3]}</td>
-              <td class="right ${valCls(r[4])}"><b>${fmt(r[4], 1, true)}</b></td>
+              <td class="right ${valCls(r[4])}"><b>${fmt(r[4], 2, true)}</b></td>
               <td class="right ${valCls(r[5])}">${r[5] !== null ? `${fmt(r[5], 1, true)} <span class="muted">(${r[6]})</span>` : "-"}</td>
               <td class="right ${valCls(r[7])}">${r[7] !== null ? `${fmt(r[7], 1, true)} <span class="muted">(${r[8]})</span>` : "-"}</td>
               <td class="right ${valCls(r[9])}">${r[9] !== null ? `${fmt(r[9], 1, true)} <span class="muted">(${r[10]})</span>` : "-"}</td>

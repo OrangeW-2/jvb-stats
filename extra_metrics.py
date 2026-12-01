@@ -303,7 +303,7 @@ def compute_match_grade_sheets(
             l_v = rm._clean_num(100.0 * d["lib_d"] / d["lib_n"], 1) if d["lib_n"] >= 2 else None
             rows.append([
                 nm, mmr_key_to_idx.get(pk, -1), team_ab, d["r"],
-                round(100.0 * d["epa"], 1), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"],
+                round(d["epa"], 2), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"],
             ])
         rows.sort(key=lambda r: (r[2], -r[4]))
         sheets[str(mi)] = rows

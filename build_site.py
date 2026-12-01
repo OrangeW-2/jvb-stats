@@ -754,6 +754,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         "repl_vpm": round(repl_vpm, 3),
         "n_qual": len(qual_keys),
         "pbp_rows": rows_out,
+        "adj_epas": adj_epas,
         "markov_kinds": markov_kinds,
         "markov_states": markov_states,
         "cv_bench": cv_bench,
@@ -862,7 +863,7 @@ def build_site(
     pbp_res = (
         compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup)
         if has_pbp
-        else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
+        else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
     )
     roles_res, role_ctx = (
         rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names, bt_map=bt_map)
@@ -879,7 +880,7 @@ def build_site(
     )
     match_grades = (
         em.compute_match_grade_sheets(
-            matches, rallies, role_ctx["oof_std_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
+            matches, rallies, pbp_res["adj_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
         )
         if has_pbp and role_ctx
         else {}
