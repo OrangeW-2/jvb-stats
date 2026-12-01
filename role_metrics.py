@@ -24,6 +24,8 @@ CTX_PRIOR_M = 15.0
 ROLE_EFF_SHRINK = 40.0
 SUBSKILL_SHRINK = 25.0
 ROLE_VPM_SHRINK = 150.0
+SETTER_MIN_SESS_SETS = 4
+SETTER_MIN_TEAM_SET_SHARE = 0.40
 
 HARD_DIG_INCOMING = {"attack", "tip", "dump", "block"}
 ATTACK_KINDS = {"attack", "tip", "dump"}
@@ -218,8 +220,38 @@ def is_libero_contact(cs: list[dict[str, Any]], i: int) -> bool:
     return i > 0 and cs[i - 1]["side"] != cs[i]["side"] and cs[i]["kind"] != "block"
 
 
-def is_setter_contact(c: dict[str, Any]) -> bool:
-    return c["touch_no"] == 2 and (c["kind"] == "set" or c["kind"] in SETTER_OFFENSE_KINDS)
+def _find_designated_setter_sessions(rallies: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """Identify (session, player) pairs who led setting for their team in that session."""
+    p_sets: Counter[tuple[str, str]] = Counter()
+    tm_sets: Counter[tuple[str, str]] = Counter()
+    for r in rallies:
+        sess = r["session"]
+        t_pos = {k for k in r["team_pos"] if _is_human(k)}
+        t_neg = {k for k in r["team_neg"] if _is_human(k)}
+        for c in r["contacts"]:
+            k = c.get("key")
+            if not _is_human(k):
+                continue
+            if c["touch_no"] == 2 and c["kind"] == "set":
+                p_sets[(sess, k)] += 1
+                team = t_pos if k in t_pos else (t_neg if k in t_neg else {k})
+                for tm in team:
+                    tm_sets[(sess, tm)] += 1
+    return {
+        (sess, k)
+        for (sess, k), s in p_sets.items()
+        if s >= SETTER_MIN_SESS_SETS and (s / max(1, tm_sets[(sess, k)])) >= SETTER_MIN_TEAM_SET_SHARE
+    }
+
+
+def is_setter_contact(
+    c: dict[str, Any], session: str, desig_setters: set[tuple[str, str]]
+) -> bool:
+    return (
+        c["touch_no"] == 2
+        and (c["kind"] == "set" or c["kind"] in SETTER_OFFENSE_KINDS)
+        and (session, c.get("key")) in desig_setters
+    )
 
 
 def fit_spiker_baseline(
@@ -268,7 +300,10 @@ def fit_spiker_baseline(
 
 
 def fit_role_fold(
-    tr: list[dict[str, Any]], fold: int, check_invariants: bool
+    tr: list[dict[str, Any]],
+    fold: int,
+    check_invariants: bool,
+    desig_setters: set[tuple[str, str]],
 ) -> tuple[dict[str, tuple[float, float] | None], dict[str, float], dict[str, float], Any, Any]:
     cuts = fit_power_cuts(tr, nonterm_only=False)
 
@@ -278,6 +313,7 @@ def fit_role_fold(
     sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
 
     for r in tr:
+        sess = r["session"]
         cs = r["contacts"]
         w = r["winner_side"]
         L = len(cs)
@@ -291,7 +327,7 @@ def fit_role_fold(
                 if i + 1 < L and cs[i + 1]["side"] == c["side"] and cs[i + 1]["kind"] == "set" and i + 2 < L:
                     set_nt_w += won
                     set_nt_n += 1
-            if is_setter_contact(c):
+            if is_setter_contact(c, sess, desig_setters):
                 sg = setter_grade(cs, i, w)
                 sg_cnt[sg][0] += won
                 sg_cnt[sg][1] += 1
@@ -336,6 +372,7 @@ def fit_role_fold(
     set_h_kp: dict[tuple[bool, str, str], list[Any]] = defaultdict(lambda: [0.0, 0])
 
     for r in tr:
+        sess = r["session"]
         cs = r["contacts"]
         w = r["winner_side"]
         for i, c in enumerate(cs):
@@ -349,7 +386,7 @@ def fit_role_fold(
                 lib_h_all[0] += vg; lib_h_all[1] += 1
                 lib_h_k[pk_kind][0] += vg; lib_h_k[pk_kind][1] += 1
                 lib_h_kp[(pk_kind, pb)][0] += vg; lib_h_kp[(pk_kind, pb)][1] += 1
-            if is_setter_contact(c):
+            if is_setter_contact(c, sess, desig_setters):
                 vsg = v_sg_map[setter_grade(cs, i, w)]
                 if i > 0:
                     pc = cs[i - 1]
@@ -497,13 +534,17 @@ def compute_role_metrics(
     sessions = sorted({r["session"] for r in rallies})
     sess_fold = {s: idx % N_FOLDS for idx, s in enumerate(sessions)}
     oof_std_epas = fit_std_markov_oof(rallies, sess_fold)
+    desig_setters = _find_designated_setter_sessions(rallies)
 
     p_rallies: Counter[str] = Counter()
     p_touches: Counter[str] = Counter()
+    p_set_rallies: Counter[str] = Counter()
+    p_set_touches: Counter[str] = Counter()
     p_names: dict[str, str] = {}
     p_blk_epa: dict[str, float] = defaultdict(float)
     p_blk_n: Counter[str] = Counter()
-    p_fc_std_epa: dict[str, float] = defaultdict(float)
+    p_set_blk_epa: dict[str, float] = defaultdict(float)
+    p_set_blk_n: Counter[str] = Counter()
 
     lib_acc: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "sr_delta": 0.0, "dig_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0}
@@ -536,12 +577,13 @@ def compute_role_metrics(
         tr_idx = [idx for idx, r in enumerate(rallies) if sess_fold[r["session"]] != fold]
         tr = [rallies[idx] for idx in tr_idx] if tr_idx else rallies
         tr_epas = [oof_std_epas[idx] for idx in tr_idx] if tr_idx else oof_std_epas
-        cuts, v_pg_map, v_sg_map, e_lib, e_set = fit_role_fold(tr, fold, check_invariants)
+        cuts, v_pg_map, v_sg_map, e_lib, e_set = fit_role_fold(tr, fold, check_invariants, desig_setters)
         e_spk = fit_spiker_baseline(tr, tr_epas)
 
         for r_idx, r in enumerate(rallies):
             if sess_fold[r["session"]] != fold:
                 continue
+            sess = r["session"]
             cs = r["contacts"]
             w = r["winner_side"]
             L = len(cs)
@@ -550,6 +592,8 @@ def compute_role_metrics(
             for k in set(r["team_pos"] + r["team_neg"]):
                 if _is_human(k):
                     p_rallies[k] += 1
+                    if (sess, k) in desig_setters:
+                        p_set_rallies[k] += 1
 
             for i, c in enumerate(cs):
                 k = c.get("key")
@@ -562,7 +606,7 @@ def compute_role_metrics(
                     if not (g == "G_overpass_nt" and i == L - 1):
                         overall_pg_cnt[g][0] += won
                         overall_pg_cnt[g][1] += 1
-                if is_setter_contact(c):
+                if is_setter_contact(c, sess, desig_setters):
                     sg = setter_grade(cs, i, w)
                     overall_sg_cnt[sg][0] += won
                     overall_sg_cnt[sg][1] += 1
@@ -570,12 +614,17 @@ def compute_role_metrics(
                 if not _is_human(k):
                     continue
                 p_touches[k] += 1
+                if (sess, k) in desig_setters:
+                    p_set_touches[k] += 1
                 if c.get("name"):
                     p_names[k] = c["name"]
 
                 if kind == "block":
                     p_blk_epa[k] += std_epas[i]
                     p_blk_n[k] += 1
+                    if (sess, k) in desig_setters:
+                        p_set_blk_epa[k] += std_epas[i]
+                        p_set_blk_n[k] += 1
 
                 if is_libero_contact(cs, i):
                     pc = cs[i - 1]
@@ -604,12 +653,11 @@ def compute_role_metrics(
                         a["dig_delta"] += delta
                         ev_lib_dig.append((r_idx, k, delta))
 
-                    p_fc_std_epa[k] += std_epas[i]
                     ev_lib_eff.append((r_idx, k, delta))
                     ev_lib_std.append((r_idx, k, std_epas[i]))
                     ev_lib_sc.append((r_idx, k, float(is_sc)))
 
-                if is_setter_contact(c):
+                if is_setter_contact(c, sess, desig_setters):
                     sg = setter_grade(cs, i, w)
                     delta = v_sg_map[sg] - e_set(cs, i)
                     is_dump = kind in SETTER_OFFENSE_KINDS
@@ -693,33 +741,35 @@ def compute_role_metrics(
         nt = int(p_touches[k])
         vpm = vr.get("vpm")
         o_vpm = vr.get("o_vpm")
-        d_vpm = vr.get("d_vpm")
         blk_epa_100r = _clean_num(100.0 * p_blk_epa[k] / nr, 2)
 
         sa = set_acc[k]
-        if sa["act"] >= 35 and sa["sets"] >= 20:
+        if sa["act"] >= 35 and sa["sets"] >= 20 and p_set_rallies[k] > 0:
             act = sa["act"]
+            s_nr = int(p_set_rallies[k])
+            s_nt = int(p_set_touches[k])
             s_eff = 100.0 * sa["sum_delta"] / (act + ROLE_EFF_SHRINK)
             s_eff_raw = 100.0 * sa["sum_delta"] / act
-            s_vpm = 100.0 * sa["sum_delta"] / (nr + ROLE_VPM_SHRINK)
-            set_share = 100.0 * act / max(1, nt)
+            s_vpm = 100.0 * sa["sum_delta"] / (s_nr + ROLE_VPM_SHRINK)
+            set_share = 100.0 * act / max(1, s_nt)
             bs = box_setter.get(k, {"set": 0, "ast": 0})
             box_ast_pct = (100.0 * bs["ast"] / bs["set"]) if bs["set"] >= 10 else None
             tm_hit = ((sa["tm_kill"] - sa["tm_err"]) / sa["tm_att"]) if sa["tm_att"] > 0 else None
             dump_100 = (100.0 * sa["dump_delta"] / sa["dumps"]) if sa["dumps"] > 0 else None
-            qual_s = bool(nr >= 100 and act >= 35)
-            is_prim_s = bool(set_share >= 35.0)
+            qual_s = bool(s_nr >= 100 and act >= 35)
+            is_prim_s = bool((s_nr / max(1, nr)) >= 0.50)
+            set_blk_epa_100r = _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2)
             setter_items.append((
                 qual_s, s_eff,
                 [
-                    name, sid4, mmr_idx, int(is_prim_s), int(qual_s), nr, act, sa["dumps"],
+                    name, sid4, mmr_idx, int(is_prim_s), int(qual_s), s_nr, act, sa["dumps"],
                     _clean_num(sa["sum_delta"], 4), _clean_num(s_eff_raw, 2), _clean_num(s_vpm, 2),
-                    _clean_num(set_share, 1), _clean_num(act / nr, 3),
+                    _clean_num(set_share, 1), _clean_num(act / s_nr, 3),
                     _clean_num(100.0 * sa["attable"] / act, 1), _clean_num(100.0 * sa["err"] / act, 1),
                     _clean_num(tm_hit, 3), sa["tm_att"],
                     _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
                     _clean_num(vpm, 2), _clean_num(dump_100, 2),
-                    blk_epa_100r, p_blk_n[k],
+                    set_blk_epa_100r, p_set_blk_n[k],
                 ],
             ))
 
@@ -750,7 +800,7 @@ def compute_role_metrics(
                         _clean_num(fc_share, 1), _clean_num(fcn / nr, 3),
                         _clean_num(100.0 * la["g3"] / fcn, 1), _clean_num(100.0 * la["clean"] / fcn, 1),
                         _clean_num(100.0 * la["err"] / fcn, 1), _clean_num(100.0 * la["sc"] / fcn, 1),
-                        _clean_num(d_vpm, 2),
+                        _clean_num(vpm, 2),
                     ],
                 ))
 
@@ -785,29 +835,7 @@ def compute_role_metrics(
     spikers = [x[2] for x in spiker_items]
 
     qual_pbp = [r for r in pbp_rows if r.get("is_qual")]
-    dvpm_v = [float(r["d_vpm"]) for r in qual_pbp]
-    srapm_v = [float(r["srv_rapm"]) for r in qual_pbp]
-    blk_v = [100.0 * p_blk_epa[r["key"]] / float(r["rallies"]) for r in qual_pbp]
-    fc_std_v = [100.0 * p_fc_std_epa[r["key"]] / float(r["rallies"]) for r in qual_pbp]
-
     qual_lib = [r for r in qual_pbp if r["key"] in lib_by_k and lib_by_k[r["key"]]["qualified"]]
-    qual_sr = [r for r in qual_lib if lib_by_k[r["key"]]["sr_eff"] is not None]
-    qual_dig = [r for r in qual_lib if lib_by_k[r["key"]]["dig_eff"] is not None]
-
-    top10_d = []
-    for r in sorted(qual_pbp, key=lambda x: float(x["d_vpm"]), reverse=True)[:10]:
-        k = r["key"]
-        lr = lib_by_k.get(k, {})
-        top10_d.append([
-            r["name"],
-            mmr_key_to_idx.get(k, -1),
-            _clean_num(r["d_vpm"], 2),
-            _clean_num(r["srv_rapm"], 2),
-            _clean_num(100.0 * p_blk_epa[k] / float(r["rallies"]), 2),
-            int(p_blk_n[k]),
-            lr.get("l_eff"),
-            int(lr.get("fc_n", 0)),
-        ])
 
     rel_specs = [
         ("Spiker Attack EPA (A-Eff)", split_half_corr(ev_spk_epa, 15), "spk"),
@@ -850,19 +878,11 @@ def compute_role_metrics(
             "mean_human_lib_delta_100": round(mean_lib_oof, 3),
             "mean_human_set_delta_100": round(mean_set_oof, 3),
             "mean_human_spk_delta_100": round(mean_spk_oof, 3),
-            "dvpm_vs_serve_rapm": _corr_pair(dvpm_v, srapm_v),
-            "dvpm_vs_block_epa_100r": _corr_pair(dvpm_v, blk_v),
-            "dvpm_vs_fc_std_epa_100r": _corr_pair(dvpm_v, fc_std_v),
-            "block_vs_fc_std_epa_100r": _corr_pair(blk_v, fc_std_v),
-            "dvpm_vs_l_eff": _corr_pair([float(r["d_vpm"]) for r in qual_lib], [lib_by_k[r["key"]]["l_eff"] for r in qual_lib]),
-            "dvpm_vs_sr_eff": _corr_pair([float(r["d_vpm"]) for r in qual_sr], [lib_by_k[r["key"]]["sr_eff"] for r in qual_sr]),
-            "dvpm_vs_dig_eff": _corr_pair([float(r["d_vpm"]) for r in qual_dig], [lib_by_k[r["key"]]["dig_eff"] for r in qual_dig]),
             "l_eff_vs_sideout_rapm": _corr_pair([lib_by_k[r["key"]]["l_eff"] for r in qual_lib], [float(r["side_rapm"]) for r in qual_lib]),
         },
         "pass_ladder": pass_ladder,
         "set_ladder": set_ladder,
         "rel": rel,
-        "top10_d": top10_d,
         "spikers": spikers,
         "setters": setters,
         "liberos": liberos,
