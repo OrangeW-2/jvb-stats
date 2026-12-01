@@ -255,6 +255,8 @@
     tbody tr.clickable { cursor: pointer; transition: background-color 120ms var(--ease); }
     tbody tr.clickable:hover { background: var(--surface-subtle); }
     tbody tr.is-selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+    tbody tr.is-low-conf td { opacity: 0.42; color: var(--ink-muted); }
+    tbody tr.is-low-conf.is-selected td { opacity: 0.9; }
     tbody tr:last-child td { border-bottom: none; }
 
     /* Tooltip, Modal, Legend & Footer */
@@ -616,6 +618,8 @@
               </label>
               <label class="switch"><input id="r-k-primary-only" type="checkbox" /><span>Primary (&ge;25%T)</span></label>
               <label class="switch"><input id="r-k-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-k-err-bars" type="checkbox" checked /><span>Error bars</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 attacks or &lt;100 rallies)"><input id="r-k-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <input id="r-k-search" type="text" placeholder="Filter player..." aria-label="Filter spikers" style="width:140px;" />
             </div>
           </div>
@@ -663,6 +667,8 @@
               </label>
               <label class="switch"><input id="r-s-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
               <label class="switch"><input id="r-s-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;100 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <input id="r-s-search" type="text" placeholder="Filter player..." aria-label="Filter setters" style="width:140px;" />
             </div>
           </div>
@@ -729,6 +735,8 @@
               </label>
               <label class="switch"><input id="r-l-primary-only" type="checkbox" /><span>Primary (&ge;35%T)</span></label>
               <label class="switch"><input id="r-l-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;100 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <input id="r-l-search" type="text" placeholder="Filter player..." aria-label="Filter liberos" style="width:140px;" />
             </div>
           </div>

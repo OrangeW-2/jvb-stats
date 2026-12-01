@@ -39,10 +39,12 @@
     p.dig_eff = lr ? lr.dig_eff : null;
   });
 
+  const LOW_CONF_MIN_EVENTS = 100;
+
   Object.assign(state, {
-    rKM: 40, rKPrimary: false, rKUnqual: true, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
-    rSM: 40, rSPrimary: false, rSUnqual: true, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
-    rLM: 40, rLPrimary: false, rLUnqual: true, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
+    rKM: 40, rKPrimary: false, rKUnqual: true, rKErr: true, rKDimLow: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
+    rSM: 40, rSPrimary: false, rSUnqual: true, rSErr: true, rSDimLow: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
+    rLM: 40, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
   });
 
   function valCls(v) {
@@ -69,13 +71,14 @@
     }
   }
 
-  function renderRoleLegend(elId, primaryLabel, secondaryLabel, showUnqual) {
+  function renderRoleLegend(elId, primaryLabel, secondaryLabel, showUnqual, dimLowConf) {
     const el = document.getElementById(elId);
     if (!el) return;
     el.innerHTML =
       `<span class="legend-item"><span class="dot" style="background:var(--chart-1)"></span>${esc(primaryLabel)}</span>` +
       `<span class="legend-item"><span class="dot" style="background:var(--chart-2)"></span>${esc(secondaryLabel)}</span>` +
-      (showUnqual ? `<span class="legend-item"><span class="dot" style="background:var(--chart-1);opacity:0.4;"></span>Faded: &lt;100 rallies</span>` : "");
+      (showUnqual ? `<span class="legend-item"><span class="dot" style="background:var(--chart-1);opacity:0.4;"></span>Faded: &lt;100 rallies</span>` : "") +
+      (dimLowConf ? `<span class="legend-item"><span class="dot" style="background:var(--ink-muted);opacity:0.35;"></span>Greyed: low confidence (&lt;${LOW_CONF_MIN_EVENTS} events)</span>` : "");
   }
 
   function renderRoleScatter(svgId, tipId, rows, cfg) {
@@ -122,19 +125,57 @@
     svg.appendChild(svgEl("text", { x: pad.l + iw / 2, y: H - 6, "text-anchor": "middle", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, cfg.xLabel));
     svg.appendChild(svgEl("text", { x: 14, y: pad.t + ih / 2, "text-anchor": "middle", fill: "var(--ink)", "font-size": 12, "font-weight": 600, transform: `rotate(-90 14 ${pad.t + ih / 2})` }, cfg.yLabel));
 
-    const labelIdxs = new Set(valid.slice(0, 6).map(p => p.idx));
+    const labelPool = cfg.dimLowConf && cfg.isLowConfFn ? valid.filter(p => !cfg.isLowConfFn(p)) : valid;
+    const labelIdxs = new Set((labelPool.length ? labelPool : valid).slice(0, 6).map(p => p.idx));
     labelIdxs.add(cfg.selIdx);
     const placedBoxes = [];
 
     const drawOrder = [...valid].sort((a, b) => (a.idx === cfg.selIdx ? 1 : 0) - (b.idx === cfg.selIdx ? 1 : 0));
+    if (cfg.showErrBars) {
+      drawOrder.forEach(p => {
+        const xv = cfg.xFn(p), yv = cfg.yFn(p);
+        const cx = sx(xv), cy = sy(yv);
+        const dimmed = Boolean(cfg.dimLowConf && cfg.isLowConfFn && cfg.isLowConfFn(p));
+        const col = dimmed ? "var(--ink-muted)" : (p.is_primary ? "var(--chart-1)" : "var(--chart-2)");
+        const isSel = p.idx === cfg.selIdx;
+        const wAttrs = {
+          stroke: isSel ? "var(--ink)" : col,
+          "stroke-opacity": isSel ? 0.78 : (dimmed ? 0.22 : 0.38),
+          "stroke-width": isSel ? 1.8 : 1.15
+        };
+        const seY = cfg.ySeFn ? cfg.ySeFn(p) : null;
+        if (seY !== null && seY !== undefined && Number.isFinite(seY) && seY > 0) {
+          const rawTop = sy(yv + seY), rawBot = sy(yv - seY);
+          const yTop = Math.max(pad.t, rawTop), yBot = Math.min(H - pad.b, rawBot);
+          if (yBot > yTop) {
+            svg.appendChild(svgEl("line", { x1: cx, y1: yTop, x2: cx, y2: yBot, ...wAttrs }));
+            if (rawTop >= pad.t) svg.appendChild(svgEl("line", { x1: cx - 3, y1: yTop, x2: cx + 3, y2: yTop, ...wAttrs }));
+            if (rawBot <= H - pad.b) svg.appendChild(svgEl("line", { x1: cx - 3, y1: yBot, x2: cx + 3, y2: yBot, ...wAttrs }));
+          }
+        }
+        const seX = cfg.xSeFn ? cfg.xSeFn(p) : null;
+        if (seX !== null && seX !== undefined && Number.isFinite(seX) && seX > 0) {
+          const rawL = sx(xv - seX), rawR = sx(xv + seX);
+          const xL = Math.max(pad.l, rawL), xR = Math.min(W - pad.r, rawR);
+          if (xR > xL) {
+            svg.appendChild(svgEl("line", { x1: xL, y1: cy, x2: xR, y2: cy, ...wAttrs }));
+            if (rawL >= pad.l) svg.appendChild(svgEl("line", { x1: xL, y1: cy - 3, x2: xL, y2: cy + 3, ...wAttrs }));
+            if (rawR <= W - pad.r) svg.appendChild(svgEl("line", { x1: xR, y1: cy - 3, x2: xR, y2: cy + 3, ...wAttrs }));
+          }
+        }
+      });
+    }
+
     drawOrder.forEach(p => {
       const cx = sx(cfg.xFn(p)), cy = sy(cfg.yFn(p)), r = cfg.rFn(p);
-      const col = p.is_primary ? "var(--chart-1)" : "var(--chart-2)";
+      const dimmed = Boolean(cfg.dimLowConf && cfg.isLowConfFn && cfg.isLowConfFn(p));
+      const col = dimmed ? "var(--ink-muted)" : (p.is_primary ? "var(--chart-1)" : "var(--chart-2)");
       const isSel = p.idx === cfg.selIdx;
       const baseStroke = isSel ? "var(--ink)" : "var(--surface)";
       const baseWidth = isSel ? 2.4 : 1.2;
+      const fillOp = dimmed ? (isSel ? 0.7 : 0.28) : (p.qualified ? 0.85 : 0.42);
       const dot = svgEl("circle", {
-        cx, cy, r, fill: col, "fill-opacity": p.qualified ? 0.85 : 0.42,
+        cx, cy, r, fill: col, "fill-opacity": fillOp,
         stroke: baseStroke, "stroke-width": baseWidth, style: "cursor:pointer;"
       });
       dot.addEventListener("mouseenter", e => {
@@ -245,7 +286,7 @@
     });
   }
 
-  function renderRoleTable(headId, bodyId, rows, cols, sortState, selIdx, onSort, onSelect, rowCellsFn) {
+  function renderRoleTable(headId, bodyId, rows, cols, sortState, selIdx, onSort, onSelect, rowCellsFn, rowClsFn) {
     const head = document.getElementById(headId), body = document.getElementById(bodyId);
     head.innerHTML = `<tr><th class="left">#</th>` + cols.map(c =>
       `<th class="sort ${c.left ? "left" : ""}" data-sort="${c.k}" title="${esc(c.tip)}">${c.lbl}${sortState.key === c.k ? (sortState.dir < 0 ? " ▼" : " ▲") : ""}</th>`
@@ -255,7 +296,7 @@
       ? sd * a.name.localeCompare(b.name)
       : sd * (((a[sk] === true ? 1 : a[sk] === false ? 0 : a[sk]) ?? -1e9) - ((b[sk] === true ? 1 : b[sk] === false ? 0 : b[sk]) ?? -1e9)));
     body.innerHTML = sorted.map((r, i) => `
-      <tr class="clickable ${r.idx === selIdx ? "is-selected" : ""}" data-idx="${r.idx}">
+      <tr class="clickable ${r.idx === selIdx ? "is-selected" : ""} ${rowClsFn ? rowClsFn(r) : ""}" data-idx="${r.idx}">
         <td class="left muted">${i + 1}</td>
         ${rowCellsFn(r)}
       </tr>`).join("");
@@ -274,7 +315,12 @@
   // SPIKER TAB
   function renderSpikerTab() {
     if (!hasPbp || !roleSpikers.length) return;
-    roleSpikers.forEach(p => { p.a_eff = (100 * p.sum_epa) / (p.att + state.rKM); });
+    const rm = ROLES.meta;
+    roleSpikers.forEach(p => {
+      p.a_eff = (100 * p.sum_epa) / (p.att + state.rKM);
+      p.a_se = (rm.spk_sigma || 25.0) / Math.sqrt(p.att + state.rKM);
+      p.low_conf = !p.qualified || p.att < LOW_CONF_MIN_EVENTS;
+    });
     const qList = roleSpikers.filter(p => p.qualified);
     const byEff = [...qList].sort((a, b) => b.a_eff - a.a_eff);
     const byAvpm = [...qList].sort((a, b) => b.a_vpm - a.a_vpm);
@@ -284,22 +330,26 @@
       byEff[0] ? { lbl: `Top Spiker (A-Eff, m=${state.rKM})`, val: byEff[0].name, sub: `${fmt(byEff[0].a_eff, 2, true)} (${byEff[0].att} att)`, tip: "Highest Bayesian-shrunk Attack EPA per 100 attempts", pickIdx: byEff[0].idx } : { lbl: "Top Spiker", val: "-", sub: "" },
       byAvpm[0] ? { lbl: "Top volume attack (A-VPM)", val: byAvpm[0].name, sub: `${fmt(byAvpm[0].a_vpm, 2, true)} (${fmt(byAvpm[0].att_per_r, 2)}/R)`, tip: "Highest cumulative attack impact per 100 rallies", pickIdx: byAvpm[0].idx } : { lbl: "Top A-VPM", val: "-", sub: "" },
       byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmt(byHit[0].true_hit, 3)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
-      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=25%T) · ${ROLES.meta.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 rallies and >=20 attacks" }
+      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=25%T) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 rallies and >=20 attacks" }
     ], idx => { state.rKSel = idx; renderSpikerTab(); });
 
-    renderRoleLegend("r-spiker-legend", "Primary spiker (>=25%T)", "Secondary / hybrid", state.rKUnqual);
+    renderRoleLegend("r-spiker-legend", "Primary spiker (>=25%T)", "Secondary / hybrid", state.rKUnqual, state.rKDimLow);
     const q = state.rKSearch.trim().toLowerCase();
     const list = roleSpikers.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
     const isLoad = state.rKMode === "load";
     renderRoleScatter("r-spiker-svg", "r-spiker-tip", list, {
       xFn: isLoad ? p => p.att_per_r : p => p.true_hit,
       yFn: p => p.a_eff,
+      ySeFn: p => p.a_se,
+      showErrBars: state.rKErr,
+      dimLowConf: state.rKDimLow,
+      isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(13, Math.sqrt(p.att) * 0.5)),
       xDec: isLoad ? 2 : 3,
       xLabel: isLoad ? "Attack workload (attempts / rally)" : "True hitting % ((kills - err) / att)",
       yLabel: `A-Eff (attack EPA / 100 att, m=${state.rKM})`,
       selIdx: state.rKSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmt(p.true_hit, 3)}`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmt(p.true_hit, 3)}`,
       onSelect: idx => { state.rKSel = idx; renderSpikerTab(); }
     });
 
@@ -313,7 +363,7 @@
         </div>
         <div style="text-align:right;">
           <div class="muted">A-Eff (m=${state.rKM})</div>
-          <div class="kpi-val tabnum ${valCls(p.a_eff)}">${fmt(p.a_eff, 2, true)}</div>
+          <div class="kpi-val tabnum ${valCls(p.a_eff)}">${fmt(p.a_eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.a_se, 1)}</span></div>
         </div>
       </div>
       ${detailGridHtml([
@@ -359,7 +409,8 @@
         <td class="right">${fmt(r.err_pct, 1)}%</td>
         <td class="right">${fmt(r.tip_pct, 1)}%</td>
         <td class="right">${fmt(r.o_vpm, 2, true)}</td>
-        <td class="right">${fmt(r.vpm, 2, true)}</td>`);
+        <td class="right">${fmt(r.vpm, 2, true)}</td>`,
+      r => (state.rKDimLow && r.low_conf ? "is-low-conf" : ""));
   }
 
   // SETTER TAB
@@ -369,7 +420,11 @@
     document.getElementById("setter-sub").textContent =
       `5-fold out-of-fold set-delivery model across ${rm.setter_events_human.toLocaleString()} human setting actions in ${rm.total_rallies.toLocaleString()} rallies (mean drift ${fmt(rm.mean_human_set_delta_100, 2, true)} pts/100).`;
 
-    roleSetters.forEach(p => { p.s_eff = (100 * p.sum_delta) / (p.act + state.rSM); });
+    roleSetters.forEach(p => {
+      p.s_eff = (100 * p.sum_delta) / (p.act + state.rSM);
+      p.s_se = (rm.set_sigma || 18.0) / Math.sqrt(p.act + state.rSM);
+      p.low_conf = !p.qualified || p.act < LOW_CONF_MIN_EVENTS;
+    });
     const qList = roleSetters.filter(p => p.qualified);
     const byEff = [...qList].sort((a, b) => b.s_eff - a.s_eff);
     const bySvpm = [...qList].sort((a, b) => b.s_vpm - a.s_vpm);
@@ -382,16 +437,17 @@
       { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=100R and >=35 2nd-touch actions across designated setter sessions)" }
     ], idx => { state.rSSel = idx; renderSetterTab(); });
 
-    renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual);
+    renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
     const q = state.rSSearch.trim().toLowerCase();
     const list = roleSetters.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
     renderRoleScatter("r-setter-svg", "r-setter-tip", list, {
       xFn: p => p.sets_per_r, yFn: p => p.s_eff,
+      ySeFn: p => p.s_se, showErrBars: state.rSErr, dimLowConf: state.rSDimLow, isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.act) * 0.65)), xDec: 2,
       xLabel: "Setting workload (2nd-touch sets + attacks / rally)",
       yLabel: `S-Eff (pts / 100 2nd-touch acts, m=${state.rSM})`,
       selIdx: state.rSSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> (±${fmt(p.s_se, 1)}) · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
     });
 
@@ -405,7 +461,7 @@
         </div>
         <div style="text-align:right;">
           <div class="muted">S-Eff (m=${state.rSM})</div>
-          <div class="kpi-val tabnum ${valCls(p.s_eff)}">${fmt(p.s_eff, 2, true)}</div>
+          <div class="kpi-val tabnum ${valCls(p.s_eff)}">${fmt(p.s_eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.s_se, 1)}</span></div>
         </div>
       </div>
       ${detailGridHtml([
@@ -455,7 +511,8 @@
         <td class="right">${fmt(r.tm_hit, 3)}</td>
         <td class="right">${r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-"}</td>
         <td class="right">${fmt(r.blk_epa, 2, true)}</td>
-        <td class="right">${fmt(r.vpm, 2, true)}</td>`);
+        <td class="right">${fmt(r.vpm, 2, true)}</td>`,
+      r => (state.rSDimLow && r.low_conf ? "is-low-conf" : ""));
 
     renderRoleHBar("r-set-ladder-svg", ROLES.set_ladder, 100,
       r => r[2] >= 56 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 0 ? "var(--warn)" : "var(--neg)")),
@@ -473,7 +530,13 @@
     document.getElementById("libero-sub").textContent =
       `5-fold DataVolley pass-grade model across ${rm.libero_events_human.toLocaleString()} human cross-net first contacts (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100).`;
 
-    roleLiberos.forEach(p => { p.l_eff = (100 * p.sum_delta) / (p.fc_n + state.rLM); });
+    roleLiberos.forEach(p => {
+      p.l_eff = (100 * p.sum_delta) / (p.fc_n + state.rLM);
+      p.l_se = (rm.lib_sigma || 16.0) / Math.sqrt(p.fc_n + state.rLM);
+      p.sr_se = p.sr_n > 0 ? (rm.sr_sigma || 16.0) / Math.sqrt(p.sr_n + 25) : null;
+      p.dig_se = p.dig_n > 0 ? (rm.dig_sigma || 16.0) / Math.sqrt(p.dig_n + 25) : null;
+      p.low_conf = !p.qualified || p.fc_n < LOW_CONF_MIN_EVENTS;
+    });
     const qList = roleLiberos.filter(p => p.qualified);
     const byLeff = [...qList].sort((a, b) => b.l_eff - a.l_eff);
     const bySr = [...qList].filter(p => p.sr_eff !== null).sort((a, b) => b.sr_eff - a.sr_eff);
@@ -486,18 +549,23 @@
       { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified players with >=100 rallies and >=40 cross-net first contacts" }
     ], idx => { state.rLSel = idx; renderLiberoTab(); });
 
-    renderRoleLegend("r-libero-legend", "Primary libero (>=35%T)", "Two-way / hybrid", state.rLUnqual);
+    renderRoleLegend("r-libero-legend", "Primary libero (>=35%T)", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
     const q = state.rLSearch.trim().toLowerCase();
     const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!q || p.name.toLowerCase().includes(q)));
     const isSrDig = state.rLMode === "sr_dig";
     renderRoleScatter("r-libero-svg", "r-libero-tip", list, {
       xFn: isSrDig ? p => p.sr_eff : p => p.fc_per_r,
       yFn: isSrDig ? p => p.dig_eff : p => p.l_eff,
+      xSeFn: isSrDig ? p => p.sr_se : null,
+      ySeFn: isSrDig ? p => p.dig_se : p => p.l_se,
+      showErrBars: state.rLErr,
+      dimLowConf: state.rLDimLow,
+      isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.fc_n) * 0.55)), xDec: isSrDig ? 1 : 2,
       xLabel: isSrDig ? "Serve-receive SR-Eff (pts / 100 SR, m=25)" : "First-contact workload (first contacts / rally)",
       yLabel: isSrDig ? "Floor hard-dig Dig-Eff (pts / 100 digs, m=25)" : `True first-contact L-Eff (pts / 100 FC, m=${state.rLM})`,
       selIdx: state.rLSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> · L-VPM: ${fmt(p.l_vpm, 2, true)}<br/>SR-Eff: ${fmt(p.sr_eff, 2, true)} · Dig-Eff: ${fmt(p.dig_eff, 2, true)}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · L-VPM: ${fmt(p.l_vpm, 2, true)}<br/>SR-Eff: ${fmt(p.sr_eff, 2, true)}${p.sr_se !== null ? ` (±${fmt(p.sr_se, 1)})` : ""} · Dig-Eff: ${fmt(p.dig_eff, 2, true)}${p.dig_se !== null ? ` (±${fmt(p.dig_se, 1)})` : ""}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
       onSelect: idx => { state.rLSel = idx; renderLiberoTab(); }
     });
 
@@ -511,7 +579,7 @@
         </div>
         <div style="text-align:right;">
           <div class="muted">L-Eff (m=${state.rLM})</div>
-          <div class="kpi-val tabnum ${valCls(p.l_eff)}">${fmt(p.l_eff, 2, true)}</div>
+          <div class="kpi-val tabnum ${valCls(p.l_eff)}">${fmt(p.l_eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.l_se, 1)}</span></div>
         </div>
       </div>
       ${detailGridHtml([
@@ -557,7 +625,8 @@
         <td class="right">${fmt(r.in_sys, 1)}%</td>
         <td class="right">${fmt(r.clean, 1)}%</td>
         <td class="right">${fmt(r.sc_pct, 1)}%</td>
-        <td class="right">${fmt(r.vpm, 2, true)}</td>`);
+        <td class="right">${fmt(r.vpm, 2, true)}</td>`,
+      r => (state.rLDimLow && r.low_conf ? "is-low-conf" : ""));
 
     renderRoleHBar("r-pass-ladder-svg", ROLES.pass_ladder, 100,
       r => r[2] >= 55 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 5 ? "var(--warn)" : "var(--neg)")),
@@ -572,6 +641,8 @@
   document.getElementById("r-k-m-slider").addEventListener("input", e => { state.rKM = Number(e.target.value); document.getElementById("r-k-m-val").textContent = state.rKM; renderSpikerTab(); });
   document.getElementById("r-k-primary-only").addEventListener("change", e => { state.rKPrimary = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-show-unqual").addEventListener("change", e => { state.rKUnqual = e.target.checked; renderSpikerTab(); });
+  document.getElementById("r-k-err-bars").addEventListener("change", e => { state.rKErr = e.target.checked; renderSpikerTab(); });
+  document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerTab(); });
   document.getElementById("r-spk-mode-load").addEventListener("click", () => {
     state.rKMode = "load";
@@ -591,11 +662,15 @@
   document.getElementById("r-s-m-slider").addEventListener("input", e => { state.rSM = Number(e.target.value); document.getElementById("r-s-m-val").textContent = state.rSM; renderSetterTab(); });
   document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-show-unqual").addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
+  document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
+  document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterTab(); });
 
   document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoTab(); });
   document.getElementById("r-l-primary-only").addEventListener("change", e => { state.rLPrimary = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-show-unqual").addEventListener("change", e => { state.rLUnqual = e.target.checked; renderLiberoTab(); });
+  document.getElementById("r-l-err-bars").addEventListener("change", e => { state.rLErr = e.target.checked; renderLiberoTab(); });
+  document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoTab(); });
   document.getElementById("r-lib-mode-sr").addEventListener("click", () => {
     state.rLMode = "sr_dig";
