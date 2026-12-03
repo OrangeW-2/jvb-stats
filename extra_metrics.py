@@ -201,6 +201,7 @@ def compute_specialist_metrics(
                 rm._clean_num(100.0 * ba["stuff"] / n, 1), rm._clean_num(100.0 * ba["inplay"] / n, 1),
                 rm._clean_num(100.0 * ba["err"] / n, 1), rm._clean_num(100.0 * ba["sum_std"] / nr, 2),
                 rm._clean_num(vr.get("vpm"), 2), rm._clean_num(rec_eff, 2), ba["rec_n"],
+                rm._clean_num(vr.get("srv_rapm"), 2),
             ],
         ))
 

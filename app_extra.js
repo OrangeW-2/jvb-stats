@@ -13,7 +13,7 @@
     idx: i, name: r[0], id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
     n: r[5], stuff_n: r[6], inplay_n: r[7], err_n: r[8], sum_d: r[9], eff_raw: r[10],
     blk_vpm: r[11], stuff_pct: r[12], inplay_pct: r[13], err_pct: r[14], blk_epa_r: r[15],
-    vpm: r[16], rec_eff: r[17], rec_n: r[18], is_primary: (r[12] ?? 0) >= 35
+    vpm: r[16], rec_eff: r[17], rec_n: r[18], srv_rapm: r[19] ?? null, is_primary: (r[12] ?? 0) >= 35
   })) : [];
 
   const srvByKey = new Map(specServers.filter(r => r.qualified).map(r => [r.name + "::" + r.id, r]));
@@ -55,7 +55,7 @@
     const subSb = isSrv ? `Serve SB ${fmt(sm.srv_sb, 3)}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
     document.getElementById("spec-sub").textContent = isSrv
       ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves (receive-disruption + aces - faults; ${subSb}).`
-      : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human blocks (stuff kills, in-play touches, errors; ${subSb}).`;
+      : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human touched blocks (${subSb}). Blk-Eff scores touched blocks only; no-touch space coverage / funnel blocking shows up in Serve RAPM.`;
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
     document.getElementById("r-spec-tbl-note").textContent = isSrv
@@ -103,7 +103,7 @@
       selIdx,
       tipHtml: p => isSrv
         ? `<b>${esc(p.name)}</b><br/>SP-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SP-VPM: ${fmt(p.sp_vpm, 2, true)}<br/>Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt) · Ace%: ${fmt(p.ace_pct, 1)}% · OppG3: ${fmt(p.opp_g3_pct, 1)}%`
-        : `<b>${esc(p.name)}</b><br/>Blk-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · BlkEPA/100R: ${fmt(p.blk_epa_r, 2, true)}<br/>Blk: ${p.n} (${p.stuff_n} stuff, ${p.inplay_n} touch, ${p.err_n} err)`,
+        : `<b>${esc(p.name)}</b><br/>Blk-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SrvRAPM: ${fmt(p.srv_rapm, 2, true)}<br/>BlkEPA/100R: ${fmt(p.blk_epa_r, 2, true)} · Blk: ${p.n} (${p.stuff_n} stuff, ${p.inplay_n} touch, ${p.err_n} err)`,
       onSelect: pickSel
     });
 
@@ -134,9 +134,9 @@
         ["Blocks (Stf/Touch/Err)", `${p.n} (${p.stuff_n}/${p.inplay_n}/${p.err_n})`, ""],
         ["Stuff% / InPlay% / Err%", `${fmt(p.stuff_pct, 1)}% / ${fmt(p.inplay_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["BlkEPA / 100R", fmt(p.blk_epa_r, 2, true), valCls(p.blk_epa_r)],
+        ["Serve RAPM (space)", fmt(p.srv_rapm, 2, true), valCls(p.srv_rapm)],
         [`Last 7d (${p.rec_n} blk)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
-        ["Blocks / Rally", fmt(p.per_r, 2), ""],
-        ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
+        ["Blocks/R · VPM", `${fmt(p.per_r, 2)} · ${fmt(p.vpm, 2, true)}`, ""]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-spec-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
     const btn = document.getElementById("r-spec-open-prof");
@@ -163,6 +163,7 @@
       { k: "inplay_pct", lbl: "Touch%", tip: "Blocks kept in play" },
       { k: "err_pct", lbl: "Err%", tip: "Block error / tool-out terminal rate" },
       { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Standard Markov block EPA per 100 rallies" },
+      { k: "srv_rapm", lbl: "SrvRAPM", tip: "Breakpoint Serve RAPM (captures no-touch space coverage and funnel blocking)" },
       { k: "rec_eff", lbl: "7d", tip: "Last 7 days Blk-Eff" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
@@ -190,6 +191,7 @@
         <td class="right">${fmt(r.inplay_pct, 1)}%</td>
         <td class="right">${fmt(r.err_pct, 1)}%</td>
         <td class="right">${fmt(r.blk_epa_r, 2, true)}</td>
+        <td class="right ${valCls(r.srv_rapm)}">${fmt(r.srv_rapm, 2, true)}</td>
         <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
       r => (state.specDimLow && r.low_conf ? "is-low-conf" : ""));
