@@ -306,6 +306,6 @@ def compute_match_grade_sheets(
                 nm, mmr_key_to_idx.get(pk, -1), team_ab, d["r"],
                 round(d["epa"], 2), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"],
             ])
-        rows.sort(key=lambda r: (r[2], -r[4]))
+        rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows
     return sheets

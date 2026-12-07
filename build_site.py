@@ -481,7 +481,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
                             acc["se"] += 1
                 if kind in DEFENSE_KINDS:
                     acc["dt"] += 1
-                    if kind == "shank":
+                    if kind == "shank" and rm.pass_grade_dv(cs, i, w) != "G3_insys_att":
                         acc["shk"] += 1
         for k in in_rally:
             rally_player_epas.append(100.0 * r_p_tot.get(k, 0.0))
@@ -864,7 +864,7 @@ def build_site(
         else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
     )
     roles_res, role_ctx = (
-        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names, bt_map=bt_map)
+        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names)
         if has_pbp
         else (None, None)
     )

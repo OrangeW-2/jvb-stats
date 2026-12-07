@@ -243,7 +243,7 @@
     G3_insys_att: "G3: In-system attack",
     G_overpass_nt: "Overpass (capped)",
     G2_insys_tip: "G2: In-system tip",
-    G1_shank_alive: "G1: Shank alive",
+    G1_carom_alive: "G1: Carom alive",
     G1_oos: "G1: Out of system",
     G2_set_neutral: "G2: Neutral set error",
     G0_err: "G0: Direct error"
@@ -594,7 +594,7 @@
         ["L-VPM (/100R)", fmt(p.l_vpm, 2, true), valCls(p.l_vpm)],
         [`FC (${p.fc_n}) / FC%T`, `${fmt(p.fc_share, 1)}% (${fmt(p.fc_per_r, 2)}/R)`, ""],
         ["In-System% / Clean%", `${fmt(p.in_sys, 1)}% / ${fmt(p.clean, 1)}%`, ""],
-        ["Err% / Shank+Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
+        ["Err% / Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
         [`Blk-Neutral% / 7d (${p.rec_n})`, `${fmt(p.blk_neut_pct, 1)}% / ${fmt(p.rec_eff, 1, true)}`, ""],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
@@ -612,8 +612,8 @@
       { k: "fc_n", lbl: "FC", tip: "Total cross-net non-block first contacts" },
       { k: "fc_share", lbl: "FC%T", tip: "Share of touches that are first contacts" },
       { k: "in_sys", lbl: "InSys%", tip: "Share of passes leading to clean attack/dump (G3)" },
-      { k: "clean", lbl: "Clean%", tip: "Passes avoiding terminal error, shank, or carom" },
-      { k: "sc_pct", lbl: "SC%", tip: "Shank + Carom rate on first contacts" },
+      { k: "clean", lbl: "Clean%", tip: "Passes avoiding terminal error or carom; shanks are graded by outcome" },
+      { k: "sc_pct", lbl: "Carom%", tip: "Carom rate on first contacts" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-libero-tbl-head", "r-libero-tbl-body", list, cols, state.rLSort, state.rLSel,

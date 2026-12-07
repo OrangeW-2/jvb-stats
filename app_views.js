@@ -381,7 +381,7 @@
       items: [
         ["TrueHit%", "True Hitting Percentage", "(True Kills - Direct & Stuff-Blocked Attack Errors) / Attack Attempts, including kills forced off a failed defensive touch."],
         ["TrueAce% / ServeErr%", "Serve Splits", "TrueAce% counts direct aces plus serves forcing a failed receive/shank; ServeErr% is direct serve fault rate."],
-        ["Shank%", "Shank Rate", "Percentage of defensive/receive touches classified as a shank."],
+        ["Shank%", "Bad Shank Rate", "Share of defensive/receive touches tagged shank that did not lead to an in-system attack. Clean high-power digs are graded by their next-touch outcome and do not count."],
         ["Empirical BPM", "LOO-CV Box Plus-Minus", "Match point-margin weights learned via Leave-One-Out Ridge regression across box-score matches, compared against the game's hardcoded MVP weights."],
         ["V_all / V_nt", "Markov State Values", "V_all = overall empirical win probability after a state; V_nt = win probability conditioned on the rally continuing (used in EPA to prevent mixture bias)."],
         ["SB", "Spearman-Brown Reliability", "Full-sample reliability estimate 2r / (1 + r) from odd/even rally split-half correlation r."]
@@ -396,9 +396,9 @@
         ["L-Eff / L-VPM", "Libero First-Contact Efficiency & Impact", "DataVolley pass-grade points per 100 cross-net non-block first contacts above the human incoming-ball baseline, shrunk by m=40 (L-Eff) or per 100 rallies at m=150 (L-VPM)."],
         ["SR-Eff / Dig-Eff", "Serve-Receive vs. Floor-Dig Efficiency", "Sub-skill splits of L-Eff (m=25) separating incoming serves (SR-Eff) from incoming attacks, tips, and blocks (Dig-Eff)."],
         ["SP-Eff / Blk-Eff", "Serve Pressure & Net Blocking", "SP-Eff measures DataVolley receive disruption + aces - errors per 100 serves (m=40); Blk-Eff measures centered EPA on touched blocks only (m=25), while no-touch space coverage and funnel blocking show up in Serve RAPM."],
-        ["Opp-MMR Adj", "Opponent Lobby Baseline", "5-fold OOF linear adjustment on opposing lineup BT MMR so role ratings earned against stronger or weaker lobbies are leveled fairly."],
+        ["Opp-MMR Adj", "Opponent Lobby Baseline", "Removed. A 5-fold linear adjustment on opposing lineup BT MMR did not improve Libero pass-grade or Setter delivery split-half reliability, and it concentrated a structural tax on the single local recorder. Role grades now use raw out-of-fold pass, set, and attack outcomes."],
         ["+/-1 SE / Last 7d", "Uncertainty & Recent Form", "+/-1 SE shows posterior standard error from per-event variance or Bradley-Terry Hessian; Last 7d isolates the trailing 7 days of telemetry."],
-        ["G3 / G2 / G1 / G0", "DataVolley Pass-Grade Ladder", "G3_insys_att leads to attack/dump; G_overpass_nt caps lucky bounce overpasses; G2_insys_tip; G1_shank_alive; G1_oos; G2_blk_neutral and G2_set_neutral neutralize opponent blocks on clean passes (missed setter jumpsets) and setter errors; G0_err is a terminal error."]
+        ["G3 / G2 / G1 / G0", "DataVolley Pass-Grade Ladder", "G3_insys_att leads to attack/dump; G_overpass_nt caps lucky bounce overpasses; G2_insys_tip; G1_carom_alive is a carom kept on-side; G1_oos; G2_blk_neutral and G2_set_neutral neutralize opponent blocks on clean passes (missed setter jumpsets) and setter errors; G0_err is a terminal error. Shank tags are graded by their next-touch outcome."]
       ]
     }
   ];
