@@ -8,6 +8,7 @@ assumptions.
 from __future__ import annotations
 
 import datetime as dt
+import gzip
 import json
 import os
 import pathlib
@@ -25,6 +26,7 @@ except ImportError:
 
 CPU_KEY = "CPU::[CPU]"
 VBR_PRUNE_CHUNK_S = 120.0
+VBR_KEEP_EVENTS = {"point", "seat"}
 DEFAULT_LOCAL_ROOT = (
     pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball"
 )
@@ -48,7 +50,7 @@ class MatchRecord:
 
 
 class GodotVarReader:
-    def __init__(self, buf: bytes, pos: int = 0) -> None:
+    def __init__(self, buf: bytes | bytearray, pos: int = 0) -> None:
         self.buf = buf
         self.pos = pos
 
@@ -115,8 +117,106 @@ class GodotVarReader:
             return [self._read_val() for _ in range(n)]
         raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
 
+    def skip_val(self) -> None:
+        hdr = self.u32()
+        t = hdr & 0xFFFF
+        flags = hdr >> 16
+        if t == 0:
+            return
+        if t == 1:
+            self.pos += 4
+        elif t == 2 or t == 3:
+            self.pos += 8 if (flags & 1) else 4
+        elif t == 4:
+            n = self.u32()
+            self.pos += (n + 3) & ~3
+        elif t == 5:
+            self.pos += 8
+        elif t == 9:
+            self.pos += 12
+        elif t == 20:
+            self.pos += 16
+        elif t == 27:
+            n = self.u32() & 0x7FFFFFFF
+            for _ in range(n):
+                self.skip_val()
+                self.skip_val()
+        elif t == 28:
+            n = self.u32() & 0x7FFFFFFF
+            for _ in range(n):
+                self.skip_val()
+        else:
+            raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
 
-def read_vbr_meta_slots_events(raw: bytes) -> tuple[dict, list[dict], list[dict]]:
+    def read_events_filtered(self, keep_kinds: set[str]) -> list[dict]:
+        blen = self.u32()
+        end = self.pos + blen
+        hdr = self.u32()
+        if (hdr & 0xFFFF) != 28:
+            self.pos -= 4
+            val = self._read_val()
+            self.pos = end
+            return val
+        n = self.u32() & 0x7FFFFFFF
+        kept: list[dict] = []
+        skip_val = self.skip_val
+        read_val = self._read_val
+        for _ in range(n):
+            ehdr = self.u32()
+            if (ehdr & 0xFFFF) != 27:
+                self.pos -= 4
+                skip_val()
+                continue
+            m = self.u32() & 0x7FFFFFFF
+            ev: dict[Any, Any] = {}
+            discard = False
+            for _ in range(m):
+                if discard:
+                    skip_val()
+                    skip_val()
+                    continue
+                k = read_val()
+                if k == "k":
+                    v = read_val()
+                    if v not in keep_kinds:
+                        discard = True
+                    else:
+                        ev[k] = v
+                else:
+                    ev[k] = read_val()
+            if not discard and ev.get("k") in keep_kinds:
+                kept.append(ev)
+        self.pos = end
+        return kept
+
+
+def _update_vbr_target(out: bytearray, target: int | None) -> int | None:
+    if target is None and len(out) >= 12:
+        (m_len,) = struct.unpack_from("<I", out, 8)
+        p1 = 12 + m_len
+        if len(out) >= p1 + 4:
+            (s_len,) = struct.unpack_from("<I", out, p1)
+            p2 = p1 + 4 + s_len
+            if len(out) >= p2 + 4:
+                (e_len,) = struct.unpack_from("<I", out, p2)
+                return p2 + 4 + e_len
+    return target
+
+
+def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None) -> tuple[dict, list[dict], list[dict]]:
+    if out[:4] != b"VBRP":
+        raise ValueError("Bad VBRP magic")
+    r = GodotVarReader(out, 8)
+    meta = r.read_var()
+    slots = r.read_var()
+    events = r.read_events_filtered(keep_event_kinds) if keep_event_kinds is not None else r.read_var()
+    return meta, slots, events
+
+
+def read_vbr_meta_slots_events(
+    raw: bytes,
+    keep_event_kinds: set[str] | None = None,
+) -> tuple[dict, list[dict], list[dict]]:
     if raw[:4] != b"GCPF":
         raise ValueError("Bad GCPF magic")
     cmode, bsize, total = struct.unpack_from("<III", raw, 4)
@@ -130,24 +230,33 @@ def read_vbr_meta_slots_events(raw: bytes) -> tuple[dict, list[dict], list[dict]
     for cs in csizes:
         out.extend(zlib.decompress(raw[pos : pos + cs], 16 + zlib.MAX_WBITS))
         pos += cs
-        if target is None and len(out) >= 12:
-            (m_len,) = struct.unpack_from("<I", out, 8)
-            p1 = 12 + m_len
-            if len(out) >= p1 + 4:
-                (s_len,) = struct.unpack_from("<I", out, p1)
-                p2 = p1 + 4 + s_len
-                if len(out) >= p2 + 4:
-                    (e_len,) = struct.unpack_from("<I", out, p2)
-                    target = p2 + 4 + e_len
+        target = _update_vbr_target(out, target)
         if target is not None and len(out) >= target:
             break
-    if out[:4] != b"VBRP":
-        raise ValueError("Bad VBRP magic")
-    r = GodotVarReader(bytes(out), 8)
-    meta = r.read_var()
-    slots = r.read_var()
-    events = r.read_var()
-    return meta, slots, events
+    return _parse_vbr_out(out, keep_event_kinds)
+
+
+def read_vbr_file_meta_slots_events(
+    path: pathlib.Path,
+    keep_event_kinds: set[str] | None = None,
+) -> tuple[dict, list[dict], list[dict]]:
+    with open(path, "rb") as f:
+        hdr = f.read(16)
+        if len(hdr) < 16 or hdr[:4] != b"GCPF":
+            raise ValueError("Bad GCPF magic")
+        cmode, bsize, total = struct.unpack_from("<III", hdr, 4)
+        if cmode != 3:
+            raise ValueError(f"Unexpected compression mode {cmode}")
+        bc = (total + bsize - 1) // bsize
+        csizes = struct.unpack(f"<{bc}I", f.read(4 * bc))
+        out = bytearray()
+        target: int | None = None
+        for cs in csizes:
+            out.extend(zlib.decompress(f.read(cs), 16 + zlib.MAX_WBITS))
+            target = _update_vbr_target(out, target)
+            if target is not None and len(out) >= target:
+                break
+    return _parse_vbr_out(out, keep_event_kinds)
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -629,20 +738,50 @@ def load_vbr_matches(
     include_local: bool,
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
+    vbr_cache_path: pathlib.Path | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     records: list[MatchRecord] = []
     stats = Counter()
 
     if include_local and local_root and (local_root / "replays").exists():
+        cache: dict[str, dict] = {}
+        dirty = False
+        if vbr_cache_path and vbr_cache_path.exists():
+            with gzip.open(vbr_cache_path, "rt", encoding="utf-8") as gf:
+                cache = json.load(gf).get("files", {})
+        seen_names: set[str] = set()
         for p in sorted((local_root / "replays").glob("*.vbr")):
             stats["total_entries"] += 1
-            meta, slots, events = read_vbr_meta_slots_events(p.read_bytes())
+            seen_names.add(p.name)
+            pst = p.stat()
+            ent = cache.get(p.name)
+            if ent and ent.get("size") == pst.st_size and ent.get("mtime_ns") == pst.st_mtime_ns:
+                meta, slots, events = ent["meta"], ent["slots"], ent["events"]
+            else:
+                meta, slots, events = read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS)
+                cache[p.name] = {
+                    "size": pst.st_size,
+                    "mtime_ns": pst.st_mtime_ns,
+                    "meta": meta,
+                    "slots": slots,
+                    "events": events,
+                }
+                dirty = True
             rec, st = match_from_vbr_parsed(
-                p.name, p.stat().st_mtime, meta, slots, events, sid_latest_name, name_to_sid
+                p.name, pst.st_mtime, meta, slots, events, sid_latest_name, name_to_sid
             )
             stats[st] += 1
             if rec:
                 records.append(rec)
+        if any(k not in seen_names for k in cache):
+            cache = {k: v for k, v in cache.items() if k in seen_names}
+            dirty = True
+        if dirty and vbr_cache_path is not None:
+            vbr_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = vbr_cache_path.with_suffix(".tmp")
+            with gzip.open(tmp_path, "wt", encoding="utf-8") as gf:
+                json.dump({"files": cache}, gf, ensure_ascii=False, separators=(",", ":"))
+            tmp_path.replace(vbr_cache_path)
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
@@ -675,7 +814,7 @@ def load_vbr_matches(
                             stats["total_entries"] += 1
                             info = zf.getinfo(nm)
                             mt_ts = dt.datetime(*info.date_time).timestamp()
-                            meta, slots, events = read_vbr_meta_slots_events(zf.read(nm))
+                            meta, slots, events = read_vbr_meta_slots_events(zf.read(nm), keep_event_kinds=VBR_KEEP_EVENTS)
                             rec, st = match_from_vbr_parsed(
                                 f"{zp.name}:{nm}", mt_ts, meta, slots, events, sid_latest_name, name_to_sid
                             )

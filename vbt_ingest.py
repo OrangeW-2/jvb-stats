@@ -20,6 +20,8 @@ except ImportError:
 import ingest as _ing
 
 SIDE_SWITCH_COOLDOWN_TICKS = 60
+KEPT_VBT_EVENTS = {"rally_start", "rally_end", "contact", "slot_assign", "slot_release", "side_switch"}
+_LOCAL_VBT_MEM_CACHE: dict[tuple[str, str], dict[str, dict]] = {}
 
 
 def _is_global_side_switch(ev: dict, active_sides: dict[int, int]) -> bool:
@@ -34,75 +36,141 @@ def _is_global_side_switch(ev: dict, active_sides: dict[int, int]) -> bool:
     )
 
 
+def _parse_local_vbtsess_file(p: pathlib.Path, pst_size: int, pst_mtime_ns: int, dctx) -> dict:
+    with open(p, "rb") as f:
+        if f.read(4) != b"VBT1":
+            return {"size": pst_size, "mtime_ns": pst_mtime_ns, "skip": "bad_magic"}
+        _, _, hlen = struct.unpack("<HHI", f.read(8))
+        hdr = json.loads(f.read(hlen).decode("utf-8"))
+        meta = hdr.get("meta", {})
+        if not meta.get("online"):
+            return {"size": pst_size, "mtime_ns": pst_mtime_ns, "skip": "offline"}
+        if meta.get("practice"):
+            return {"size": pst_size, "mtime_ns": pst_mtime_ns, "skip": "practice"}
+
+        wb = hdr["layout"]["blocks"]["world"]
+        w_off = wb["offset"]
+        fmap = {fld["n"]: fld["o"] for fld in wb["fields"]}
+        first_world: list[int] | None = None
+        kept_evs: list[dict] = []
+        keep = KEPT_VBT_EVENTS
+
+        while True:
+            ch = f.read(56)
+            if len(ch) < 56:
+                break
+            magic, _, _, _, _, fraw, fcomp, eraw, ecomp = struct.unpack("<4sIqIIIIII", ch[:40])
+            if magic != b"CHNK":
+                break
+            if first_world is None and fcomp > 0:
+                fpay = f.read(fcomp)
+                if len(fpay) < fcomp:
+                    break
+                raw = dctx.decompress(fpay, max_output_size=fraw)
+                first_world = [
+                    struct.unpack_from("<i", raw, w_off + fmap["@score_p"])[0],
+                    struct.unpack_from("<i", raw, w_off + fmap["@score_n"])[0],
+                    struct.unpack_from("<i", raw, w_off + fmap["@sets_p"])[0],
+                    struct.unpack_from("<i", raw, w_off + fmap["@sets_n"])[0],
+                ]
+            else:
+                f.seek(fcomp, 1)
+            epay = f.read(ecomp)
+            if len(epay) < ecomp:
+                break
+            if ecomp > 0:
+                for ev in json.loads(dctx.decompress(epay, max_output_size=eraw)):
+                    if ev.get("type") in keep:
+                        kept_evs.append(ev)
+
+    return {
+        "size": pst_size,
+        "mtime_ns": pst_mtime_ns,
+        "skip": None,
+        "hdr": {"meta": meta, "entities": hdr.get("entities", [])},
+        "first_world": first_world,
+        "events": kept_evs,
+    }
+
+
+def _load_local_vbtsess_entries(
+    local_root: pathlib.Path,
+    vbt_cache_path: pathlib.Path | None,
+) -> list[dict]:
+    vbt_dir = local_root / "vbt"
+    if not vbt_dir.exists() or zstd is None:
+        return []
+    mem_key = (str(vbt_dir.resolve()), str(vbt_cache_path.resolve()) if vbt_cache_path else "")
+    cache = _LOCAL_VBT_MEM_CACHE.get(mem_key)
+    if cache is None:
+        cache = {}
+        if vbt_cache_path and vbt_cache_path.exists():
+            with gzip.open(vbt_cache_path, "rt", encoding="utf-8") as gf:
+                cache = json.load(gf).get("files", {})
+
+    dctx = zstd.ZstdDecompressor()
+    dirty = False
+    entries: list[dict] = []
+    seen_rel: set[str] = set()
+    for p in sorted(vbt_dir.rglob("*.vbtsess")):
+        rel = p.relative_to(vbt_dir).as_posix()
+        seen_rel.add(rel)
+        pst = p.stat()
+        ent = cache.get(rel)
+        if ent is None or ent.get("size") != pst.st_size or ent.get("mtime_ns") != pst.st_mtime_ns:
+            ent = _parse_local_vbtsess_file(p, pst.st_size, pst.st_mtime_ns, dctx)
+            cache[rel] = ent
+            dirty = True
+        entries.append({"name": p.name, "mtime": pst.st_mtime, "ent": ent})
+
+    if any(k not in seen_rel for k in cache):
+        cache = {k: v for k, v in cache.items() if k in seen_rel}
+        dirty = True
+    _LOCAL_VBT_MEM_CACHE[mem_key] = cache
+    if dirty and vbt_cache_path is not None:
+        vbt_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = vbt_cache_path.with_suffix(".tmp")
+        with gzip.open(tmp_path, "wt", encoding="utf-8") as gf:
+            json.dump({"files": cache}, gf, ensure_ascii=False, separators=(",", ":"))
+        tmp_path.replace(vbt_cache_path)
+    return entries
+
+
 def load_vbtsess_matches(
     local_root: pathlib.Path | None,
     include_local: bool,
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
+    vbt_cache_path: pathlib.Path | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     if not (include_local and local_root and (local_root / "vbt").exists() and zstd is not None):
         return [], {}
-    dctx = zstd.ZstdDecompressor()
+    entries = _load_local_vbtsess_entries(local_root, vbt_cache_path)
     records: list[MatchRecord] = []
     stats = Counter()
 
-    for p in sorted((local_root / "vbt").rglob("*.vbtsess")):
+    for item in entries:
         stats["total_files"] += 1
-        with open(p, "rb") as f:
-            if f.read(4) != b"VBT1":
-                stats["skipped_bad_magic"] += 1
-                continue
-            _, _, hlen = struct.unpack("<HHI", f.read(8))
-            hdr = json.loads(f.read(hlen).decode("utf-8"))
-            meta = hdr.get("meta", {})
-            if not meta.get("online"):
-                stats["skipped_offline"] += 1
-                continue
-            if meta.get("practice"):
-                stats["skipped_practice"] += 1
-                continue
-
-            wb = hdr["layout"]["blocks"]["world"]
-            w_off = wb["offset"]
-            fmap = {fld["n"]: fld["o"] for fld in wb["fields"]}
-            first_world = None
-            rally_ends = []
-            slot_events: list[dict] = []
-
-            while True:
-                ch = f.read(56)
-                if len(ch) < 56:
-                    break
-                magic, _, _, _, _, fraw, fcomp, eraw, ecomp = struct.unpack("<4sIqIIIIII", ch[:40])
-                if magic != b"CHNK":
-                    break
-                if first_world is None and fcomp > 0:
-                    fpay = f.read(fcomp)
-                    if len(fpay) < fcomp:
-                        break
-                    raw = dctx.decompress(fpay, max_output_size=fraw)
-                    first_world = (
-                        struct.unpack_from("<i", raw, w_off + fmap["@score_p"])[0],
-                        struct.unpack_from("<i", raw, w_off + fmap["@score_n"])[0],
-                        struct.unpack_from("<i", raw, w_off + fmap["@sets_p"])[0],
-                        struct.unpack_from("<i", raw, w_off + fmap["@sets_n"])[0],
-                    )
-                else:
-                    f.seek(fcomp, 1)
-                epay = f.read(ecomp)
-                if len(epay) < ecomp:
-                    break
-                if ecomp > 0:
-                    for ev in json.loads(dctx.decompress(epay, max_output_size=eraw)):
-                        et = ev.get("type")
-                        if et == "rally_end":
-                            rally_ends.append(ev)
-                        elif et in ("slot_assign", "slot_release", "side_switch"):
-                            slot_events.append(ev)
-
-        if first_world != (0, 0, 0, 0):
+        ent = item["ent"]
+        skip = ent.get("skip")
+        if skip:
+            stats[f"skipped_{skip}"] += 1
+            continue
+        first_world = ent.get("first_world")
+        if not first_world or tuple(first_world) != (0, 0, 0, 0):
             stats["skipped_midmatch_join"] += 1
             continue
+
+        hdr = ent["hdr"]
+        meta = hdr.get("meta", {})
+        rally_ends = []
+        slot_events: list[dict] = []
+        for ev in ent["events"]:
+            et = ev.get("type")
+            if et == "rally_end":
+                rally_ends.append(ev)
+            elif et in ("slot_assign", "slot_release", "side_switch"):
+                slot_events.append(ev)
 
         sp = int(meta.get("set_points", 15))
         stw = int(meta.get("sets_to_win", 2))
@@ -173,14 +241,15 @@ def load_vbtsess_matches(
                 if key != _ing.CPU_KEY:
                     names_b.add(base_nm)
 
-        stem_parts = p.stem.split("_")
+        fname = item["name"]
+        stem_parts = pathlib.PurePosixPath(fname).stem.split("_")
         ts = dt.datetime.strptime(f"{stem_parts[0]}_{stem_parts[1]}", "%Y-%m-%d_%H-%M-%S").timestamp()
-        ts = max(ts, p.stat().st_mtime)
+        ts = max(ts, item["mtime"])
         ts_z = int(meta.get("team_size", 0))
         records.append(
             _ing.MatchRecord(
                 source="vbtsess",
-                source_id=p.name,
+                source_id=fname,
                 ts=ts,
                 mode=f"{ts_z}v{ts_z}" if ts_z else "",
                 stage=str(meta.get("stage", "")),
@@ -428,23 +497,26 @@ def extract_pbp_rallies(
     name_to_sid: dict[str, str],
     archive_path: pathlib.Path | None = None,
     submissions_dir: pathlib.Path | None = None,
+    vbt_cache_path: pathlib.Path | None = None,
 ) -> dict:
     stats = Counter()
     candidates: dict[str, list[tuple[int, str, float, dict, list[dict]]]] = defaultdict(list)
     comm_rallies: list[dict] = []
 
     if include_local and local_root and (local_root / "vbt").exists() and zstd is not None:
-        for p in sorted((local_root / "vbt").rglob("*.vbtsess")):
-            res = _read_vbtsess_all_events(p)
-            if res is None:
+        for item in _load_local_vbtsess_entries(local_root, vbt_cache_path):
+            ent = item["ent"]
+            if ent.get("skip"):
                 stats["skipped_offline_or_practice"] += 1
                 continue
-            hdr, evs = res
+            hdr = ent["hdr"]
+            evs = ent["events"]
             stats["online_files"] += 1
             seed = hdr.get("meta", {}).get("match_seed")
-            dedup_key = f"seed_{seed}" if seed is not None else f"file_{p.name}"
+            fname = item["name"]
+            dedup_key = f"seed_{seed}" if seed is not None else f"file_{fname}"
             re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")
-            candidates[dedup_key].append((re_cnt, p.name, p.stat().st_mtime, hdr, evs))
+            candidates[dedup_key].append((re_cnt, fname, item["mtime"], hdr, evs))
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):

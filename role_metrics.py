@@ -38,7 +38,7 @@ FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
 
 
 def _is_human(key: str | None) -> bool:
-    return bool(key) and not str(key).startswith("CPU::")
+    return bool(key) and not key.startswith("CPU::")
 
 
 def _short_id(key: str) -> str:
@@ -128,16 +128,22 @@ def fit_std_markov_oof(rallies: list[dict[str, Any]], sess_fold: dict[str, int])
                 c_kt[(k, t)][0] += won; c_kt[(k, t)][1] += 1
                 c_state[(k, t, pb)][0] += won; c_state[(k, t, pb)][1] += 1
 
+        vk_map = {k: (kw + PRIOR_M_KIND * 0.5) / (kn + PRIOR_M_KIND) for k, (kw, kn) in c_kind.items()}
+        vkt_map = {(k, t): (ktw + PRIOR_M_TOUCH * vk_map[k]) / (ktn + PRIOR_M_TOUCH) for (k, t), (ktw, ktn) in c_kt.items()}
+        state_v = {(k, t, pb): (sw + PRIOR_M_STATE * vkt_map[(k, t)]) / (sn + PRIOR_M_STATE) for (k, t, pb), (sw, sn) in c_state.items()}
+
         def lookup_v(c: dict[str, Any]) -> float:
             k = c["kind"]
             t = _cap_touch(k, c["touch_no"])
             pb = power_bin(c, cuts)
-            kw, kn = c_kind.get(k, (0, 0))
-            vk = (kw + PRIOR_M_KIND * 0.5) / (kn + PRIOR_M_KIND)
-            ktw, ktn = c_kt.get((k, t), (0, 0))
-            vkt = (ktw + PRIOR_M_TOUCH * vk) / (ktn + PRIOR_M_TOUCH)
-            sw, sn = c_state.get((k, t, pb), (0, 0))
-            return (sw + PRIOR_M_STATE * vkt) / (sn + PRIOR_M_STATE)
+            v = state_v.get((k, t, pb))
+            if v is not None:
+                return v
+            vkt = vkt_map.get((k, t))
+            if vkt is None:
+                vk = vk_map.get(k, (PRIOR_M_KIND * 0.5) / PRIOR_M_KIND)
+                vkt = (PRIOR_M_TOUCH * vk) / PRIOR_M_TOUCH
+            return (PRIOR_M_STATE * vkt) / PRIOR_M_STATE
 
         for r_idx, r in enumerate(rallies):
             if sess_fold[r["session"]] != fold:
@@ -400,6 +406,7 @@ def fit_role_fold(
     set_h_k: dict[tuple[bool, str], list[Any]] = defaultdict(lambda: [0.0, 0])
     set_h_kp: dict[tuple[bool, str, str], list[Any]] = defaultdict(lambda: [0.0, 0])
 
+    lib_items: list[tuple[float, str, str]] = []
     for r in tr:
         sess = r["session"]
         cs = r["contacts"]
@@ -416,6 +423,8 @@ def fit_role_fold(
                 lib_h_all[0] += vg; lib_h_all[1] += 1
                 lib_h_k[pk_kind][0] += vg; lib_h_k[pk_kind][1] += 1
                 lib_h_kp[(pk_kind, pb)][0] += vg; lib_h_kp[(pk_kind, pb)][1] += 1
+                if check_invariants:
+                    lib_items.append((vg, pk_kind, pb))
             if is_setter_contact(c, sess, desig_setters):
                 vsg = v_sg_map[setter_grade(cs, i, w)]
                 if i > 0:
@@ -433,25 +442,23 @@ def fit_role_fold(
     g_set_h = set_h_all[0] / max(1, set_h_all[1])
 
     if check_invariants:
-        lib_insample_resid = sum(
-            v_pg_map[pass_grade_dv(r["contacts"], i, r["winner_side"])]
-            - (
-                lib_h_kp[(r["contacts"][i - 1]["kind"], power_bin(r["contacts"][i - 1], cuts))][0]
-                / lib_h_kp[(r["contacts"][i - 1]["kind"], power_bin(r["contacts"][i - 1], cuts))][1]
-            )
-            for r in tr
-            for i, c in enumerate(r["contacts"])
-            if _is_human(c.get("key")) and (r["session"], c.get("key")) not in desig_setters and is_libero_contact(r["contacts"], i)
-        )
+        kp_means = {kp: s / n for kp, (s, n) in lib_h_kp.items()}
+        lib_insample_resid = sum(vg - kp_means[(pk_kind, pb)] for vg, pk_kind, pb in lib_items)
         assert abs(lib_insample_resid) < 1e-9, f"In-sample Libero residual != 0: {lib_insample_resid}"
+
+    lib_pk_map = {k: (sk + CTX_PRIOR_M * g_lib_h) / (nk + CTX_PRIOR_M) for k, (sk, nk) in lib_h_k.items()}
+    lib_kp_map = {(k, pb): (sc + CTX_PRIOR_M * lib_pk_map[k]) / (nc + CTX_PRIOR_M) for (k, pb), (sc, nc) in lib_h_kp.items()}
+    set_pk_map = {(same, k): (sk + CTX_PRIOR_M * g_set_h) / (nk + CTX_PRIOR_M) for (same, k), (sk, nk) in set_h_k.items()}
+    set_kp_map = {(same, k, pb): (sc + CTX_PRIOR_M * set_pk_map[(same, k)]) / (nc + CTX_PRIOR_M) for (same, k, pb), (sc, nc) in set_h_kp.items()}
 
     def e_lib(pc: dict[str, Any]) -> float:
         k = pc["kind"]
         pb = power_bin(pc, cuts)
-        sk, nk = lib_h_k.get(k, (0.0, 0))
-        pk = (sk + CTX_PRIOR_M * g_lib_h) / (nk + CTX_PRIOR_M)
-        sc, nc = lib_h_kp.get((k, pb), (0.0, 0))
-        return (sc + CTX_PRIOR_M * pk) / (nc + CTX_PRIOR_M)
+        v = lib_kp_map.get((k, pb))
+        if v is not None:
+            return v
+        pk = lib_pk_map.get(k, (CTX_PRIOR_M * g_lib_h) / CTX_PRIOR_M)
+        return (CTX_PRIOR_M * pk) / CTX_PRIOR_M
 
     def e_set(cs: list[dict[str, Any]], i: int) -> float:
         if i == 0:
@@ -461,10 +468,11 @@ def fit_role_fold(
             same = (pc["side"] == cs[i]["side"])
             k = pc["kind"]
             pb = power_bin(pc, cuts)
-        sk, nk = set_h_k.get((same, k), (0.0, 0))
-        pk = (sk + CTX_PRIOR_M * g_set_h) / (nk + CTX_PRIOR_M)
-        sc, nc = set_h_kp.get((same, k, pb), (0.0, 0))
-        return (sc + CTX_PRIOR_M * pk) / (nc + CTX_PRIOR_M)
+        v = set_kp_map.get((same, k, pb))
+        if v is not None:
+            return v
+        pk = set_pk_map.get((same, k), (CTX_PRIOR_M * g_set_h) / CTX_PRIOR_M)
+        return (CTX_PRIOR_M * pk) / CTX_PRIOR_M
 
     return cuts, v_pg_map, v_sg_map, e_lib, e_set
 

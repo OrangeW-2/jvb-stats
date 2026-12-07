@@ -8,9 +8,13 @@ import argparse
 import datetime as dt
 import json
 import math
+import os
 import pathlib
 import sys
 from collections import Counter, defaultdict
+
+for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_env_var, "1")
 
 import numpy as np
 from scipy import sparse
@@ -192,14 +196,6 @@ def compute_box_metrics(box_matches: list[dict]) -> dict:
     return {"weights": bpm_weights, "bpm_r2": r3(best_r2), "player_box": pbox}
 
 
-def _cap_touch(kind: str, tno: int) -> int:
-    if kind == "block":
-        return 0
-    if kind == "serve":
-        return 1
-    return min(max(int(tno), 1), 3)
-
-
 def _fit_power_cuts(rallies: list[dict], nonterm_only: bool) -> dict[str, tuple[float, float] | None]:
     by_k: dict[str, list[float]] = defaultdict(list)
     for r in rallies:
@@ -220,18 +216,18 @@ def _fit_power_cuts(rallies: list[dict], nonterm_only: bool) -> dict[str, tuple[
     return cuts
 
 
-def _pbin(c: dict, cuts: dict[str, tuple[float, float] | None]) -> str:
+def _markov_key(c: dict, cuts: dict[str, tuple[float, float] | None]) -> tuple[str, int, str]:
     k = c["kind"]
+    t = 0 if k == "block" else (1 if k == "serve" else min(max(int(c["touch_no"]), 1), 3))
     if k == "serve" and c.get("is_float"):
-        return "float"
+        return k, t, "float"
     q = cuts.get(k)
     if q is None:
-        return "all"
+        return k, t, "all"
     q33, q67 = q
     p = float(c.get("power", 0.0))
-    if q33 == q67:
-        return "base" if p <= q33 else "high"
-    return "low" if p <= q33 else ("mid" if p <= q67 else "high")
+    pb = ("base" if p <= q33 else "high") if q33 == q67 else ("low" if p <= q33 else ("mid" if p <= q67 else "high"))
+    return k, t, pb
 
 
 def fit_markov_model(train_rallies: list[dict], nonterm_only: bool = True, m_hier: tuple[float, float, float] = (5.0, 20.0, 40.0)):
@@ -244,27 +240,30 @@ def fit_markov_model(train_rallies: list[dict], nonterm_only: bool = True, m_hie
         cs, w = r["contacts"], r["winner_side"]
         sw += 1 if cs[0]["side"] == w else 0
         sn += 1
-        last = len(cs) - 1
-        for i, c in enumerate(cs):
-            if nonterm_only and i == last:
-                continue
+        end = len(cs) - 1 if nonterm_only else len(cs)
+        for i in range(end):
+            c = cs[i]
             won = 1 if c["side"] == w else 0
-            k, t, pb = c["kind"], _cap_touch(c["kind"], c["touch_no"]), _pbin(c, cuts)
+            k, t, pb = _markov_key(c, cuts)
             c_k[k][0] += won; c_k[k][1] += 1
             c_kt[(k, t)][0] += won; c_kt[(k, t)][1] += 1
             c_st[(k, t, pb)][0] += won; c_st[(k, t, pb)][1] += 1
 
     m1, m2, m3 = m_hier
     v_start = sw / sn if sn else 0.5
+    vk_map = {k: (kw + m1 * 0.5) / (kn + m1) for k, (kw, kn) in c_k.items()}
+    vkt_map = {(k, t): (ktw + m2 * vk_map[k]) / (ktn + m2) for (k, t), (ktw, ktn) in c_kt.items()}
+    state_v = {(k, t, pb): (stw + m3 * vkt_map[(k, t)]) / (stn + m3) for (k, t, pb), (stw, stn) in c_st.items()}
 
     def lookup(c: dict) -> float:
-        k, t, pb = c["kind"], _cap_touch(c["kind"], c["touch_no"]), _pbin(c, cuts)
-        kw, kn = c_k.get(k, (0, 0))
-        vk = (kw + m1 * 0.5) / (kn + m1)
-        ktw, ktn = c_kt.get((k, t), (0, 0))
-        vkt = (ktw + m2 * vk) / (ktn + m2)
-        stw, stn = c_st.get((k, t, pb), (0, 0))
-        return (stw + m3 * vkt) / (stn + m3)
+        key = _markov_key(c, cuts)
+        v = state_v.get(key)
+        if v is not None:
+            return v
+        vkt = vkt_map.get((key[0], key[1]))
+        if vkt is None:
+            vkt = (m2 * vk_map.get(key[0], (m1 * 0.5) / m1)) / m2
+        return (m3 * vkt) / m3
 
     return v_start, cuts, lookup
 
@@ -367,9 +366,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         cs, w, epas = r["contacts"], r["winner_side"], rally_epas[ri]
         last = len(cs) - 1
         for i, c in enumerate(cs):
-            k = c["kind"]
-            t = _cap_touch(k, c["touch_no"])
-            pb = _pbin(c, cuts_all)
+            k, t, pb = _markov_key(c, cuts_all)
             won = 1 if c["side"] == w else 0
             st = st_agg[(k, t, pb)]
             st[0] += 1; st[1] += won
@@ -771,8 +768,8 @@ def build_site(
     blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
     prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
-    vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid)
-    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid)
+    vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=SITE_DIR / ".vbr_cache.json.gz")
+    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz")
     matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, sess_recs)
     matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
@@ -852,6 +849,7 @@ def build_site(
     pbp_data = ing.extract_pbp_rallies(
         local_root, include_local, sid_latest, name_to_sid,
         archive_path=SITE_DIR / "pbp_archive.json.gz", submissions_dir=submissions_dir,
+        vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz",
     )
     rallies = [
         r for r in pbp_data["rallies"]
