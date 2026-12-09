@@ -959,6 +959,7 @@ def build_site(
         ("__APP_ROLES_JS__", (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")),
         ("__APP_EXTRA_JS__", (SITE_DIR / "app_extra.js").read_text(encoding="utf-8")),
         ("__APP_VIEWS_JS__", (SITE_DIR / "app_views.js").read_text(encoding="utf-8")),
+        ("__APP_UPLOAD_JS__", (SITE_DIR / "app_upload.js").read_text(encoding="utf-8")),
         ("__APP_SIMPLE_JS__", (SITE_DIR / "app_simple.js").read_text(encoding="utf-8")),
     ]
     out_html = tpl

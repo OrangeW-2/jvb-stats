@@ -183,3 +183,13 @@
     }
     .upload-status.is-ok { border-color: var(--pos); color: var(--pos); }
     .upload-status.is-err { border-color: var(--neg); color: var(--neg); }
+    .upload-path-row {
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+      background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--radius-sm);
+    }
+    .upload-path-code {
+      flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: var(--text-sm); user-select: all;
+    }
+    .upload-alt { border-top: 1px solid var(--line-subtle); padding-top: 10px; font-size: var(--text-sm); }
+    .upload-alt summary { cursor: pointer; color: var(--ink-muted); font-weight: 500; }
+    .upload-alt-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
