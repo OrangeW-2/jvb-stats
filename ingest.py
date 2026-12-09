@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import io
 import json
 import os
 import pathlib
@@ -213,28 +214,34 @@ def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None) -> tuple[d
     return meta, slots, events
 
 
-def read_vbr_meta_slots_events(
-    raw: bytes,
+def _read_vbr_stream(
+    f: Any,
     keep_event_kinds: set[str] | None = None,
 ) -> tuple[dict, list[dict], list[dict]]:
-    if raw[:4] != b"GCPF":
+    hdr = f.read(16)
+    if len(hdr) < 16 or hdr[:4] != b"GCPF":
         raise ValueError("Bad GCPF magic")
-    cmode, bsize, total = struct.unpack_from("<III", raw, 4)
+    cmode, bsize, total = struct.unpack_from("<III", hdr, 4)
     if cmode != 3:
         raise ValueError(f"Unexpected compression mode {cmode}")
     # Godot FileAccessCompressed allocates (total / bsize) + 1 blocks (including an empty tail block when total % bsize == 0).
     bc = (total // bsize) + 1
-    csizes = struct.unpack_from(f"<{bc}I", raw, 16)
-    pos = 16 + 4 * bc
+    csizes = struct.unpack(f"<{bc}I", f.read(4 * bc))
     out = bytearray()
     target: int | None = None
     for cs in csizes:
-        out.extend(zlib.decompress(raw[pos : pos + cs], 16 + zlib.MAX_WBITS))
-        pos += cs
+        out.extend(zlib.decompress(f.read(cs), 16 + zlib.MAX_WBITS))
         target = _update_vbr_target(out, target)
         if target is not None and len(out) >= target:
             break
     return _parse_vbr_out(out, keep_event_kinds)
+
+
+def read_vbr_meta_slots_events(
+    raw: bytes,
+    keep_event_kinds: set[str] | None = None,
+) -> tuple[dict, list[dict], list[dict]]:
+    return _read_vbr_stream(io.BytesIO(raw), keep_event_kinds)
 
 
 def read_vbr_file_meta_slots_events(
@@ -242,23 +249,7 @@ def read_vbr_file_meta_slots_events(
     keep_event_kinds: set[str] | None = None,
 ) -> tuple[dict, list[dict], list[dict]]:
     with open(path, "rb") as f:
-        hdr = f.read(16)
-        if len(hdr) < 16 or hdr[:4] != b"GCPF":
-            raise ValueError("Bad GCPF magic")
-        cmode, bsize, total = struct.unpack_from("<III", hdr, 4)
-        if cmode != 3:
-            raise ValueError(f"Unexpected compression mode {cmode}")
-        # Godot FileAccessCompressed allocates (total / bsize) + 1 blocks (including an empty tail block when total % bsize == 0).
-        bc = (total // bsize) + 1
-        csizes = struct.unpack(f"<{bc}I", f.read(4 * bc))
-        out = bytearray()
-        target: int | None = None
-        for cs in csizes:
-            out.extend(zlib.decompress(f.read(cs), 16 + zlib.MAX_WBITS))
-            target = _update_vbr_target(out, target)
-            if target is not None and len(out) >= target:
-                break
-    return _parse_vbr_out(out, keep_event_kinds)
+        return _read_vbr_stream(f, keep_event_kinds)
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -390,8 +381,62 @@ def resolve_player_key(
     return f"NAME::{base_name}", base_name
 
 
-def _collect_raw_matches_by_token(profile_blobs: list[tuple[str, dict]]) -> dict[str, dict]:
-    raw_by_token: dict[str, dict] = {}
+def _resolve_profile_player(
+    pl: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]
+) -> tuple[str, str, str]:
+    sid = str(pl.get("sid") or "").strip()
+    rname = str(pl.get("name", "")).strip()
+    is_bot = (not sid or sid == "0") and rname.endswith(" (CPU)")
+    key, disp = resolve_player_key(rname, sid, is_bot, sid_latest_name, name_to_sid)
+    base_nm, _ = strip_cpu_suffix(rname)
+    return key, disp, base_nm
+
+
+def _raw_match_richness(m: dict) -> tuple[int, int, int, int]:
+    pls = m.get("players") or []
+    sids = sum(1 for pl in pls if str(pl.get("sid") or "").strip() not in ("", "0"))
+    pts = sum(int(pl.get("pts", 0)) for pl in pls)
+    return (len(m.get("set_scores") or []), len(pls), sids, pts)
+
+
+def _raw_human_sides(
+    m: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    a: set[str] = set()
+    b: set[str] = set()
+    for pl in m.get("players") or []:
+        key, _, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
+        if key != CPU_KEY:
+            (a if int(pl.get("side", 0)) == 1 else b).add(key)
+    return frozenset(a), frozenset(b)
+
+
+def _same_online_profile_match(
+    m1: dict, s1: tuple[frozenset[str], frozenset[str]],
+    m2: dict, s2: tuple[frozenset[str], frozenset[str]],
+) -> bool:
+    if (
+        m1.get("mode") != m2.get("mode")
+        or m1.get("stage") != m2.get("stage")
+        or int(m1.get("home_sets", 0)) != int(m2.get("home_sets", 0))
+        or int(m1.get("away_sets", 0)) != int(m2.get("away_sets", 0))
+        or abs(float(m1.get("ts", 0)) - float(m2.get("ts", 0))) > 60.0
+    ):
+        return False
+    a1, b1 = s1
+    a2, b2 = s2
+    if (a1 & b2) or (b1 & a2):
+        return False
+    min_shared = 1 if min(len(a1 | b1), len(a2 | b2)) <= 2 else 2
+    return len((a1 & a2) | (b1 & b2)) >= min_shared
+
+
+def _collect_raw_matches_by_token(
+    profile_blobs: list[tuple[str, dict]],
+    sid_latest_name: dict[str, str],
+    name_to_sid: dict[str, str],
+) -> dict[str, dict]:
+    raw_by_key: dict[tuple[str, int], dict] = {}
     for _, data in profile_blobs:
         for pr in _iter_profile_dicts(data):
             for hist_key in ("match_history", "favorite_matches"):
@@ -399,10 +444,58 @@ def _collect_raw_matches_by_token(profile_blobs: list[tuple[str, dict]]) -> dict
                     if not isinstance(m, dict):
                         continue
                     tok = str(m.get("match_token") or f"ts_{m.get('ts')}")
-                    prev = raw_by_token.get(tok)
-                    if prev is None or len(m.get("players", [])) >= len(prev.get("players", [])):
-                        raw_by_token[tok] = m
-    return raw_by_token
+                    k = (tok, int(round(float(m.get("ts", 0)))))
+                    prev = raw_by_key.get(k)
+                    if prev is None or _raw_match_richness(m) >= _raw_match_richness(prev):
+                        raw_by_key[k] = m
+
+    deduped: dict[str, dict] = {}
+    seen_online: list[tuple[str, dict, tuple[frozenset[str], frozenset[str]]]] = []
+    for (base_tok, ts_i), m in raw_by_key.items():
+        tok = base_tok if base_tok not in deduped else f"{base_tok}@{ts_i}"
+        if not m.get("online"):
+            deduped[tok] = m
+            continue
+        sides = _raw_human_sides(m, sid_latest_name, name_to_sid)
+        dup_idx = next(
+            (i for i, (_, pm, ps) in enumerate(seen_online) if _same_online_profile_match(pm, ps, m, sides)),
+            None,
+        )
+        if dup_idx is None:
+            deduped[tok] = m
+            seen_online.append((tok, m, sides))
+        else:
+            ptok, pm, _ = seen_online[dup_idx]
+            if _raw_match_richness(m) >= _raw_match_richness(pm):
+                del deduped[ptok]
+                ntok = base_tok if base_tok not in deduped else f"{base_tok}@{ts_i}"
+                deduped[ntok] = m
+                seen_online[dup_idx] = (ntok, m, sides)
+    return deduped
+
+
+def _parse_profile_match_header(m: dict, check_parity: bool = False) -> tuple[tuple[int, int, int, int, str] | None, str]:
+    if not m.get("online"):
+        return None, "offline"
+    hs, aws = int(m.get("home_sets", 0)), int(m.get("away_sets", 0))
+    if hs == aws:
+        return None, "tie_sets"
+    my_name = str(m.get("my_name", "")).strip()
+    me_list = [pl for pl in m.get("players", []) if pl.get("name") == my_name or pl.get("ready_name") == my_name]
+    if not me_list:
+        return None, "no_me"
+    my_init_side = int(me_list[0]["side"])
+    tot = hs + aws
+    flip = (-1) ** (tot - 1)
+    if check_parity:
+        my_final = my_init_side * flip
+        pred_ms = hs if my_final == 1 else aws
+        pred_ts = aws if my_final == 1 else hs
+        if pred_ms != int(m.get("my_sets", 0)) or pred_ts != int(m.get("their_sets", 0)):
+            return None, "parity_mismatch"
+    sets_a = hs if flip == 1 else aws
+    sets_b = aws if flip == 1 else hs
+    return (my_init_side, tot, sets_a, sets_b, "A" if sets_a > sets_b else "B"), ""
 
 
 def load_profile_matches(
@@ -410,49 +503,22 @@ def load_profile_matches(
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
 ) -> tuple[list[MatchRecord], dict[str, int]]:
-    raw_by_token = _collect_raw_matches_by_token(profile_blobs)
+    raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
     records: list[MatchRecord] = []
     stats = Counter()
 
     for tok, m in raw_by_token.items():
         stats["total_unique"] += 1
-        if not m.get("online"):
-            stats["skipped_offline"] += 1
+        hdr, err = _parse_profile_match_header(m, check_parity=True)
+        if hdr is None:
+            stats[f"skipped_{err}"] += 1
             continue
-        hs = int(m.get("home_sets", 0))
-        aws = int(m.get("away_sets", 0))
-        ms = int(m.get("my_sets", 0))
-        ts_sets = int(m.get("their_sets", 0))
-        if hs == aws:
-            stats["skipped_tie_sets"] += 1
-            continue
-
-        my_name = str(m.get("my_name", "")).strip()
-        me_list = [
-            pl
-            for pl in m.get("players", [])
-            if pl.get("name") == my_name or pl.get("ready_name") == my_name
-        ]
-        if not me_list:
-            stats["skipped_no_me"] += 1
-            continue
-        my_init_side = int(me_list[0]["side"])
-        tot = hs + aws
-        my_final_side = my_init_side * ((-1) ** (tot - 1))
-        pred_ms = hs if my_final_side == 1 else aws
-        pred_ts = aws if my_final_side == 1 else hs
-        if pred_ms != ms or pred_ts != ts_sets:
-            stats["skipped_parity_mismatch"] += 1
-            continue
+        _, _, sets_a, sets_b, winner = hdr
 
         team_a, team_b = [], []
         names_a, names_b = set(), set()
         for pl in m.get("players", []):
-            sid = str(pl.get("sid") or "").strip()
-            rname = str(pl.get("name", "")).strip()
-            is_bot = (not sid or sid == "0") and rname.endswith(" (CPU)")
-            key, _ = resolve_player_key(rname, sid, is_bot, sid_latest_name, name_to_sid)
-            base_nm, _ = strip_cpu_suffix(rname)
+            key, _, base_nm = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
             if int(pl["side"]) == 1:
                 team_a.append(key)
                 if key != CPU_KEY:
@@ -461,11 +527,6 @@ def load_profile_matches(
                 team_b.append(key)
                 if key != CPU_KEY:
                     names_b.add(base_nm)
-
-        a_final_side = 1 * ((-1) ** (tot - 1))
-        sets_a = hs if a_final_side == 1 else aws
-        sets_b = aws if a_final_side == 1 else hs
-        winner = "A" if sets_a > sets_b else "B"
 
         records.append(
             MatchRecord(
@@ -492,33 +553,15 @@ def extract_box_matches(
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
 ) -> dict:
-    raw_by_token = _collect_raw_matches_by_token(profile_blobs)
+    raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
     matches = []
     skipped = Counter()
     for tok, m in raw_by_token.items():
-        if not m.get("online"):
-            skipped["offline"] += 1
+        hdr, err = _parse_profile_match_header(m, check_parity=False)
+        if hdr is None:
+            skipped[err] += 1
             continue
-        hs = int(m.get("home_sets", 0))
-        aws = int(m.get("away_sets", 0))
-        if hs == aws:
-            skipped["tie_sets"] += 1
-            continue
-        my_name = str(m.get("my_name", "")).strip()
-        me_list = [
-            pl
-            for pl in m.get("players", [])
-            if pl.get("name") == my_name or pl.get("ready_name") == my_name
-        ]
-        if not me_list:
-            skipped["no_me"] += 1
-            continue
-        my_init_side = int(me_list[0]["side"])
-        tot_sets = hs + aws
-        a_final_side = 1 * ((-1) ** (tot_sets - 1))
-        sets_a = hs if a_final_side == 1 else aws
-        sets_b = aws if a_final_side == 1 else hs
-        winner = "A" if sets_a > sets_b else "B"
+        my_init_side, tot_sets, sets_a, sets_b, winner = hdr
 
         raw_set_scores = m.get("set_scores", []) or []
         all_sets_you_opp = [[int(s[0]), int(s[1])] for s in raw_set_scores]
@@ -536,10 +579,7 @@ def extract_box_matches(
         players_out = []
         ha = hb = 0
         for pl in m.get("players", []):
-            sid = str(pl.get("sid") or "").strip()
-            rname = str(pl.get("name", "")).strip()
-            is_bot = (not sid or sid == "0") and rname.endswith(" (CPU)")
-            key, disp = resolve_player_key(rname, sid, is_bot, sid_latest_name, name_to_sid)
+            key, disp, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
             team = "A" if int(pl["side"]) == 1 else "B"
             if key != CPU_KEY:
                 if team == "A":
