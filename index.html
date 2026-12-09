@@ -4422,7 +4422,7 @@
         return runUploadZip(file);
       }
       const collected = [];
-      for (const ent of rawItems) await walkEntry(ent, "", false, collected);
+      for (const ent of rawItems) await walkEntry(ent, "", "top", collected);
       if (collected.length) return runUploadFolder(collected);
       setStatus("No Just Volleyball profiles or online replays were found in the dropped items.", "err");
       return;
