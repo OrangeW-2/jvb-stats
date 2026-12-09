@@ -222,7 +222,8 @@ def read_vbr_meta_slots_events(
     cmode, bsize, total = struct.unpack_from("<III", raw, 4)
     if cmode != 3:
         raise ValueError(f"Unexpected compression mode {cmode}")
-    bc = (total + bsize - 1) // bsize
+    # Godot FileAccessCompressed allocates (total / bsize) + 1 blocks (including an empty tail block when total % bsize == 0).
+    bc = (total // bsize) + 1
     csizes = struct.unpack_from(f"<{bc}I", raw, 16)
     pos = 16 + 4 * bc
     out = bytearray()
@@ -247,7 +248,8 @@ def read_vbr_file_meta_slots_events(
         cmode, bsize, total = struct.unpack_from("<III", hdr, 4)
         if cmode != 3:
             raise ValueError(f"Unexpected compression mode {cmode}")
-        bc = (total + bsize - 1) // bsize
+        # Godot FileAccessCompressed allocates (total / bsize) + 1 blocks (including an empty tail block when total % bsize == 0).
+        bc = (total // bsize) + 1
         csizes = struct.unpack(f"<{bc}I", f.read(4 * bc))
         out = bytearray()
         target: int | None = None
