@@ -88,7 +88,8 @@
     rallies: r[22], touches: r[23], bt_mmr: r[24], elo_mmr: r[25],
     mmr_gp: r[26], mmr_w: r[27], mmr_l: r[28],
     box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
-    vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0,
+    vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
+    box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
     custom_vpm: r[4], custom_war: r[20]
   }));
 

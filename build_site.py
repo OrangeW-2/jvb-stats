@@ -184,6 +184,7 @@ def compute_box_metrics(box_matches: list[dict]) -> dict:
             "mvp_per_r": d["mvp"] / ral,
             "margin_100": 100.0 * d["team_diff_sum"] / ral,
             "raw_bpm": raw_bpm,
+            "rates": [round(100.0 * d[s] / ral, 1) for s in BOX_STATS_8],
         }
     tot_h = sum(v["rallies"] for k, v in pbox.items() if k != CPU_KEY)
     mean_bpm = (
@@ -404,6 +405,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     p_slot_exp: dict[str, float] = defaultdict(float)
     rec_cutoff = (max(r["ts"] for r in rallies) - em.RECENT_WINDOW_DAYS * 86400.0) if rallies else 0.0
     p_rec_r, p_rec_t, p_rec_tot = Counter(), Counter(), defaultdict(float)
+    p_sess: dict[str, set[str]] = defaultdict(set)
     rally_player_epas: list[float] = []
 
     for ri, r in enumerate(rallies):
@@ -427,6 +429,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             p_seq[k] += 1
             parity[k] = par
             p_full[k]["r"] += 1
+            p_sess[k].add(r["session"])
             (p_even if par == 0 else p_odd)[k]["r"] += 1
             if is_rec:
                 p_rec_r[k] += 1
@@ -743,6 +746,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             "rec_vpm": r2(rec_vpm) if rec_vpm is not None else None,
             "rec_veff": r2(rec_veff) if rec_veff is not None else None,
             "rec_r": rec_r,
+            "pbp_s": len(p_sess[pk]),
+            "box_rates": bx["rates"] if bx else None,
         })
 
     rows_out.sort(key=lambda r: (-int(r["is_qual"]), -r["vpm"], -r["v_eff"]))
@@ -894,7 +899,7 @@ def build_site(
             r["rallies"], r["touches"], r["bt_mmr"], r["elo_mmr"],
             r["gp"], r["w"], r["l"],
             r["box_m"], r["box_mvp_r"], r["box_margin"], r["box_bpm8"],
-            r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"],
+            r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
         ]
         for r in pbp_res["pbp_rows"]
     ]

@@ -114,6 +114,12 @@
   const sQualEpaVals = sortedNums(qualPlayers.map(p => p.epa_100r));
   const sMmrPool = mmrPlayers.filter(m => m.gp >= 3);
   const sMmrVals = sortedNums((sMmrPool.length >= 10 ? sMmrPool : mmrPlayers).map(m => m.bt_mmr));
+  const sBoxPool = players.filter(p => p.box_r && p.box_m >= 10);
+  const sBoxRef = sBoxPool.length >= 10 ? sBoxPool : players.filter(p => p.box_r && p.box_m >= 5);
+  const sBoxPtsVals = sortedNums(sBoxRef.map(p => p.box_r.pts));
+  const sBoxDigVals = sortedNums(sBoxRef.map(p => p.box_r.dig));
+  const sBoxSetVals = sortedNums(sBoxRef.map(p => p.box_r.set));
+  const sBoxBlkVals = sortedNums(sBoxRef.map(p => p.box_r.blk));
 
   function sPct(val, vals) {
     if (!vals.length || val === null || val === undefined || Number.isNaN(val)) return 50;
@@ -192,23 +198,77 @@
     }).filter(Boolean).sort((a, b) => (b.qualified - a.qualified) || (b.pct - a.pct));
   }
 
+  function isPartialPbp(pl, pbp) {
+    return !!(pbp && pbp.qualified && pl.gp > 0 && pbp.pbp_s > 0 && pbp.pbp_s < pl.gp * 0.4);
+  }
+
+  function renderBoxProfileHtml(pbp) {
+    if (!pbp || !pbp.box_r || pbp.box_m < 3) return "";
+    const br = pbp.box_r;
+    const rows = [
+      {
+        lbl: `Scoring (${pbp.box_m}g box)`, color: "var(--role-spiker)", pct: sPct(br.pts, sBoxPtsVals),
+        meta: `${fmt(br.pts, 1)} pts / 100R`,
+        detail: `${fmt(br.spk, 1)} spk · ${fmt(br.blk, 1)} blk · ${fmt(br.ace, 1)} ace per 100 rallies`
+      }
+    ];
+    if (br.set >= 15 || br.ast >= 5) {
+      rows.push({
+        lbl: `Setting (${pbp.box_m}g box)`, color: "var(--role-setter)", pct: sPct(br.set, sBoxSetVals),
+        meta: `${fmt(br.set, 1)} set / 100R`,
+        detail: `${fmt(br.ast, 1)} ast · ${fmt(br.blk, 1)} blk per 100 rallies`
+      });
+    } else if (br.blk >= 5) {
+      rows.push({
+        lbl: `Blocking (${pbp.box_m}g box)`, color: "var(--role-blocker)", pct: sPct(br.blk, sBoxBlkVals),
+        meta: `${fmt(br.blk, 1)} blk / 100R`,
+        detail: `${fmt(br.pts, 1)} pts · ${fmt(br.dig, 1)} dig per 100 rallies`
+      });
+    }
+    rows.push({
+      lbl: `Defense (${pbp.box_m}g box)`, color: "var(--role-libero)", pct: sPct(br.dig, sBoxDigVals),
+      meta: `${fmt(br.dig, 1)} dig / 100R`,
+      detail: `${fmt(br.rcv, 1)} rcv · ${fmt(br.blk, 1)} blk per 100 rallies`
+    });
+    const summary = `Box averages (${pbp.box_m} games, /100R): ${fmt(br.pts, 1)} pts · ${fmt(br.spk, 1)} spk · ${fmt(br.blk, 1)} blk · ${fmt(br.dig, 1)} dig · ${fmt(br.rcv, 1)} rcv · ${fmt(br.set, 1)} set · ${fmt(br.ast, 1)} ast · ${fmt(br.ace, 1)} ace`;
+    return rows.map(r => `<div class="s-skill-item">
+      <div class="s-skill-top"><span class="s-skill-lbl" style="color:${r.color};">${esc(r.lbl)}</span><span class="s-skill-meta">${esc(r.meta)} · <b style="color:var(--ink);">${sOrd(r.pct)} pct</b></span></div>
+      <div class="s-bar-track"><div class="s-bar-fill" style="width:${r.pct}%;background:${r.color};"></div></div>
+      <div class="muted">${esc(r.detail)}</div>
+    </div>`).join("") + `<p class="muted" style="margin:6px 0 10px;">${esc(summary)}</p>`;
+  }
+
   function buildPlayerTakeaway(pl, pbp, skills) {
     const parts = [];
-    if (pbp && pbp.qualified) {
+    const partial = isPartialPbp(pl, pbp);
+    if (pbp && pbp.qualified && !partial) {
       const vpmRk = [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1;
-      parts.push(`Ranked #${vpmRk} of ${qualPlayers.length} overall (Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}) across ${pbp.rallies.toLocaleString()} rallies (${Math.round(pl.win_pct)}% win rate).`);
+      parts.push(`Ranked #${vpmRk} of ${qualPlayers.length} overall (Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}) across ${pbp.rallies.toLocaleString()} rallies (${Math.round(pl.win_pct)}% win rate across ${pl.gp} games).`);
     } else {
-      parts.push(`Ranked #${pl.rank} of ${mmrPlayers.length} players (${Math.round(pl.bt_mmr).toLocaleString()} Skill Rating) with a ${pl.w}-${pl.l} match record.`);
+      parts.push(`Ranked #${pl.rank} of ${mmrPlayers.length} players (${Math.round(pl.bt_mmr).toLocaleString()} Skill Rating, ${Math.round(pl.win_pct)}% win rate across ${pl.gp} games).`);
+      if (pbp && pbp.box_r && pbp.box_m >= 3) {
+        const br = pbp.box_r;
+        const mainBox = (br.set >= 20)
+          ? `${fmt(br.set, 1)} set, ${fmt(br.ast, 1)} ast, ${fmt(br.pts, 1)} pts`
+          : `${fmt(br.pts, 1)} pts, ${fmt(br.spk, 1)} spk, ${fmt(br.dig, 1)} dig`;
+        parts.push(`Box score (${pbp.box_m} games): ${mainBox} / 100R.`);
+      }
+      if (pbp && pbp.qualified) {
+        const seTxt = pbp.vpm_se != null ? ` ±${fmt(pbp.vpm_se, 1)}` : "";
+        parts.push(`Play-by-play telemetry covers ${pbp.pbp_s} of ${pl.gp} games (${pbp.rallies.toLocaleString()} rallies · VPM ${fmt(pbp.vpm, 1, true)}${seTxt}).`);
+      }
     }
-    const qualSkills = skills.filter(s => s.qualified);
-    const best = qualSkills.length ? qualSkills : skills;
-    if (best.length >= 2) {
-      const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
-      const r1 = best[1].rk && best[1].rk <= 3 ? ` (#${best[1].rk})` : "";
-      parts.push(`Top roles: ${best[0].label}${r0} (${best[0].primaryStat}) and ${best[1].label}${r1} (${best[1].primaryStat}).`);
-    } else if (best.length === 1) {
-      const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
-      parts.push(`Primary role: ${best[0].label}${r0} (${best[0].primaryStat}).`);
+    if (!partial) {
+      const qualSkills = skills.filter(s => s.qualified);
+      const best = qualSkills.length ? qualSkills : skills;
+      if (best.length >= 2) {
+        const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
+        const r1 = best[1].rk && best[1].rk <= 3 ? ` (#${best[1].rk})` : "";
+        parts.push(`Top roles: ${best[0].label}${r0} (${best[0].primaryStat}) and ${best[1].label}${r1} (${best[1].primaryStat}).`);
+      } else if (best.length === 1) {
+        const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
+        parts.push(`Primary role: ${best[0].label}${r0} (${best[0].primaryStat}).`);
+      }
     }
     if (pl.cur_streak >= 3) parts.push(`Currently on a ${pl.cur_streak}-game win streak.`);
     else if (pl.cur_streak <= -3) parts.push(`On a ${Math.abs(pl.cur_streak)}-game losing streak.`);
@@ -478,7 +538,8 @@
     const pbp = pbpByMmrIdx.get(pl.idx) || null;
     const key = pKey(pl.name, pl.id);
     const skills = getSimpleSkills(pl.idx);
-    const badges = getTop3RoleBadges(key);
+    const partialPbp = isPartialPbp(pl, pbp);
+    const badges = partialPbp ? [] : getTop3RoleBadges(key);
     const tl = pl.timeline;
     const last10 = tl.slice(-10);
     const l10W = last10.filter(g => g.won).length;
@@ -490,12 +551,18 @@
       </div>`;
 
     const vpmRank = pbp && pbp.qualified ? [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1 : 0;
+    const vpmVal = pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)}${pbp.vpm_se != null ? ` ±${fmt(pbp.vpm_se, 1)}` : ""}` : "";
+    const vpmSub = pbp && pbp.qualified
+      ? (partialPbp
+        ? `Partial PBP: ${pbp.pbp_s} of ${pl.gp} games · ${pbp.rallies.toLocaleString()} rallies`
+        : `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`)
+      : "";
     const kpiCards = [
       { lbl: "Skill rating", val: Math.round(pl.bt_mmr).toLocaleString(), sub: `Rank #${pl.rank} of ${mmrPlayers.length} players`, tip: "Bradley-Terry rating adjusted for teammate and opponent strength." },
       { lbl: "Match record", val: `${pl.w}-${pl.l}`, sub: `${Math.round(pl.win_pct)}% win rate across ${pl.gp} games`, tip: "Online match wins, losses, and win percentage." },
       { lbl: "Recent form", val: `${l10W}-${last10.length - l10W} last ${last10.length || 0}`, sub: `Streak: ${fmtStreak(pl.cur_streak)} · Best: ${pl.longest_win}W`, tip: "Win-loss record over the last 10 recorded matches." },
       pbp && pbp.qualified
-        ? { lbl: "Volleyball Plus-Minus", val: fmt(pbp.vpm, 1, true), sub: `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`, tip: "Overall expected team point margin per 100 rallies above average." }
+        ? { lbl: "Volleyball Plus-Minus", val: vpmVal, sub: vpmSub, tip: "Expected team point margin per 100 rallies above average from play-by-play recorded sessions only." }
         : { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), sub: `Low: ${Math.round(pl.low_elo).toLocaleString()} · ${pl.gp} online games`, tip: "Highest match-by-match rating reached." }
     ];
     document.getElementById("s-player-kpis").innerHTML = kpiCards.map(c => `
@@ -504,8 +571,15 @@
       </div>`).join("");
 
     const skEl = document.getElementById("s-player-skills");
+    const boxHtml = renderBoxProfileHtml(pbp);
     if (skills.length) {
-      skEl.innerHTML = skills.map(s => {
+      const roleHtml = skills.map(s => {
+        if (partialPbp) {
+          return `<div class="s-skill-item" title="${esc(s.tip)}">
+            <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.color};">${esc(s.label)}</span><span class="s-skill-meta">${esc(s.primaryStat)} · <b style="color:var(--ink);">Partial PBP (${pbp.pbp_s} of ${pl.gp} games)</b></span></div>
+            <div class="muted">${esc(s.detail)}</div>
+          </div>`;
+        }
         const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.color : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
         return `<div class="s-skill-item" title="${esc(s.tip)}">
           <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.color};">${esc(s.label)}</span><span class="s-skill-meta">${esc(s.primaryStat)} · ${rkTxt} (${sOrd(s.pct)} pct)</span></div>
@@ -513,9 +587,12 @@
           <div class="muted">${esc(s.detail)}</div>
         </div>`;
       }).join("");
+      skEl.innerHTML = partialPbp
+        ? `${boxHtml}${roleHtml}<p class="muted" style="margin-top:8px;">Play-by-play role stats above cover ${pbp.pbp_s} recorded games (${pbp.rallies.toLocaleString()} rallies) out of ${pl.gp} total matches.</p>`
+        : `${roleHtml}${pbp && pbp.box_r && pbp.box_m >= 3 ? `<p class="muted" style="margin-top:8px;">Box averages (${pbp.box_m} games, /100R): ${fmt(pbp.box_r.pts, 1)} pts · ${fmt(pbp.box_r.spk, 1)} spk · ${fmt(pbp.box_r.blk, 1)} blk · ${fmt(pbp.box_r.dig, 1)} dig · ${fmt(pbp.box_r.rcv, 1)} rcv · ${fmt(pbp.box_r.set, 1)} set · ${fmt(pbp.box_r.ast, 1)} ast · ${fmt(pbp.box_r.ace, 1)} ace.</p>` : ""}`;
     } else {
       const mPct = sPct(pl.bt_mmr, sMmrVals);
-      skEl.innerHTML = `
+      skEl.innerHTML = `${boxHtml}
         <div class="s-skill-item">
           <div class="s-skill-top"><span class="s-skill-lbl">Overall rating rank</span><span class="s-skill-meta">${Math.round(pl.bt_mmr).toLocaleString()} · <b style="color:var(--ink);">${sTier(mPct)}</b> (${sOrd(mPct)} pct)</span></div>
           <div class="s-bar-track"><div class="s-bar-fill" style="width:${mPct}%;background:${sBarColor(mPct)};"></div></div>
@@ -533,13 +610,17 @@
     const toughOpp = [...mu].filter(x => x.vsTot >= 2).sort((a, b) => (a.vw / a.vsTot - b.vw / b.vsTot) || b.vsTot - a.vsTot)[0];
     const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
     const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
+    const br = pbp && pbp.box_r && pbp.box_m >= 3 ? pbp.box_r : null;
     const kvItems = [
-      pbp && pbp.qualified ? { lbl: "Rally Adjusted Plus-Minus", val: fmt(pbp.rapm, 1, true), cls: pbp.rapm >= 0 ? "pos" : "neg" } : null,
-      pbp && pbp.qualified ? { lbl: "Expected Points Added", val: `${fmt(pbp.epa_100r, 2, true)} / 100R`, cls: pbp.epa_100r >= 0 ? "pos" : "neg" } : null,
+      br ? { lbl: "Box scoring / 100R", val: `${fmt(br.pts, 1)} pts · ${fmt(br.spk, 1)} spk (${pbp.box_m}g)`, cls: "" } : null,
+      pbp && pbp.box_m >= 5 && pbp.box_margin != null ? { lbl: "Box-score point margin", val: `${fmt(pbp.box_margin, 2, true)} / 100R (${pbp.box_m}g)`, cls: pbp.box_margin >= 0 ? "pos" : "neg" } : null,
+      br && partialPbp ? { lbl: "Box defense / 100R", val: `${fmt(br.dig, 1)} dig · ${fmt(br.rcv, 1)} rcv · ${fmt(br.blk, 1)} blk`, cls: "" } : null,
+      pbp && pbp.qualified ? { lbl: partialPbp ? "Rally RAPM (partial PBP)" : "Rally Adjusted Plus-Minus", val: fmt(pbp.rapm, 1, true), cls: pbp.rapm >= 0 ? "pos" : "neg" } : null,
+      pbp && pbp.qualified && !partialPbp ? { lbl: "Expected Points Added", val: `${fmt(pbp.epa_100r, 2, true)} / 100R`, cls: pbp.epa_100r >= 0 ? "pos" : "neg" } : null,
       { lbl: "Best win streak", val: `${pl.longest_win} wins`, cls: pl.longest_win >= 5 ? "pos" : "" },
       { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), cls: "" },
-      lb ? { lbl: "Libero clean pass rate", val: `${fmt(lb.clean, 1)}% (${lb.fc_n.toLocaleString()} passes)`, cls: lb.clean >= 94 ? "pos" : "" } : null,
-      sp ? { lbl: "Spiker kill rate", val: `${fmt(sp.kill_pct, 1)}% (${sp.att.toLocaleString()} swings)`, cls: "" } : null,
+      lb && !partialPbp ? { lbl: "Libero clean pass rate", val: `${fmt(lb.clean, 1)}% (${lb.fc_n.toLocaleString()} passes)`, cls: lb.clean >= 94 ? "pos" : "" } : null,
+      sp && !partialPbp ? { lbl: "Spiker kill rate", val: `${fmt(sp.kill_pct, 1)}% (${sp.att.toLocaleString()} swings)`, cls: "" } : null,
       bestMate ? { lbl: "Best duo partner", val: `${bestMate.name} (${bestMate.ww}-${bestMate.wl})`, mmrIdx: bestMate.idx } : null,
       freqMate && (!bestMate || freqMate.idx !== bestMate.idx) ? { lbl: "Most frequent teammate", val: `${freqMate.name} (${freqMate.ww}-${freqMate.wl})`, mmrIdx: freqMate.idx } : null,
       toughOpp ? { lbl: "Toughest opponent", val: `${toughOpp.name} (${toughOpp.vw}-${toughOpp.vl})`, mmrIdx: toughOpp.idx } : null
