@@ -1,0 +1,874 @@
+  // SIMPLE MODE VIEW LAYER & MODE SWITCHING (SHARED SITE_DATA)
+  const VIEW_MODE_KEY = "jv_view_mode";
+  const pKey = (name, id) => name + "::" + id;
+  const sortedNums = arr => arr.filter(v => v !== null && v !== undefined && !Number.isNaN(v)).sort((a, b) => a - b);
+
+  const ROLE_ORDER = ["spiker", "setter", "libero", "srv", "blk"];
+  const ROLE_CFG = {
+    spiker: {
+      label: "Spiker", advTab: "spiker", color: "var(--role-spiker)", src: roleSpikers,
+      eff: r => (100 * r.sum_epa) / (r.att + 40),
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      desc: "Qualified Spikers (min 100 rallies, 40 swings) ranked by Expected Points Added per 100 attacks.",
+      primaryStat: r => `${fmt(r.kill_pct, 1)}% kills`,
+      detail: r => `${r.att.toLocaleString()} swings · ${fmt(r.true_hit, 3)} hitting · ${fmt(r.err_pct, 1)}% errors`,
+      tip: "Attacking output and efficiency across spikes and tips.",
+      sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.att.toLocaleString()} swings (${r.spk} spikes, ${r.tip} tips)`,
+      podiumStat: r => `${fmt(r.kill_pct, 1)}% kills · ${fmt(r.true_hit, 3)} hit`,
+      cols: [
+        { lbl: "Spiker Eff", tip: "Expected points added per 100 attacks above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Kill %", tip: "True kills divided by total attacks", val: r => fmt(r.kill_pct, 1) + "%" },
+        { lbl: "Hitting %", tip: "True hitting efficiency: (Kills minus errors) / swings", val: r => fmt(r.true_hit, 3) },
+        { lbl: "Error %", tip: "Out-of-bounds, net, or stuff-blocked swing rate", val: r => fmt(r.err_pct, 1) + "%" },
+        { lbl: "Tip %", tip: "Share of swings that are tips rather than full spikes", val: r => fmt(r.tip_pct, 1) + "%" }
+      ]
+    },
+    setter: {
+      label: "Setter", advTab: "setter", color: "var(--role-setter)", src: roleSetters,
+      eff: r => (100 * r.sum_delta) / (r.act + 40),
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      desc: "Qualified Setters (min 100 rallies, 40 actions) ranked by set-outcome Expected Points Added per 100 sets.",
+      primaryStat: r => `${fmt(r.att_pct, 1)}% attackable`,
+      detail: r => `${r.act.toLocaleString()} sets · ${fmt(r.tm_hit, 3)} team hitting · ${fmt(r.err_pct, 1)}% errors`,
+      tip: "How often sets put attackers into clean scoring swings.",
+      sub: r => `${r.is_primary ? "Primary" : "Spot"} · ${r.act.toLocaleString()} actions${r.dumps ? ` (${r.dumps} dumps)` : ""}`,
+      podiumStat: r => `${fmt(r.att_pct, 1)}% attackable · ${fmt(r.tm_hit, 3)} team hit`,
+      cols: [
+        { lbl: "Setter Eff", tip: "Set-quality points added per 100 sets above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Attackable %", tip: "Sets leading directly to a team swing or scoring dump", val: r => fmt(r.att_pct, 1) + "%" },
+        { lbl: "Team Hit", tip: "Team hitting efficiency on swings off this setter's sets", val: r => fmt(r.tm_hit, 3) },
+        { lbl: "Assist %", tip: "Box-score assist conversion per set", val: r => r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-" },
+        { lbl: "Error %", tip: "Terminal setting or dump error rate", val: r => fmt(r.err_pct, 1) + "%" }
+      ]
+    },
+    libero: {
+      label: "Libero", advTab: "libero", color: "var(--role-libero)", src: roleLiberos,
+      eff: r => (100 * r.sum_delta) / (r.fc_n + 40),
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      desc: "Qualified Liberos ranked by first-contact pass quality on serve-receives and floor digs.",
+      primaryStat: r => `${fmt(r.clean, 1)}% clean passes`,
+      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} serve-receive, ${r.dig_n} digs) · ${fmt(r.in_sys, 1)}% in-system`,
+      tip: "Serve-receive and floor dig reliability keeping the offense in system.",
+      sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · ${fmt(r.err_pct, 1)}% err`,
+      podiumStat: r => `${fmt(r.clean, 1)}% clean · ${fmt(r.in_sys, 1)}% in-system`,
+      cols: [
+        { lbl: "Libero Eff", tip: "Pass-grade points added per 100 first contacts above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Clean %", tip: "Passes avoiding terminal errors, shanks, or caroms", val: r => fmt(r.clean, 1) + "%" },
+        { lbl: "In-System %", tip: "Passes leading directly to a clean team attack", val: r => fmt(r.in_sys, 1) + "%" },
+        { lbl: "Serve-Rcv", tip: "Serve-receive rating relative to human baseline", val: r => fmt(r.sr_eff, 1, true) },
+        { lbl: "Floor Dig", tip: "Hard floor-dig rating off opponent attacks and tips", val: r => fmt(r.dig_eff, 1, true) }
+      ]
+    },
+    srv: {
+      label: "Server", advTab: "specialists", color: "var(--role-server)", src: specServers,
+      eff: r => (100 * r.sum_d) / (r.n + 40),
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      desc: "Qualified Servers ranked by scoring pressure created from the service line.",
+      primaryStat: r => `${fmt(r.ace_pct, 1)}% aces`,
+      detail: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float) · ${fmt(r.err_pct, 1)}% faults`,
+      tip: "Direct aces and tough serve pressure against opposing passers.",
+      sub: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float)`,
+      podiumStat: r => `${fmt(r.ace_pct, 1)}% aces`,
+      cols: [
+        { lbl: "Serve Eff", tip: "Serve pressure points per 100 serves above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Ace %", tip: "Direct aces plus serves forcing a failed pass", val: r => fmt(r.ace_pct, 1) + "%" },
+        { lbl: "Fault %", tip: "Serve error percentage", val: r => fmt(r.err_pct, 1) + "%" },
+        { lbl: "Opp In-Sys %", tip: "Opponent in-system attack rate allowed off serve (lower is better)", val: r => fmt(r.opp_g3_pct, 1) + "%" },
+        { lbl: "Float %", tip: "Share of serves that are float serves", val: r => fmt(r.flt_pct, 0) + "%" }
+      ]
+    },
+    blk: {
+      label: "Blocker", advTab: "specialists", color: "var(--role-blocker)", src: specBlockers,
+      eff: r => (100 * r.sum_d) / (r.n + 40),
+      gridCols: "minmax(180px,1.6fr) repeat(4, minmax(76px,0.75fr))",
+      desc: "Qualified Blockers ranked by net block impact shutting down attacks or keeping balls playable.",
+      primaryStat: r => `${fmt(r.stuff_pct, 1)}% stuff blocks`,
+      detail: r => `${r.n.toLocaleString()} blocks · ${fmt(r.inplay_pct, 1)}% kept in play`,
+      tip: "Net blocks winning the rally outright or slowing swings for defenders.",
+      sub: r => `${r.n.toLocaleString()} blocks across ${r.rallies.toLocaleString()} rallies`,
+      podiumStat: r => `${fmt(r.stuff_pct, 1)}% stuff`,
+      cols: [
+        { lbl: "Block Eff", tip: "Block points added per 100 net blocks above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Stuff %", tip: "Blocks winning the point outright", val: r => fmt(r.stuff_pct, 1) + "%" },
+        { lbl: "In-Play %", tip: "Blocks deflected safely to keep play alive", val: r => fmt(r.inplay_pct, 1) + "%" },
+        { lbl: "Error %", tip: "Blocks tooled out or resulting in an immediate point loss", val: r => fmt(r.err_pct, 1) + "%" }
+      ]
+    }
+  };
+
+  const ROLE_STORE = {};
+  ROLE_ORDER.forEach(k => {
+    const cfg = ROLE_CFG[k];
+    const sorted = [...cfg.src].filter(r => r.qualified).sort((a, b) => cfg.eff(b) - cfg.eff(a));
+    ROLE_STORE[k] = {
+      sorted,
+      vals: sortedNums(sorted.map(cfg.eff)),
+      byMmr: new Map(cfg.src.filter(r => r.mmr_idx >= 0).map(r => [r.mmr_idx, r])),
+      byKey: new Map(cfg.src.map(r => [pKey(r.name, r.id), r])),
+      rankByKey: new Map(sorted.map((r, i) => [pKey(r.name, r.id), i + 1]))
+    };
+  });
+
+  const sQualVpmVals = sortedNums(qualPlayers.map(p => p.vpm));
+  const sQualRapmVals = sortedNums(qualPlayers.map(p => p.rapm));
+  const sQualEpaVals = sortedNums(qualPlayers.map(p => p.epa_100r));
+  const sMmrPool = mmrPlayers.filter(m => m.gp >= 3);
+  const sMmrVals = sortedNums((sMmrPool.length >= 10 ? sMmrPool : mmrPlayers).map(m => m.bt_mmr));
+
+  function sPct(val, vals) {
+    if (!vals.length || val === null || val === undefined || Number.isNaN(val)) return 50;
+    let c = 0;
+    for (const v of vals) if (v <= val) c++;
+    return Math.max(1, Math.min(99, Math.round((100 * c) / vals.length)));
+  }
+
+  function sTier(pct) {
+    if (pct >= 88) return "Elite";
+    if (pct >= 70) return "Strong";
+    if (pct >= 45) return "Solid";
+    if (pct >= 25) return "Average";
+    return "Developing";
+  }
+
+  function sBarColor(pct) {
+    return pct >= 80 ? "var(--pos)" : (pct >= 50 ? "var(--accent)" : (pct >= 25 ? "var(--warn)" : "var(--ink-muted)"));
+  }
+
+  function sOrd(n) {
+    const m = n % 100;
+    if (m >= 11 && m <= 13) return `${n}th`;
+    const r = n % 10;
+    return `${n}${r === 1 ? "st" : (r === 2 ? "nd" : (r === 3 ? "rd" : "th"))}`;
+  }
+
+  function getTop3RoleBadges(key) {
+    return ["spiker", "setter", "libero"]
+      .map(role => ({ role, label: ROLE_CFG[role].label, rk: ROLE_STORE[role].rankByKey.get(key), color: ROLE_CFG[role].color }))
+      .filter(x => x.rk && x.rk <= 3)
+      .sort((a, b) => a.rk - b.rk);
+  }
+
+  function roleTagsHtml(badges) {
+    if (!badges || !badges.length) return "";
+    return `<span class="s-role-tags">${badges.map(b =>
+      `<span class="s-role-tag" style="color:${b.color};"><span class="s-role-dot" style="background:${b.color};"></span>#${b.rk} ${esc(b.label)}</span>`
+    ).join("")}</span>`;
+  }
+
+  const initCmpA = (hasPbp && players[state.cmpA] && players[state.cmpA].mmr_idx >= 0)
+    ? players[state.cmpA].mmr_idx
+    : (defaultMmrPlayer ? defaultMmrPlayer.idx : 0);
+  const initCmpB = (hasPbp && players[state.cmpB] && players[state.cmpB].mmr_idx >= 0)
+    ? players[state.cmpB].mmr_idx
+    : (mmrPlayers.length > 1 ? (mmrPlayers[0].idx === initCmpA ? mmrPlayers[1].idx : mmrPlayers[0].idx) : 0);
+
+  Object.assign(state, {
+    viewMode: "simple",
+    simpleTab: hasPbp ? "home" : "player",
+    simpleRole: "spiker",
+    simpleLbMode: hasPbp ? "impact" : "mmr",
+    simpleLbLimit: 15,
+    simpleRoleLimit: 15,
+    simpleRoleSearch: "",
+    simpleMatchLimit: 10,
+    simpleCmpA: initCmpA,
+    simpleCmpB: initCmpB
+  });
+
+  function getSimpleSkills(mmrIdx) {
+    if (!hasPbp || mmrIdx < 0 || !mmrPlayers[mmrIdx]) return [];
+    const pl = mmrPlayers[mmrIdx];
+    const key = pKey(pl.name, pl.id);
+    return ROLE_ORDER.map(k => {
+      const cfg = ROLE_CFG[k], st = ROLE_STORE[k];
+      const rec = st.byKey.get(key) || st.byMmr.get(mmrIdx);
+      if (!rec) return null;
+      const pct = sPct(cfg.eff(rec), st.vals);
+      return {
+        key: k, label: cfg.label, advTab: cfg.advTab, pct, tier: sTier(pct), qualified: rec.qualified,
+        rk: st.rankByKey.get(key) || null, poolN: st.sorted.length, color: cfg.color,
+        primaryStat: cfg.primaryStat(rec), detail: cfg.detail(rec), tip: cfg.tip
+      };
+    }).filter(Boolean).sort((a, b) => (b.qualified - a.qualified) || (b.pct - a.pct));
+  }
+
+  function buildPlayerTakeaway(pl, pbp, skills) {
+    const parts = [];
+    if (pbp && pbp.qualified) {
+      const vpmRk = [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1;
+      parts.push(`Ranked #${vpmRk} of ${qualPlayers.length} overall (Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}) across ${pbp.rallies.toLocaleString()} rallies (${Math.round(pl.win_pct)}% win rate).`);
+    } else {
+      parts.push(`Ranked #${pl.rank} of ${mmrPlayers.length} players (${Math.round(pl.bt_mmr).toLocaleString()} Skill Rating) with a ${pl.w}-${pl.l} match record.`);
+    }
+    const qualSkills = skills.filter(s => s.qualified);
+    const best = qualSkills.length ? qualSkills : skills;
+    if (best.length >= 2) {
+      const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
+      const r1 = best[1].rk && best[1].rk <= 3 ? ` (#${best[1].rk})` : "";
+      parts.push(`Top roles: ${best[0].label}${r0} (${best[0].primaryStat}) and ${best[1].label}${r1} (${best[1].primaryStat}).`);
+    } else if (best.length === 1) {
+      const r0 = best[0].rk && best[0].rk <= 3 ? ` (#${best[0].rk})` : "";
+      parts.push(`Primary role: ${best[0].label}${r0} (${best[0].primaryStat}).`);
+    }
+    if (pl.cur_streak >= 3) parts.push(`Currently on a ${pl.cur_streak}-game win streak.`);
+    else if (pl.cur_streak <= -3) parts.push(`On a ${Math.abs(pl.cur_streak)}-game losing streak.`);
+    return parts.join(" ");
+  }
+
+  function upsellHtml(msg, btnText, targetAdvTab) {
+    return `<div class="s-upsell"><span>${esc(msg)}</span><button type="button" class="btn btn-sm" data-go-adv="${esc(targetAdvTab)}">${esc(btnText)}</button></div>`;
+  }
+
+  function bindUpsellButtons(root) {
+    root.querySelectorAll("[data-go-adv]").forEach(btn => btn.addEventListener("click", () => setViewMode("advanced", { targetTab: btn.dataset.goAdv })));
+  }
+
+  function syncPlayerNameLinks(container) {
+    container.querySelectorAll("[data-open-mmr]").forEach(node => {
+      node.addEventListener("click", e => { e.stopPropagation(); openSimplePlayer(Number(node.dataset.openMmr)); });
+    });
+  }
+
+  function openRoleRowOrProfile(r, advTab) {
+    if (r.mmr_idx >= 0) openSimplePlayer(r.mmr_idx);
+    else setViewMode("advanced", { targetTab: advTab });
+  }
+
+  // HOME TAB
+  function renderSimpleHome() {
+    if (!hasPbp) { renderSimplePlayer(); return; }
+    const qualSortedVpm = [...qualPlayers].sort((a, b) => b.vpm - a.vpm);
+    const topPlayer = qualSortedVpm[0];
+    const topRole = role => ROLE_STORE[role].sorted[0];
+    const bSpk = topRole("spiker"), bSet = topRole("setter"), bLib = topRole("libero");
+
+    const kpiCards = [
+      topPlayer ? {
+        lbl: "#1 Overall player", cls: "", color: "",
+        val: topPlayer.name,
+        sub: `Volleyball Plus-Minus ${fmt(topPlayer.vpm, 1, true)} · ${Math.round(topPlayer.mmr_gp ? (100 * topPlayer.mmr_w / topPlayer.mmr_gp) : 0)}% win rate`,
+        tip: "Highest Volleyball Plus-Minus across qualified players",
+        mmrIdx: topPlayer.mmr_idx, advTab: "scatter"
+      } : null,
+      bSpk ? {
+        lbl: "#1 Spiker", cls: "role-spiker", color: ROLE_CFG.spiker.color,
+        val: bSpk.name,
+        sub: `${fmt(bSpk.kill_pct, 1)}% kills · ${fmt(bSpk.true_hit, 3)} hit · ${bSpk.att.toLocaleString()} swings`,
+        tip: "Top qualified Spiker by attacking Expected Points Added",
+        mmrIdx: bSpk.mmr_idx, advTab: "spiker"
+      } : null,
+      bSet ? {
+        lbl: "#1 Setter", cls: "role-setter", color: ROLE_CFG.setter.color,
+        val: bSet.name,
+        sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.tm_hit, 3)} team hit · ${bSet.act.toLocaleString()} sets`,
+        tip: "Top qualified Setter by setting pass-to-attack quality",
+        mmrIdx: bSet.mmr_idx, advTab: "setter"
+      } : null,
+      bLib ? {
+        lbl: "#1 Libero", cls: "role-libero", color: ROLE_CFG.libero.color,
+        val: bLib.name,
+        sub: `${fmt(bLib.clean, 1)}% clean · ${fmt(bLib.in_sys, 1)}% in-system · ${bLib.fc_n.toLocaleString()} passes`,
+        tip: "Top qualified Libero on serve-receives and floor digs",
+        mmrIdx: bLib.mmr_idx, advTab: "libero"
+      } : null
+    ].filter(Boolean);
+
+    const kpiEl = document.getElementById("s-home-kpis");
+    kpiEl.innerHTML = kpiCards.map((c, i) => `
+      <div class="ledger-item is-clickable ${c.cls}" data-hkpi="${i}" title="${esc(c.tip)}">
+        <span class="muted" style="${c.color ? `color:${c.color};font-weight:600;` : ""}">${esc(c.lbl)}</span>
+        <span class="kpi-val">${esc(c.val)}</span>
+        <span class="ledger-sub">${esc(c.sub)}</span>
+      </div>`).join("");
+    kpiEl.querySelectorAll("[data-hkpi]").forEach(el => {
+      const c = kpiCards[Number(el.dataset.hkpi)];
+      if (c) el.addEventListener("click", () => openRoleRowOrProfile(c, c.advTab));
+    });
+
+    const btnImp = document.getElementById("s-lb-impact-btn");
+    const btnMmr = document.getElementById("s-lb-mmr-btn");
+    const isImp = state.simpleLbMode === "impact";
+    btnImp.classList.toggle("is-active", isImp); btnImp.setAttribute("aria-pressed", String(isImp));
+    btnMmr.classList.toggle("is-active", !isImp); btnMmr.setAttribute("aria-pressed", String(!isImp));
+
+    const noteEl = document.getElementById("s-lb-note");
+    const lbList = document.getElementById("s-lb-list");
+    const moreWrap = document.getElementById("s-lb-more-wrap");
+
+    if (isImp) {
+      noteEl.textContent = `Ranked by Volleyball Plus-Minus across ${qualSortedVpm.length} regular players · Role #1 to #3 badges color-coded`;
+      lbList.classList.add("has-grid-head");
+      const headHtml = `<div class="s-lb-head">
+        <span>Player</span>
+        <span title="Team-equivalent expected scoring margin per 100 rallies above average">Volleyball Plus-Minus</span>
+        <span title="On/off team scoring margin per 100 rallies adjusted for teammates and opponents">Rally Adjusted Plus-Minus</span>
+        <span title="Per-touch play-by-play scoring value per 100 rallies">Expected Points Added</span>
+      </div>`;
+      const rowsHtml = qualSortedVpm.slice(0, state.simpleLbLimit).map((p, idx) => {
+        const m = p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null;
+        const badges = getTop3RoleBadges(pKey(p.name, p.id));
+        const accentCls = badges.length ? `is-role-${badges[0].role}` : "";
+        const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}% wins) · Rating ${Math.round(m.bt_mmr).toLocaleString()}` : `${p.rallies.toLocaleString()} rallies`;
+        return `<button type="button" class="s-row s-lb-row ${accentCls}" data-midx="${p.mmr_idx}" title="Open ${esc(p.name)}'s Player Card">
+          <div class="s-row-left">
+            <span class="s-rank">#${idx + 1}</span>
+            <div class="s-row-main">
+              <div class="s-row-title-line"><span class="s-row-title">${esc(p.name)}</span>${roleTagsHtml(badges)}</div>
+              <span class="s-row-sub">${esc(recStr)}</span>
+            </div>
+          </div>
+          <span class="s-lb-col ${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</span>
+          <span class="s-lb-col ${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</span>
+          <span class="s-lb-col ${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</span>
+          <div class="s-lb-metrics-mob">
+            <span>Volleyball Plus-Minus <b class="${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</b></span>
+            <span>Rally Adjusted Plus-Minus <b class="${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</b></span>
+            <span>Expected Points Added <b class="${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</b></span>
+          </div>
+        </button>`;
+      }).join("");
+      lbList.innerHTML = headHtml + rowsHtml;
+      moreWrap.innerHTML = qualSortedVpm.length > 15
+        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < qualSortedVpm.length ? `Show top 50 of ${qualSortedVpm.length}` : "Show top 15"}</button>`
+        : "";
+      lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => {
+        const midx = Number(btn.dataset.midx);
+        if (midx >= 0) openSimplePlayer(midx);
+        else { state.pinned = qualSortedVpm.find(x => x.name === btn.querySelector(".s-row-title").textContent) || state.pinned; setViewMode("advanced", { targetTab: "scatter" }); }
+      }));
+    } else {
+      noteEl.textContent = `Ranked by Skill Rating across all ${mmrPlayers.length} online players`;
+      lbList.classList.remove("has-grid-head");
+      lbList.innerHTML = mmrPlayers.slice(0, state.simpleLbLimit).map((m, idx) => {
+        const pct = sPct(m.bt_mmr, sMmrVals);
+        const badges = getTop3RoleBadges(pKey(m.name, m.id));
+        const streakTxt = Math.abs(m.cur_streak) >= 2 ? ` · ${fmtStreak(m.cur_streak)} streak` : "";
+        return `<button type="button" class="s-row ${badges.length ? `is-role-${badges[0].role}` : ""}" data-midx="${m.idx}" title="Open ${esc(m.name)}'s Player Card">
+          <div class="s-row-left">
+            <span class="s-rank">#${idx + 1}</span>
+            <div class="s-row-main">
+              <div class="s-row-title-line"><span class="s-row-title">${esc(m.name)}</span>${roleTagsHtml(badges)}</div>
+              <span class="s-row-sub">${m.w}-${m.l} (${Math.round(m.win_pct)}% win rate)${streakTxt}</span>
+            </div>
+          </div>
+          <div class="s-row-right">
+            <span class="s-row-val">${Math.round(m.bt_mmr).toLocaleString()}</span>
+            <div class="s-mini-bar"><div class="s-mini-fill" style="width:${pct}%;background:${sBarColor(pct)};"></div></div>
+          </div>
+        </button>`;
+      }).join("");
+      moreWrap.innerHTML = mmrPlayers.length > 15
+        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < mmrPlayers.length ? `Show top 50 of ${mmrPlayers.length}` : "Show top 15"}</button>`
+        : "";
+      lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => openSimplePlayer(Number(btn.dataset.midx))));
+    }
+    const moreBtn = document.getElementById("s-lb-more-btn");
+    if (moreBtn) moreBtn.addEventListener("click", () => { state.simpleLbLimit = state.simpleLbLimit > 15 ? 15 : 50; renderSimpleHome(); });
+
+    // Top 3 by role podiums
+    const podiumKeys = ["spiker", "setter", "libero"].filter(k => ROLE_STORE[k].sorted.length);
+    const specQuick = ["srv", "blk"].map(k => ({ key: k, top: ROLE_STORE[k].sorted[0] })).filter(x => x.top);
+    const skEl = document.getElementById("s-skill-leaders");
+    skEl.innerHTML = podiumKeys.map(k => {
+      const cfg = ROLE_CFG[k];
+      const rows = ROLE_STORE[k].sorted.slice(0, 3);
+      return `<div class="s-podium-group" style="border-left-color:${cfg.color};">
+        <div class="s-podium-hdr">
+          <span class="s-podium-role" style="color:${cfg.color};">${esc(cfg.label)}</span>
+          <button type="button" class="quick-link" data-role-jump="${k}">All ${cfg.label.toLowerCase()}s</button>
+        </div>
+        ${rows.map((r, i) => `
+          <button type="button" class="s-podium-row" data-pod-role="${k}" data-pod-i="${i}" title="${r.mmr_idx >= 0 ? `Open ${esc(r.name)}'s Player Card` : `View ${esc(cfg.label)} leaderboard`}">
+            <span class="s-row-left" style="gap:8px;">
+              <span class="s-rank" style="min-width:22px;color:${cfg.color};">#${i + 1}</span>
+              <span class="s-row-title" style="font-size:var(--text-sm);">${esc(r.name)}</span>
+            </span>
+            <span class="muted tabnum" style="flex-shrink:0;">${esc(cfg.podiumStat(r))}</span>
+          </button>`).join("")}
+      </div>`;
+    }).join("") + (specQuick.length ? `<div class="s-row-list" style="margin-top:2px;">${specQuick.map(x => `
+      <button type="button" class="s-row" data-role-jump="${x.key}">
+        <span class="s-row-left" style="gap:8px;">
+          <span class="s-role-dot" style="background:${ROLE_CFG[x.key].color};"></span>
+          <span class="s-row-title" style="font-size:var(--text-sm);color:${ROLE_CFG[x.key].color};">#1 ${esc(ROLE_CFG[x.key].label)}</span>
+        </span>
+        <span class="muted tabnum">${esc(x.top.name)} · ${esc(ROLE_CFG[x.key].podiumStat(x.top))}</span>
+      </button>`).join("")}</div>` : "");
+
+    skEl.querySelectorAll("[data-role-jump]").forEach(btn => btn.addEventListener("click", () => {
+      state.simpleRole = btn.dataset.roleJump; state.simpleRoleLimit = 15; switchSimpleTab("roles");
+    }));
+    skEl.querySelectorAll("[data-pod-role]").forEach(btn => btn.addEventListener("click", () => {
+      const k = btn.dataset.podRole;
+      const r = ROLE_STORE[k].sorted[Number(btn.dataset.podI)];
+      if (r && r.mmr_idx >= 0) openSimplePlayer(r.mmr_idx);
+      else { state.simpleRole = k; state.simpleRoleLimit = 15; switchSimpleTab("roles"); }
+    }));
+
+    // Recent Matches feed
+    const mEl = document.getElementById("s-recent-matches");
+    const totalMatches = SITE_DATA.matches.length;
+    const recentIdxs = [];
+    for (let mi = totalMatches - 1; mi >= Math.max(0, totalMatches - 6); mi--) recentIdxs.push(mi);
+    mEl.innerHTML = recentIdxs.map(mi => {
+      const [ts, mode, stage, sa, sb, wA, tA, tB] = SITE_DATA.matches[mi];
+      const winTeam = wA ? tA : tB;
+      const grades = MATCH_GRADES[String(mi)];
+      const mvp = grades ? [...grades].filter(r => r[1] >= 0).sort((a, b) => b[4] - a[4])[0] : null;
+      const targetIdx = mvp ? mvp[1] : winTeam.find(x => x >= 0);
+      return `<button type="button" class="s-row" data-match-i="${mi}" data-target-mmr="${targetIdx ?? -1}">
+        <div class="s-row-main">
+          <span class="s-row-title">${esc(mode)} on ${esc(stage)} · ${wA ? sa : sb}-${wA ? sb : sa}</span>
+          <span class="s-row-sub">${mvp ? `Match standout: ${esc(mvp[0])}` : `Winners: ${esc(formatPlayerList(winTeam))}`}</span>
+        </div>
+        <div class="s-row-right"><span class="muted">${esc(ts.slice(5))}</span></div>
+      </button>`;
+    }).join("");
+    mEl.querySelectorAll("[data-match-i]").forEach(btn => btn.addEventListener("click", () => {
+      const mi = Number(btn.dataset.matchI), tIdx = Number(btn.dataset.targetMmr);
+      if (tIdx >= 0 && mmrPlayers[tIdx]) {
+        openSimplePlayer(tIdx);
+        const tlIdx = mmrPlayers[tIdx].timeline.findIndex(g => g.matchIdx === mi);
+        if (tlIdx >= 0) { state.profSelectedGame = tlIdx; renderSimplePlayer(); }
+      }
+    }));
+
+    const upEl = document.getElementById("s-home-upsell");
+    upEl.innerHTML = upsellHtml("Want scatter charts, formula sliders, and full play-by-play data?", "Switch to Advanced", "scatter");
+    bindUpsellButtons(upEl);
+  }
+
+  // PLAYER CARD TAB
+  function populateSimplePlayerSelect() {
+    const sel = document.getElementById("s-player-select");
+    if (!sel) return;
+    if (!sel.options.length) {
+      [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr)
+        .forEach(p => sel.add(new Option(`${p.name} (${p.gp} games · ${Math.round(p.bt_mmr)} rating)`, p.idx)));
+    }
+    sel.value = String(state.profileIdx);
+  }
+
+  function renderMatchStandoutsHtml(matchIdx) {
+    const rows = MATCH_GRADES[String(matchIdx)];
+    if (!rows || !rows.length) return "";
+    const humans = rows.filter(r => r[1] >= 0);
+    const pool = humans.length ? humans : rows;
+    const topImpact = [...pool].sort((a, b) => b[4] - a[4])[0];
+    const bestSpk = [...pool].filter(r => r[5] !== null).sort((a, b) => b[5] - a[5])[0];
+    const bestSet = [...pool].filter(r => r[7] !== null).sort((a, b) => b[7] - a[7])[0];
+    const bestLib = [...pool].filter(r => r[9] !== null).sort((a, b) => b[9] - a[9])[0];
+    const pick = [
+      topImpact ? { lbl: "Match standout", r: topImpact, txt: `${topImpact[4] >= 0 ? "+" : ""}${fmt(topImpact[4], 1)} team pts` } : null,
+      bestSpk ? { lbl: "Top spiker", r: bestSpk, txt: `${bestSpk[6]} swings` } : null,
+      bestSet ? { lbl: "Top setter", r: bestSet, txt: `${bestSet[8]} sets` } : null,
+      bestLib ? { lbl: "Top libero", r: bestLib, txt: `${bestLib[10]} passes` } : null
+    ].filter(Boolean);
+    if (!pick.length) return "";
+    return `<div class="s-standout-grid">${pick.map(x => `
+      <div><span class="muted">${esc(x.lbl)}:</span> ${x.r[1] >= 0
+        ? `<button type="button" class="quick-link" data-open-mmr="${x.r[1]}">${esc(x.r[0])}</button>`
+        : `<b>${esc(x.r[0])}</b>`} <span class="muted">(${esc(x.txt)})</span></div>`).join("")}</div>`;
+  }
+
+  function renderSimplePlayer() {
+    populateSimplePlayerSelect();
+    const pl = mmrPlayers[state.profileIdx];
+    if (!pl) return;
+    const pbp = pbpByMmrIdx.get(pl.idx) || null;
+    const key = pKey(pl.name, pl.id);
+    const skills = getSimpleSkills(pl.idx);
+    const badges = getTop3RoleBadges(key);
+    const tl = pl.timeline;
+    const last10 = tl.slice(-10);
+    const l10W = last10.filter(g => g.won).length;
+
+    document.getElementById("s-player-head").innerHTML = `
+      <div>
+        <h2>${esc(pl.name)} <span class="muted" style="font-weight:400;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</h2>
+        <p class="muted prose" style="margin-top:4px;">${esc(buildPlayerTakeaway(pl, pbp, skills))}</p>
+      </div>`;
+
+    const vpmRank = pbp && pbp.qualified ? [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1 : 0;
+    const kpiCards = [
+      { lbl: "Skill rating", val: Math.round(pl.bt_mmr).toLocaleString(), sub: `Rank #${pl.rank} of ${mmrPlayers.length} players`, tip: "Bradley-Terry rating adjusted for teammate and opponent strength." },
+      { lbl: "Match record", val: `${pl.w}-${pl.l}`, sub: `${Math.round(pl.win_pct)}% win rate across ${pl.gp} games`, tip: "Online match wins, losses, and win percentage." },
+      { lbl: "Recent form", val: `${l10W}-${last10.length - l10W} last ${last10.length || 0}`, sub: `Streak: ${fmtStreak(pl.cur_streak)} · Best: ${pl.longest_win}W`, tip: "Win-loss record over the last 10 recorded matches." },
+      pbp && pbp.qualified
+        ? { lbl: "Volleyball Plus-Minus", val: fmt(pbp.vpm, 1, true), sub: `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`, tip: "Overall expected team point margin per 100 rallies above average." }
+        : { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), sub: `Low: ${Math.round(pl.low_elo).toLocaleString()} · ${pl.gp} online games`, tip: "Highest match-by-match rating reached." }
+    ];
+    document.getElementById("s-player-kpis").innerHTML = kpiCards.map(c => `
+      <div class="ledger-item" title="${esc(c.tip)}">
+        <span class="muted">${esc(c.lbl)}</span><span class="kpi-val">${esc(c.val)}</span><span class="ledger-sub">${esc(c.sub)}</span>
+      </div>`).join("");
+
+    const skEl = document.getElementById("s-player-skills");
+    if (skills.length) {
+      skEl.innerHTML = skills.map(s => {
+        const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.color : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
+        return `<div class="s-skill-item" title="${esc(s.tip)}">
+          <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.color};">${esc(s.label)}</span><span class="s-skill-meta">${esc(s.primaryStat)} · ${rkTxt} (${sOrd(s.pct)} pct)</span></div>
+          <div class="s-bar-track"><div class="s-bar-fill" style="width:${s.pct}%;background:${s.color};"></div></div>
+          <div class="muted">${esc(s.detail)}</div>
+        </div>`;
+      }).join("");
+    } else {
+      const mPct = sPct(pl.bt_mmr, sMmrVals);
+      skEl.innerHTML = `
+        <div class="s-skill-item">
+          <div class="s-skill-top"><span class="s-skill-lbl">Overall rating rank</span><span class="s-skill-meta">${Math.round(pl.bt_mmr).toLocaleString()} · <b style="color:var(--ink);">${sTier(mPct)}</b> (${sOrd(mPct)} pct)</span></div>
+          <div class="s-bar-track"><div class="s-bar-fill" style="width:${mPct}%;background:${sBarColor(mPct)};"></div></div>
+        </div>
+        <div class="s-skill-item">
+          <div class="s-skill-top"><span class="s-skill-lbl">Win rate</span><span class="s-skill-meta">${Math.round(pl.win_pct)}% across ${pl.gp} online matches</span></div>
+          <div class="s-bar-track"><div class="s-bar-fill" style="width:${Math.min(100, Math.round(pl.win_pct))}%;background:${pl.win_pct >= 50 ? "var(--pos)" : "var(--warn)"};"></div></div>
+        </div>
+        <p class="muted">Play-by-play role breakdowns appear once live court telemetry is recorded for this player (peak rating ${Math.round(pl.peak_elo).toLocaleString()}).</p>`;
+    }
+
+    const mu = computeMatchupsFor(pl.idx);
+    const bestMate = [...mu].filter(x => x.withTot >= 2).sort((a, b) => (b.ww / b.withTot - a.ww / a.withTot) || b.withTot - a.withTot)[0];
+    const freqMate = [...mu].filter(x => x.withTot >= 1).sort((a, b) => b.withTot - a.withTot)[0];
+    const toughOpp = [...mu].filter(x => x.vsTot >= 2).sort((a, b) => (a.vw / a.vsTot - b.vw / b.vsTot) || b.vsTot - a.vsTot)[0];
+    const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
+    const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
+    const kvItems = [
+      pbp && pbp.qualified ? { lbl: "Rally Adjusted Plus-Minus", val: fmt(pbp.rapm, 1, true), cls: pbp.rapm >= 0 ? "pos" : "neg" } : null,
+      pbp && pbp.qualified ? { lbl: "Expected Points Added", val: `${fmt(pbp.epa_100r, 2, true)} / 100R`, cls: pbp.epa_100r >= 0 ? "pos" : "neg" } : null,
+      { lbl: "Best win streak", val: `${pl.longest_win} wins`, cls: pl.longest_win >= 5 ? "pos" : "" },
+      { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), cls: "" },
+      lb ? { lbl: "Libero clean pass rate", val: `${fmt(lb.clean, 1)}% (${lb.fc_n.toLocaleString()} passes)`, cls: lb.clean >= 94 ? "pos" : "" } : null,
+      sp ? { lbl: "Spiker kill rate", val: `${fmt(sp.kill_pct, 1)}% (${sp.att.toLocaleString()} swings)`, cls: "" } : null,
+      bestMate ? { lbl: "Best duo partner", val: `${bestMate.name} (${bestMate.ww}-${bestMate.wl})`, mmrIdx: bestMate.idx } : null,
+      freqMate && (!bestMate || freqMate.idx !== bestMate.idx) ? { lbl: "Most frequent teammate", val: `${freqMate.name} (${freqMate.ww}-${freqMate.wl})`, mmrIdx: freqMate.idx } : null,
+      toughOpp ? { lbl: "Toughest opponent", val: `${toughOpp.name} (${toughOpp.vw}-${toughOpp.vl})`, mmrIdx: toughOpp.idx } : null
+    ].filter(Boolean).slice(0, 8);
+
+    const hlEl = document.getElementById("s-player-highlights");
+    hlEl.innerHTML = `<div class="kv-grid">${kvItems.map(it => `
+      <div class="kv-row">
+        <span class="muted">${esc(it.lbl)}</span>
+        <span class="kv-val ${it.cls || ""}">${it.mmrIdx !== undefined
+          ? `<button type="button" class="quick-link" data-open-mmr="${it.mmrIdx}" style="font-size:var(--text-body);font-weight:600;text-align:left;">${esc(it.val)}</button>`
+          : esc(it.val)}</span>
+      </div>`).join("")}</div>`;
+    syncPlayerNameLinks(hlEl);
+
+    const selIdx = Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
+    const rev = [...tl].reverse();
+    const mEl = document.getElementById("s-player-matches");
+    if (!tl.length) {
+      mEl.innerHTML = `<p class="muted">No matches recorded.</p>`;
+    } else {
+      mEl.innerHTML = `<div class="s-match-list">${rev.slice(0, state.simpleMatchLimit).map(g => {
+        const gi = g.gno - 1, isSel = gi === selIdx, dNum = Math.round(g.delta);
+        const linkList = idxs => idxs.map(x => x < 0 ? `<span class="muted">[CPU]</span>` : `<button type="button" class="quick-link" data-open-mmr="${x}">${esc(mmrPlayers[x].name)}</button>`).join(", ") || "-";
+        return `<div class="s-match-row ${isSel ? "is-selected" : ""}" data-sgi="${gi}">
+          <div class="s-match-top">
+            <span><b class="${g.won ? "pos" : "neg"}">${g.won ? "Win" : "Loss"}</b> · <b>${esc(g.setsStr)}</b> <span class="muted">(${esc(g.mode)} on ${esc(g.stage)})</span></span>
+            <span><b class="${dNum >= 0 ? "pos" : "neg"}">${dNum >= 0 ? "+" : ""}${dNum}</b> rating <span class="muted">· ${esc(g.ts.slice(5))}</span></span>
+          </div>
+          ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${renderMatchStandoutsHtml(g.matchIdx)}</div>` : ""}
+        </div>`;
+      }).join("")}</div>${rev.length > 10 ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm" id="s-m-more-btn">${state.simpleMatchLimit < rev.length ? `Show all ${rev.length} matches` : "Show recent 10"}</button></div>` : ""}`;
+      mEl.querySelectorAll("[data-sgi]").forEach(row => row.addEventListener("click", () => { state.profSelectedGame = Number(row.dataset.sgi); renderSimplePlayer(); }));
+      syncPlayerNameLinks(mEl);
+      const mMore = document.getElementById("s-m-more-btn");
+      if (mMore) mMore.addEventListener("click", () => { state.simpleMatchLimit = state.simpleMatchLimit > 10 ? 10 : rev.length; renderSimplePlayer(); });
+    }
+
+    const upEl = document.getElementById("s-player-upsell");
+    upEl.innerHTML = upsellHtml(`Want ${pl.name}'s full rating chart, matchup table, and match-by-match stats?`, "Switch to Advanced", "profile");
+    bindUpsellButtons(upEl);
+  }
+
+  // ROLE LEADERS TAB (MULTI-METRIC PER ROLE)
+  function renderSimpleRoles() {
+    if (!hasPbp) return;
+    const roleKey = ROLE_CFG[state.simpleRole] ? state.simpleRole : "spiker";
+    const cfg = ROLE_CFG[roleKey], st = ROLE_STORE[roleKey];
+    document.querySelectorAll("#s-role-tabs [data-srole]").forEach(btn => {
+      const on = btn.dataset.srole === roleKey;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.style.color = on ? ROLE_CFG[btn.dataset.srole].color : "";
+    });
+    document.getElementById("s-role-desc").textContent = cfg.desc;
+
+    const q = state.simpleRoleSearch.trim().toLowerCase();
+    const allRows = st.sorted.map((r, idx) => ({ r, rk: idx + 1, eff: cfg.eff(r) }));
+    const filtered = allRows.filter(x => !q || x.r.name.toLowerCase().includes(q));
+    const shown = filtered.slice(0, state.simpleRoleLimit);
+
+    document.getElementById("s-role-count").textContent = `${filtered.length} qualified ${cfg.label.toLowerCase()}s`;
+    const listEl = document.getElementById("s-role-list");
+    listEl.style.setProperty("--role-cols", cfg.gridCols);
+    if (!shown.length) {
+      listEl.classList.remove("has-grid-head");
+      listEl.innerHTML = `<p class="muted" style="padding:12px 4px;">No ${cfg.label.toLowerCase()}s match that filter.</p>`;
+    } else {
+      listEl.classList.add("has-grid-head");
+      const headHtml = `<div class="s-role-head"><span>${esc(cfg.label)}</span>${cfg.cols.map(c => `<span title="${esc(c.tip)}">${esc(c.lbl)}</span>`).join("")}</div>`;
+      const rowsHtml = shown.map(({ r, rk, eff }) => {
+        const top3 = rk <= 3, rkColor = top3 ? cfg.color : "var(--ink-muted)";
+        return `<button type="button" class="s-row s-role-row ${top3 ? `is-role-${roleKey}` : ""}" data-rrk="${rk}" title="${r.mmr_idx >= 0 ? `Open ${esc(r.name)}'s Player Card` : `Open full ${esc(cfg.label)} view in Advanced`}">
+          <div class="s-row-left">
+            <span class="s-rank" style="color:${rkColor};">#${rk}</span>
+            <div class="s-row-main"><span class="s-row-title">${esc(r.name)}</span><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
+          </div>
+          ${cfg.cols.map(c => `<span class="s-role-col ${c.main ? "is-main" : ""}" style="${c.main && top3 ? `color:${cfg.color};` : ""}">${esc(c.val(r, eff))}</span>`).join("")}
+          <div class="s-role-mob">${cfg.cols.map(c => `<span>${esc(c.lbl)} <b style="color:${c.main && top3 ? cfg.color : "var(--ink)"};">${esc(c.val(r, eff))}</b></span>`).join("")}</div>
+        </button>`;
+      }).join("");
+      listEl.innerHTML = headHtml + rowsHtml;
+      listEl.querySelectorAll("[data-rrk]").forEach(btn => btn.addEventListener("click", () => {
+        const item = shown.find(x => x.rk === Number(btn.dataset.rrk));
+        if (item) openRoleRowOrProfile(item.r, cfg.advTab);
+      }));
+    }
+
+    const moreEl = document.getElementById("s-role-more-wrap");
+    moreEl.innerHTML = filtered.length > 15
+      ? `<button type="button" class="btn btn-sm" id="s-role-more-btn">${state.simpleRoleLimit < filtered.length ? `Show all ${filtered.length}` : "Show top 15"}</button>`
+      : "";
+    const moreBtn = document.getElementById("s-role-more-btn");
+    if (moreBtn) moreBtn.addEventListener("click", () => { state.simpleRoleLimit = state.simpleRoleLimit > 15 ? 15 : filtered.length; renderSimpleRoles(); });
+
+    const upEl = document.getElementById("s-roles-upsell");
+    upEl.innerHTML = upsellHtml(`Want error bars, sample-size sliders, and full ${cfg.label} charts?`, "Switch to Advanced", cfg.advTab);
+    bindUpsellButtons(upEl);
+  }
+
+  // HEAD-TO-HEAD TAB
+  function populateSimpleCompareSelects() {
+    const selA = document.getElementById("s-cmp-a"), selB = document.getElementById("s-cmp-b");
+    if (!selA || !selB) return;
+    if (!selA.options.length) {
+      [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr).forEach(p => {
+        const lbl = `${p.name} (${p.gp} games · ${Math.round(p.bt_mmr)})`;
+        selA.add(new Option(lbl, p.idx));
+        selB.add(new Option(lbl, p.idx));
+      });
+    }
+    selA.value = String(state.simpleCmpA);
+    selB.value = String(state.simpleCmpB);
+  }
+
+  function renderSimpleCompare() {
+    populateSimpleCompareSelects();
+    const pA = mmrPlayers[state.simpleCmpA], pB = mmrPlayers[state.simpleCmpB];
+    if (!pA || !pB) return;
+
+    const qEl = document.getElementById("s-cmp-quick");
+    if (qEl && mmrPlayers.length >= 2) {
+      const topByGp = [...mmrPlayers].filter(m => m.idx !== state.simpleCmpA).sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr).slice(0, 5);
+      qEl.innerHTML = `<span class="muted">Quick match:</span>` + topByGp.map(m => `<button type="button" class="quick-link" data-qcmp="${m.idx}">vs ${esc(m.name)}</button>`).join("");
+      qEl.querySelectorAll("[data-qcmp]").forEach(btn => btn.addEventListener("click", () => { state.simpleCmpB = Number(btn.dataset.qcmp); renderSimpleCompare(); }));
+    }
+
+    const pbpA = pbpByMmrIdx.get(pA.idx) || null, pbpB = pbpByMmrIdx.get(pB.idx) || null;
+    const skA = new Map(getSimpleSkills(pA.idx).map(s => [s.key, s]));
+    const skB = new Map(getSimpleSkills(pB.idx).map(s => [s.key, s]));
+    const sharedInfo = computeMatchupsFor(pA.idx).find(x => x.idx === pB.idx);
+
+    const sideHtml = (pl, pbp, isB) => `<div class="s-h2h-side ${isB ? "is-b" : ""}">
+      <div class="between"><h3><span class="dot" style="background:var(${isB ? "--chart-2" : "--chart-1"});"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">Open card</button></div>
+      <div class="tabnum" style="font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} rating <span class="muted" style="font-weight:500;">(#${pl.rank})</span></div>
+      <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
+    </div>`;
+
+    const h2hLine = sharedInfo && sharedInfo.shared > 0
+      ? `Played <b>${sharedInfo.shared}</b> shared games: ${esc(pA.name)} is <b>${sharedInfo.vw}-${sharedInfo.vl}</b> against ${esc(pB.name)}, and <b>${sharedInfo.ww}-${sharedInfo.wl}</b> as teammates.`
+      : `No shared online matches recorded between ${esc(pA.name)} and ${esc(pB.name)} yet.`;
+    const sumEl = document.getElementById("s-cmp-summary");
+    sumEl.innerHTML = `<div class="s-h2h-pair">${sideHtml(pA, pbpA, false)}${sideHtml(pB, pbpB, true)}</div><div class="band muted">${h2hLine}</div>`;
+    syncPlayerNameLinks(sumEl);
+
+    const hasQual = (pbpA && pbpA.qualified) || (pbpB && pbpB.qualified);
+    const pbpRow = (lbl, key, vals, d) => !hasQual ? null : {
+      lbl,
+      aPct: pbpA && pbpA.qualified ? sPct(pbpA[key], vals) : null,
+      bPct: pbpB && pbpB.qualified ? sPct(pbpB[key], vals) : null,
+      aTxt: pbpA && pbpA.qualified ? fmt(pbpA[key], d, true) : "-",
+      bTxt: pbpB && pbpB.qualified ? fmt(pbpB[key], d, true) : "-"
+    };
+    const rows = [
+      pbpRow("Volleyball Plus-Minus", "vpm", sQualVpmVals, 1),
+      pbpRow("Rally Adjusted Plus-Minus", "rapm", sQualRapmVals, 1),
+      pbpRow("Expected Points Added", "epa_100r", sQualEpaVals, 2),
+      { lbl: "Skill rating", aPct: sPct(pA.bt_mmr, sMmrVals), bPct: sPct(pB.bt_mmr, sMmrVals), aTxt: Math.round(pA.bt_mmr).toLocaleString(), bTxt: Math.round(pB.bt_mmr).toLocaleString() },
+      { lbl: "Win rate", aPct: Math.min(99, Math.max(1, Math.round(pA.win_pct))), bPct: Math.min(99, Math.max(1, Math.round(pB.win_pct))), aTxt: `${Math.round(pA.win_pct)}%`, bTxt: `${Math.round(pB.win_pct)}%` },
+      ...ROLE_ORDER.map(k => {
+        const a = skA.get(k), b = skB.get(k);
+        return (a || b) ? { lbl: ROLE_CFG[k].label, aPct: a ? a.pct : null, bPct: b ? b.pct : null, aTxt: a ? a.primaryStat : "-", bTxt: b ? b.primaryStat : "-" } : null;
+      })
+    ].filter(Boolean);
+
+    document.getElementById("s-cmp-bars").innerHTML = `<div class="s-cmp-list">${rows.map(r => {
+      const aWin = r.aPct !== null && (r.bPct === null || r.aPct > r.bPct);
+      const bWin = r.bPct !== null && (r.aPct === null || r.bPct > r.aPct);
+      return `<div class="s-cmp-item">
+        <div class="between tabnum">
+          <span style="color:var(--chart-1);font-weight:${aWin ? 700 : 500};">${esc(r.aTxt)}</span>
+          <span style="font-weight:600;color:var(--ink);">${esc(r.lbl)}</span>
+          <span style="color:var(--chart-2);font-weight:${bWin ? 700 : 500};">${esc(r.bTxt)}</span>
+        </div>
+        <div class="s-cmp-bars">
+          <div class="s-cmp-track is-a"><div class="s-cmp-fill" style="width:${r.aPct ?? 0}%;background:var(--chart-1);"></div></div>
+          <div class="s-cmp-track"><div class="s-cmp-fill" style="width:${r.bPct ?? 0}%;background:var(--chart-2);"></div></div>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+
+    const upEl = document.getElementById("s-cmp-upsell");
+    upEl.innerHTML = upsellHtml("Want the full radar chart, advanced efficiency table, and all metrics side by side?", "Switch to Advanced", "compare");
+    bindUpsellButtons(upEl);
+  }
+
+  // SIMPLE NAVIGATION & MODE SWITCHER
+  function renderSimpleActiveTab() {
+    if (state.simpleTab === "home") renderSimpleHome();
+    else if (state.simpleTab === "player") renderSimplePlayer();
+    else if (state.simpleTab === "roles") renderSimpleRoles();
+    else if (state.simpleTab === "compare") renderSimpleCompare();
+  }
+
+  function switchSimpleTab(tabName) {
+    if (!hasPbp && (tabName === "home" || tabName === "roles")) tabName = "player";
+    state.simpleTab = tabName;
+    document.querySelectorAll("#nav-tabs-simple .tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.simpleTab === tabName ? "true" : "false"));
+    document.querySelectorAll("#simple-root .simple-panel").forEach(p => p.classList.add("hidden"));
+    document.getElementById("simple-" + tabName).classList.remove("hidden");
+    renderSimpleActiveTab();
+  }
+
+  function openSimplePlayer(mmrIdx) {
+    if (mmrIdx < 0 || mmrIdx >= mmrPlayers.length) return;
+    state.profileIdx = mmrIdx;
+    const pl = mmrPlayers[mmrIdx];
+    state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
+    state.simpleMatchLimit = 10;
+    const pbp = pbpByMmrIdx.get(mmrIdx);
+    if (pbp) { state.pinned = pbp; state.pinnedMmr = null; }
+    else { state.pinned = null; state.pinnedMmr = pl; }
+    switchSimpleTab("player");
+  }
+
+  function handleSimpleSearchPick(item) {
+    if (item.mmr) { openSimplePlayer(item.mmr.idx); return; }
+    if (item.pbp) { state.pinned = item.pbp; state.pinnedMmr = null; setViewMode("advanced", { targetTab: "scatter" }); }
+  }
+
+  function syncModeChrome() {
+    const isSimple = state.viewMode === "simple";
+    document.documentElement.setAttribute("data-mode", state.viewMode);
+    document.getElementById("mode-btn-simple").classList.toggle("is-active", isSimple);
+    document.getElementById("mode-btn-simple").setAttribute("aria-pressed", String(isSimple));
+    document.getElementById("mode-btn-advanced").classList.toggle("is-active", !isSimple);
+    document.getElementById("mode-btn-advanced").setAttribute("aria-pressed", String(!isSimple));
+    document.getElementById("nav-tabs-simple").classList.toggle("hidden", !isSimple);
+    document.getElementById("nav-tabs-advanced").classList.toggle("hidden", isSimple);
+    document.getElementById("simple-root").classList.toggle("hidden", !isSimple);
+    document.getElementById("advanced-root").classList.toggle("hidden", isSimple);
+    document.getElementById("open-glossary").classList.toggle("hidden", isSimple);
+    document.getElementById("footer-glossary").classList.toggle("hidden", isSimple);
+
+    const m = SITE_DATA.meta;
+    document.getElementById("hdr-sub").textContent = isSimple
+      ? `${m.mmr_matches} matches · ${m.mmr_players} players`
+      : [`${m.mmr_matches} matches`, `${m.mmr_players} players`, m.has_pbp ? `${m.pbp_rallies.toLocaleString()} rallies (${m.pbp_qualified} qualified)` : (m.box_matches ? `${m.box_matches} box matches` : "")].filter(Boolean).join(" · ");
+    renderSearchDropdown();
+  }
+
+  function setViewMode(nextMode, opts = {}) {
+    const mode = nextMode === "advanced" ? "advanced" : "simple";
+    const { persist = true, syncUrl = true, targetTab = null, fromInit = false } = opts;
+    let advTab = targetTab || state.tab;
+
+    if (!fromInit && mode === "advanced") {
+      const profSel = document.getElementById("prof-select");
+      if (profSel) profSel.value = String(state.profileIdx);
+      const matchups = computeMatchupsFor(state.profileIdx);
+      state.minShared = matchups.some(x => x.shared >= 2) ? 2 : 1;
+      document.getElementById("min-shared").value = state.minShared;
+      document.getElementById("min-shared-val").textContent = state.minShared;
+
+      if (hasPbp) {
+        const pA = pbpByMmrIdx.get(state.simpleCmpA), pB = pbpByMmrIdx.get(state.simpleCmpB);
+        if (pA) { state.cmpA = pA.idx; document.getElementById("cmp-a").value = pA.idx; }
+        if (pB) { state.cmpB = pB.idx; document.getElementById("cmp-b").value = pB.idx; }
+      }
+      if (!targetTab) {
+        if (state.simpleTab === "player") advTab = "profile";
+        else if (state.simpleTab === "compare") advTab = "compare";
+        else if (state.simpleTab === "roles") {
+          if (state.simpleRole === "srv" || state.simpleRole === "blk") {
+            advTab = "specialists";
+            state.specMode = state.simpleRole;
+            const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
+            sB.classList.toggle("is-active", state.specMode === "srv"); sB.setAttribute("aria-pressed", String(state.specMode === "srv"));
+            bB.classList.toggle("is-active", state.specMode === "blk"); bB.setAttribute("aria-pressed", String(state.specMode === "blk"));
+          } else advTab = state.simpleRole;
+        } else advTab = hasPbp ? "scatter" : "profile";
+      }
+    } else if (!fromInit && mode === "simple") {
+      if (state.tab === "scatter") {
+        if (state.pinned && state.pinned.mmr_idx >= 0) state.profileIdx = state.pinned.mmr_idx;
+        else if (state.pinnedMmr) state.profileIdx = state.pinnedMmr.idx;
+      }
+      const plA = players[state.cmpA], plB = players[state.cmpB];
+      if (plA && plA.mmr_idx >= 0) state.simpleCmpA = plA.mmr_idx;
+      if (plB && plB.mmr_idx >= 0) state.simpleCmpB = plB.mmr_idx;
+
+      if (state.tab === "profile") state.simpleTab = "player";
+      else if (state.tab === "compare") state.simpleTab = "compare";
+      else if (["spiker", "setter", "libero"].includes(state.tab)) { state.simpleTab = "roles"; state.simpleRole = state.tab; }
+      else if (state.tab === "specialists") { state.simpleTab = "roles"; state.simpleRole = state.specMode === "blk" ? "blk" : "srv"; }
+      else state.simpleTab = hasPbp ? "home" : "player";
+    }
+
+    state.viewMode = mode;
+    if (persist) { try { localStorage.setItem(VIEW_MODE_KEY, mode); } catch (_) {} }
+    if (syncUrl) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("mode", mode);
+        window.history.replaceState(null, "", url.toString());
+      } catch (_) {}
+    }
+
+    syncModeChrome();
+    if (mode === "simple") switchSimpleTab(state.simpleTab);
+    else switchTab(advTab);
+  }
+
+  document.getElementById("mode-btn-simple").addEventListener("click", () => { if (state.viewMode !== "simple") setViewMode("simple"); });
+  document.getElementById("mode-btn-advanced").addEventListener("click", () => { if (state.viewMode !== "advanced") setViewMode("advanced"); });
+  document.querySelectorAll("#nav-tabs-simple .tab-btn").forEach(btn => btn.addEventListener("click", () => switchSimpleTab(btn.dataset.simpleTab)));
+  document.getElementById("s-lb-impact-btn").addEventListener("click", () => { state.simpleLbMode = "impact"; state.simpleLbLimit = 15; renderSimpleHome(); });
+  document.getElementById("s-lb-mmr-btn").addEventListener("click", () => { state.simpleLbMode = "mmr"; state.simpleLbLimit = 15; renderSimpleHome(); });
+  document.getElementById("s-player-select").addEventListener("change", e => openSimplePlayer(Number(e.target.value)));
+  document.getElementById("s-player-cmp-btn").addEventListener("click", () => {
+    state.simpleCmpA = state.profileIdx;
+    if (state.simpleCmpB === state.simpleCmpA && mmrPlayers.length > 1) state.simpleCmpB = mmrPlayers.find(m => m.idx !== state.simpleCmpA).idx;
+    switchSimpleTab("compare");
+  });
+  document.getElementById("s-player-adv-link").addEventListener("click", () => setViewMode("advanced", { targetTab: "profile" }));
+  document.querySelectorAll("#s-role-tabs [data-srole]").forEach(btn => btn.addEventListener("click", () => { state.simpleRole = btn.dataset.srole; state.simpleRoleLimit = 15; renderSimpleRoles(); }));
+  document.getElementById("s-role-search").addEventListener("input", e => { state.simpleRoleSearch = e.target.value; renderSimpleRoles(); });
+  document.getElementById("s-cmp-a").addEventListener("change", e => { state.simpleCmpA = Number(e.target.value); renderSimpleCompare(); });
+  document.getElementById("s-cmp-b").addEventListener("change", e => { state.simpleCmpB = Number(e.target.value); renderSimpleCompare(); });
+  document.getElementById("s-cmp-swap").addEventListener("click", () => { const tmp = state.simpleCmpA; state.simpleCmpA = state.simpleCmpB; state.simpleCmpB = tmp; renderSimpleCompare(); });
+
+  if (!hasPbp) ["home", "roles"].forEach(t => document.querySelector(`[data-simple-tab="${t}"]`).classList.add("hidden"));
+
+  (function initViewMode() {
+    let urlMode = null;
+    try { urlMode = new URLSearchParams(window.location.search).get("mode"); } catch (_) {}
+    const qMode = urlMode ? urlMode.trim().toLowerCase() : null;
+    let savedMode = null;
+    try { savedMode = localStorage.getItem(VIEW_MODE_KEY); } catch (_) {}
+    const initial = (qMode === "simple" || qMode === "advanced") ? qMode : (savedMode === "simple" || savedMode === "advanced" ? savedMode : "simple");
+    setViewMode(initial, { persist: false, syncUrl: false, fromInit: true });
+  })();

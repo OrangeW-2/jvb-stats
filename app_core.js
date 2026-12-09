@@ -203,15 +203,16 @@
 
   function switchTab(tabName) {
     state.tab = tabName;
-    document.querySelectorAll(".tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tabName ? "true" : "false"));
-    document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+    document.querySelectorAll("#nav-tabs-advanced .tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tabName ? "true" : "false"));
+    document.querySelectorAll("#advanced-root .tab-panel").forEach(p => p.classList.add("hidden"));
     document.getElementById("tab-" + state.tab).classList.remove("hidden");
     renderActiveTab();
   }
-  document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+  document.querySelectorAll("#nav-tabs-advanced .tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 
   function openPlayerProfile(mmrIdx) {
     if (mmrIdx < 0 || mmrIdx >= mmrPlayers.length) return;
+    if (state.viewMode === "simple" && typeof openSimplePlayer === "function") { openSimplePlayer(mmrIdx); return; }
     state.profileIdx = mmrIdx;
     const pl = mmrPlayers[mmrIdx];
     state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
@@ -555,6 +556,10 @@
 
   function selectSearchResult(item) {
     mainSearchResults.classList.add("hidden");
+    if (state.viewMode === "simple" && typeof handleSimpleSearchPick === "function") {
+      handleSimpleSearchPick(item);
+      return;
+    }
     if (state.tab !== "scatter") {
       if (item.mmr) {
         openPlayerProfile(item.mmr.idx);
@@ -581,11 +586,12 @@
 
   function renderSearchDropdown() {
     const q = state.search.trim();
+    const isSimple = state.viewMode === "simple";
     if (!q) {
       mainSearchResults.classList.add("hidden");
       mainSearchClear.classList.add("hidden");
       mainSearchKbd.classList.remove("hidden");
-      mainSearchStatus.textContent = `${qualPlayers.length} PBP · ${mmrPlayers.length} MMR`;
+      mainSearchStatus.textContent = isSimple ? `${mmrPlayers.length} players` : `${qualPlayers.length} PBP · ${mmrPlayers.length} MMR`;
       return;
     }
     mainSearchClear.classList.remove("hidden");
@@ -599,6 +605,20 @@
     }
     const shown = matches.slice(0, 12);
     mainSearchResults.innerHTML = shown.map((it, idx) => {
+      if (isSimple) {
+        if (it.mmr) {
+          const m = it.mmr;
+          return `<button type="button" class="dd-item" data-ri="${idx}">
+            <span><b>${esc(m.name)}</b> <span class="muted">${esc(m.id)}</span></span>
+            <span class="tabnum muted">Rating <b style="color:var(--ink)">${Math.round(m.bt_mmr).toLocaleString()}</b> (#${m.rank}) · ${m.w}-${m.l} (${Math.round(m.win_pct)}% wins)</span>
+          </button>`;
+        }
+        const p = it.pbp;
+        return `<button type="button" class="dd-item" data-ri="${idx}">
+          <span><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></span>
+          <span class="tabnum muted">${p.rallies.toLocaleString()} tracked rallies</span>
+        </button>`;
+      }
       if (it.kind === "pbp") {
         const p = it.pbp;
         return `<button type="button" class="dd-item" data-ri="${idx}">
@@ -619,7 +639,7 @@
   mainSearchInput.addEventListener("input", e => {
     state.search = e.target.value;
     renderSearchDropdown();
-    if (state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
+    if (state.viewMode !== "simple" && state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
   });
   mainSearchInput.addEventListener("focus", () => { if (state.search.trim()) renderSearchDropdown(); });
   mainSearchInput.addEventListener("keydown", e => {
@@ -627,14 +647,14 @@
     else if (e.key === "Escape") {
       state.search = ""; mainSearchInput.value = "";
       renderSearchDropdown();
-      if (state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
+      if (state.viewMode !== "simple" && state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
       mainSearchInput.blur();
     }
   });
   mainSearchClear.addEventListener("click", () => {
     state.search = ""; mainSearchInput.value = "";
     renderSearchDropdown();
-    if (state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
+    if (state.viewMode !== "simple" && state.tab === "scatter") { renderScatter(); renderSandboxTable(); }
     mainSearchInput.focus();
   });
   document.addEventListener("click", e => { if (!mainSearchWrap.contains(e.target)) mainSearchResults.classList.add("hidden"); });

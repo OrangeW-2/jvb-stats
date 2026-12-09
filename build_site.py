@@ -939,21 +939,20 @@ def build_site(
     check_finite(bundle)
     template_path = SITE_DIR / "template.html"
     tpl = template_path.read_text(encoding="utf-8")
-    for ph in ("__SITE_DATA_JSON__", "__APP_CORE_JS__", "__APP_ROLES_JS__", "__APP_EXTRA_JS__", "__APP_VIEWS_JS__"):
-        if ph not in tpl:
+    assets = [
+        ("__SITE_DATA_JSON__", json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))),
+        ("__APP_SIMPLE_CSS__", (SITE_DIR / "app_simple.css").read_text(encoding="utf-8")),
+        ("__APP_CORE_JS__", (SITE_DIR / "app_core.js").read_text(encoding="utf-8")),
+        ("__APP_ROLES_JS__", (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")),
+        ("__APP_EXTRA_JS__", (SITE_DIR / "app_extra.js").read_text(encoding="utf-8")),
+        ("__APP_VIEWS_JS__", (SITE_DIR / "app_views.js").read_text(encoding="utf-8")),
+        ("__APP_SIMPLE_JS__", (SITE_DIR / "app_simple.js").read_text(encoding="utf-8")),
+    ]
+    out_html = tpl
+    for ph, text in assets:
+        if ph not in out_html:
             raise RuntimeError(f"Missing {ph} placeholder in template.html")
-    site_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
-    core_js = (SITE_DIR / "app_core.js").read_text(encoding="utf-8")
-    roles_js = (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")
-    extra_js = (SITE_DIR / "app_extra.js").read_text(encoding="utf-8")
-    views_js = (SITE_DIR / "app_views.js").read_text(encoding="utf-8")
-    out_html = (
-        tpl.replace("__SITE_DATA_JSON__", site_json, 1)
-        .replace("__APP_CORE_JS__", core_js, 1)
-        .replace("__APP_ROLES_JS__", roles_js, 1)
-        .replace("__APP_EXTRA_JS__", extra_js, 1)
-        .replace("__APP_VIEWS_JS__", views_js, 1)
-    )
+        out_html = out_html.replace(ph, text, 1)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(out_html, encoding="utf-8")
     role_summary = ""

@@ -446,4 +446,4 @@
   initHeader();
   recomputeSandbox();
   syncSandboxLabels();
-  switchTab(state.tab);
+  // Initial view render is triggered by initViewMode() in app_simple.js

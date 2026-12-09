@@ -307,6 +307,7 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
+__APP_SIMPLE_CSS__
   </style>
 </head>
 <body>
@@ -322,7 +323,14 @@
         <h1>Just Volleyball Stats</h1>
       </div>
 
-      <nav class="nav-tabs" role="tablist" aria-label="Dashboard sections">
+      <nav id="nav-tabs-simple" class="nav-tabs" role="tablist" aria-label="Simple dashboard sections">
+        <button class="tab-btn" role="tab" aria-selected="true" data-simple-tab="home">Home</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="player">Player Card</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="roles">Role Leaders</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="compare">Head-to-Head</button>
+      </nav>
+
+      <nav id="nav-tabs-advanced" class="nav-tabs hidden" role="tablist" aria-label="Dashboard sections">
         <button class="tab-btn" role="tab" aria-selected="true" data-tab="scatter">Overview</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="spiker">Spiker</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="setter">Setter</button>
@@ -334,7 +342,11 @@
       </nav>
 
       <div class="nav-utils">
-        <button id="open-glossary" type="button" class="btn btn-sm btn-ghost" title="Open searchable metric glossary">Glossary</button>
+        <div id="mode-toggle" class="seg-control mode-switch" role="group" aria-label="View mode">
+          <button id="mode-btn-simple" type="button" class="seg-btn is-active" aria-pressed="true" title="Streamlined player summary view">Simple</button>
+          <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">Advanced</button>
+        </div>
+        <button id="open-glossary" type="button" class="btn btn-sm btn-ghost hidden" title="Open searchable metric glossary">Glossary</button>
         <button id="theme-toggle" type="button" class="btn btn-sm" title="Switch color theme" aria-label="Switch color theme"></button>
       </div>
     </div>
@@ -366,6 +378,51 @@
       <p id="hdr-sub" class="muted tabnum"></p>
     </div>
 
+    <!-- SIMPLE MODE WORKSPACE (NEW DEFAULT) -->
+    <div id="simple-root" class="simple-root">
+      <section id="simple-home" class="simple-panel">
+        <div id="s-home-kpis" class="ledger ledger-4"></div>
+        <div class="grid-12">
+          <div class="panel col-7">
+            <div class="between">
+              <h2>Top players</h2>
+              <div class="seg-control" role="group" aria-label="Leaderboard ranking"><button id="s-lb-impact-btn" type="button" class="seg-btn is-active" aria-pressed="true">Overall Impact</button><button id="s-lb-mmr-btn" type="button" class="seg-btn" aria-pressed="false">All Players</button></div>
+            </div>
+            <span id="s-lb-note" class="muted"></span><div id="s-lb-list" class="s-row-list"></div><div id="s-lb-more-wrap"></div>
+          </div>
+          <div class="col-5" style="display:flex;flex-direction:column;gap:16px;">
+            <div class="panel"><h2>Top 3 by role</h2><div id="s-skill-leaders" class="s-podium-list"></div></div>
+            <div class="panel"><h2>Recent matches</h2><div id="s-recent-matches" class="s-row-list"></div></div>
+          </div>
+        </div>
+        <div id="s-home-upsell"></div>
+      </section>
+      <section id="simple-player" class="simple-panel hidden">
+        <div class="panel"><div class="s-player-head-row"><div id="s-player-head" style="flex:1 1 280px;"></div><div class="s-player-controls"><select id="s-player-select" aria-label="Select player card"></select><button id="s-player-cmp-btn" type="button" class="btn btn-sm">Compare</button><button id="s-player-adv-link" type="button" class="quick-link">Full profile</button></div></div></div>
+        <div id="s-player-kpis" class="ledger ledger-4"></div>
+        <div class="grid-2"><div class="panel"><h3>What they're best at</h3><div id="s-player-skills" class="s-skill-list"></div></div><div class="panel"><h3>Highlight stats</h3><div id="s-player-highlights"></div></div></div>
+        <div class="panel"><div class="between"><h3>Recent matches</h3><span class="muted">Click any match for rosters and standouts</span></div><div id="s-player-matches"></div></div>
+        <div id="s-player-upsell"></div>
+      </section>
+      <section id="simple-roles" class="simple-panel hidden">
+        <div class="panel">
+          <div class="between"><h2>Role leaders</h2><div id="s-role-tabs" class="seg-control" role="group" aria-label="Role filter"><button type="button" class="seg-btn is-active" data-srole="spiker" aria-pressed="true">Spiker</button><button type="button" class="seg-btn" data-srole="setter" aria-pressed="false">Setter</button><button type="button" class="seg-btn" data-srole="libero" aria-pressed="false">Libero</button><button type="button" class="seg-btn" data-srole="srv" aria-pressed="false">Server</button><button type="button" class="seg-btn" data-srole="blk" aria-pressed="false">Blocker</button></div></div>
+          <div class="between"><span id="s-role-desc" class="muted prose"></span><div class="row"><span id="s-role-count" class="muted tabnum"></span><input id="s-role-search" type="text" placeholder="Filter by name..." aria-label="Filter role leaders" /></div></div>
+          <div id="s-role-list" class="s-row-list"></div><div id="s-role-more-wrap"></div>
+        </div>
+        <div id="s-roles-upsell"></div>
+      </section>
+      <section id="simple-compare" class="simple-panel hidden">
+        <div class="panel">
+          <div class="between"><h2>Head-to-head comparison</h2><div class="row"><select id="s-cmp-a" aria-label="First player"></select><button id="s-cmp-swap" type="button" class="btn btn-sm">Swap</button><select id="s-cmp-b" aria-label="Second player"></select></div></div>
+          <div id="s-cmp-quick" class="quick-links"></div><div id="s-cmp-summary" style="display:flex;flex-direction:column;gap:12px;"></div>
+        </div>
+        <div class="panel"><h3>Skill &amp; rating breakdown</h3><div id="s-cmp-bars"></div></div>
+        <div id="s-cmp-upsell"></div>
+      </section>
+    </div>
+
+    <div id="advanced-root" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
     <!-- TAB 1: OVERVIEW & FORMULA SANDBOX -->
     <section id="tab-scatter" class="tab-panel" style="display:flex;flex-direction:column;gap:16px;">
       <div id="kpi-strip" class="ledger ledger-4"></div>
@@ -870,6 +927,7 @@
         </div>
       </div>
     </section>
+    </div>
 
     <footer class="site-footer">
       <span id="footer-meta" class="tabnum"></span>
@@ -900,6 +958,7 @@ __APP_CORE_JS__
 __APP_ROLES_JS__
 __APP_EXTRA_JS__
 __APP_VIEWS_JS__
+__APP_SIMPLE_JS__
   </script>
 </body>
 </html>
