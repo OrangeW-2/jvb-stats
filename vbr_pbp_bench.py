@@ -257,8 +257,9 @@ def gate2_roundtrip(zip_path: pathlib.Path) -> int:
 
     ok = True
     with zipfile.ZipFile(zip_path, "r") as zf:
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        entries = json.loads(zf.read("replays/vbr_replays.json").decode("utf-8"))
+        by_norm = {n.replace("\\", "/"): n for n in zf.namelist()}
+        manifest = json.loads(zf.read(by_norm["manifest.json"]).decode("utf-8"))
+        entries = json.loads(zf.read(by_norm["replays/vbr_replays.json"]).decode("utf-8"))
     counts = manifest.get("counts", {})
     version = str(manifest.get("collector_version"))
     errors = list(manifest.get("errors") or [])

@@ -23,11 +23,11 @@ if (-not (Test-Path -LiteralPath $appDataRoot)) {
     exit 1
 }
 
-Add-Type -AssemblyName System.Web.Extensions, System.IO.Compression, System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Web.Extensions, System.IO.Compression
 $refAssemblies = @(
     ([System.Web.Script.Serialization.JavaScriptSerializer].Assembly.Location),
     ([System.IO.Compression.CompressionLevel].Assembly.Location),
-    ([System.IO.Compression.ZipFile].Assembly.Location)
+    ([System.IO.Compression.ZipArchive].Assembly.Location)
 )
 
 $csCode = @'
@@ -672,7 +672,24 @@ public static class JvCollector {
 
     public static void BuildZip(string stageDir, string zipPath) {
         if (File.Exists(zipPath)) File.Delete(zipPath);
-        ZipFile.CreateFromDirectory(stageDir, zipPath, CompressionLevel.Optimal, false, Utf8NoBom);
+        string root = Path.GetFullPath(stageDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string[] files = Directory.GetFiles(stageDir, "*", SearchOption.AllDirectories);
+        Array.Sort(files, StringComparer.Ordinal);
+        using (var fs = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var za = new ZipArchive(fs, ZipArchiveMode.Create, false, Utf8NoBom)) {
+            foreach (string fp in files) {
+                string rel = Path.GetFullPath(fp).Substring(root.Length).Replace('\\', '/');
+                ZipArchiveEntry entry = za.CreateEntry(rel, CompressionLevel.Optimal);
+                DateTime utc = File.GetLastWriteTimeUtc(fp);
+                if (utc.Year >= 1980 && utc.Year <= 2107) {
+                    entry.LastWriteTime = new DateTimeOffset(utc, TimeSpan.Zero);
+                }
+                using (var src = File.OpenRead(fp))
+                using (var dst = entry.Open()) {
+                    src.CopyTo(dst);
+                }
+            }
+        }
     }
 }
 '@

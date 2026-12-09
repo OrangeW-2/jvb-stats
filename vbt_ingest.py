@@ -549,10 +549,11 @@ def _collect_vbr_pbp_rallies(
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
-                    if "replays/vbr_replays.json" not in zf.namelist():
+                    vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
+                    if vbr_nm is None:
                         continue
                     raw_vbr = r2_sync.read_zip_member_limited(
-                        zf, "replays/vbr_replays.json", r2_sync.MAX_ZIP_VBR_JSON_BYTES
+                        zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES
                     )
                     entries = json.loads(raw_vbr.decode("utf-8"))
             except Exception:
@@ -660,9 +661,10 @@ def extract_pbp_rallies(
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
                     for info in zf.infolist():
-                        if info.is_dir():
+                        norm = info.filename.replace("\\", "/")
+                        if info.is_dir() or norm.endswith("/"):
                             continue
-                        nm_low = info.filename.lower()
+                        nm_low = norm.lower()
                         if nm_low.endswith(".vbtsess") and zstd is not None:
                             try:
                                 raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
@@ -672,7 +674,7 @@ def extract_pbp_rallies(
                                 hdr, evs = res
                                 stats["zip_vbtsess_files"] += 1
                                 seed = hdr.get("meta", {}).get("match_seed")
-                                fname = pathlib.PurePosixPath(info.filename).name
+                                fname = pathlib.PurePosixPath(norm).name
                                 dedup_key = f"seed_{seed}" if seed is not None else f"file_{fname}"
                                 zts = dt.datetime(*info.date_time).timestamp()
                                 re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")

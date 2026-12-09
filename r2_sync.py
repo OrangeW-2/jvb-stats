@@ -59,6 +59,28 @@ def read_zip_member_limited(zf: zipfile.ZipFile, name: str, max_bytes: int) -> b
     return data
 
 
+def iter_zip_profile_members(zf: zipfile.ZipFile) -> list[str]:
+    """Return raw ZIP member names for profile files, normalizing Windows backslashes for POSIX."""
+    items: list[tuple[bool, bool, str, str]] = []
+    for n in zf.namelist():
+        norm = n.replace("\\", "/")
+        if norm.endswith("/"):
+            continue
+        pp = pathlib.PurePosixPath(norm)
+        if ("data" in pp.parts[:-1] or "save_backups" in pp.parts[:-1]) and "profiles" in pp.name.lower():
+            items.append(("data" in pp.parts[:-1], pp.name == "profiles.json", norm, n))
+    items.sort()
+    return [raw for _, _, _, raw in items]
+
+
+def find_zip_member(zf: zipfile.ZipFile, target_posix: str) -> str | None:
+    """Find the raw ZIP member name matching a forward-slash path across Windows and POSIX zips."""
+    for n in zf.namelist():
+        if n.replace("\\", "/") == target_posix:
+            return n
+    return None
+
+
 def read_gzip_bytes_limited(raw: bytes, max_bytes: int = MAX_GZIP_DECOMP_BYTES) -> bytes:
     """Decompress gzip bytes up to max_bytes, raising ValueError on bomb expansion."""
     with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gf:
@@ -636,45 +658,37 @@ def merge_submissions_into_corpus(
         low = bp.name.lower()
         if low.endswith(".zip"):
             with zipfile.ZipFile(bp, "r") as zf:
-                names = sorted(
-                    n for n in zf.namelist()
-                    if not n.endswith("/")
-                    and (
-                        "data" in pathlib.PurePosixPath(n).parts[:-1]
-                        or "save_backups" in pathlib.PurePosixPath(n).parts[:-1]
-                    )
-                    and "profiles" in pathlib.PurePosixPath(n).name.lower()
-                )
-                names.sort(
-                    key=lambda n: (
-                        "data" in pathlib.PurePosixPath(n).parts[:-1],
-                        pathlib.PurePosixPath(n).name == "profiles.json",
-                        n,
-                    )
-                )
-                for nm in names:
+                zip_records = 0
+                for nm in iter_zip_profile_members(zf):
                     raw_prof = read_zip_member_limited(zf, nm, MAX_ZIP_PROFILE_BYTES)
                     blob = json.loads(raw_prof.decode("utf-8"))
                     if not isinstance(blob, dict):
                         raise ValueError(f"Expected JSON object in {nm}")
                     add_profile_blob(blob)
-                if "replays/vbr_replays.json" in zf.namelist():
-                    raw_vbr = read_zip_member_limited(zf, "replays/vbr_replays.json", MAX_ZIP_VBR_JSON_BYTES)
+                    zip_records += 1
+                vbr_nm = find_zip_member(zf, "replays/vbr_replays.json")
+                if vbr_nm is not None:
+                    raw_vbr = read_zip_member_limited(zf, vbr_nm, MAX_ZIP_VBR_JSON_BYTES)
                     entries = json.loads(raw_vbr.decode("utf-8"))
                     if not isinstance(entries, list):
                         raise ValueError("Expected JSON array in replays/vbr_replays.json")
                     for item in entries:
                         if isinstance(item, dict):
                             add_vbr_item(item, f"{bp.name}.vbr")
+                            zip_records += 1
                 for nm in sorted(zf.namelist()):
-                    nm_low = nm.lower()
-                    if not nm.endswith("/") and "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
+                    norm = nm.replace("\\", "/")
+                    nm_low = norm.lower()
+                    if not norm.endswith("/") and "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
                         raw = read_zip_member_limited(zf, nm, MAX_ZIP_PBP_BYTES)
                         if nm_low.endswith(".gz"):
                             raw = read_gzip_bytes_limited(raw, MAX_ZIP_PBP_BYTES)
                         doc = json.loads(raw.decode("utf-8"))
                         if isinstance(doc, dict) and isinstance(doc.get("rallies"), list):
                             merge_pbp_list(doc["rallies"])
+                            zip_records += len(doc["rallies"])
+                if zip_records == 0:
+                    raise ValueError(f"ZIP bundle {bp.name} yielded zero readable profiles, replays, or PBP rallies")
         elif low.endswith(".json.gz"):
             doc = json.loads(read_gzip_bytes_limited(bp.read_bytes(), MAX_GZIP_DECOMP_BYTES).decode("utf-8"))
             if not isinstance(doc, dict):
@@ -915,9 +929,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
         raise AssertionError(f"Full 17-digit SteamID64 found in SITE_DATA of {html_path}")
     site_data = json.loads(raw_json)
     meta = site_data["meta"]
-    for req_key in ("mmr_matches", "mmr_players", "pbp_rallies"):
-        if int(meta.get(req_key, 0)) <= 0:
-            raise AssertionError(f"Expected meta.{req_key} > 0, got {meta.get(req_key)}")
+    min_floors = {"mmr_matches": 300, "mmr_players": 800, "box_matches": 200, "pbp_rallies": 10000}
+    for req_key, floor in min_floors.items():
+        if int(meta.get(req_key, 0)) < floor:
+            raise AssertionError(f"Expected meta.{req_key} >= {floor}, got {meta.get(req_key)}")
 
     rmeta = (site_data.get("roles") or {}).get("meta") or {}
     deltas: dict[str, float] = {}

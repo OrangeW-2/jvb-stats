@@ -292,25 +292,7 @@ def discover_profile_blobs(
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
-                    names = sorted(
-                        n
-                        for n in zf.namelist()
-                        if not n.endswith("/")
-                        and (
-                            "data" in pathlib.PurePosixPath(n).parts[:-1]
-                            or "save_backups" in pathlib.PurePosixPath(n).parts[:-1]
-                        )
-                        and "profiles" in pathlib.PurePosixPath(n).name
-                    )
-                    # Process older/backups first so newer profiles.json wins tiebreaks
-                    names.sort(
-                        key=lambda n: (
-                            "data" in pathlib.PurePosixPath(n).parts[:-1],
-                            pathlib.PurePosixPath(n).name == "profiles.json",
-                            n,
-                        )
-                    )
-                    for nm in names:
+                    for nm in r2_sync.iter_zip_profile_members(zf):
                         try:
                             raw_prof = r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES)
                             blobs.append((f"{zp.name}:{nm}", json.loads(raw_prof.decode("utf-8"))))
@@ -833,8 +815,9 @@ def load_vbr_matches(
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
-                    if "replays/vbr_replays.json" in zf.namelist():
-                        entries = json.loads(r2_sync.read_zip_member_limited(zf, "replays/vbr_replays.json", r2_sync.MAX_ZIP_VBR_JSON_BYTES).decode("utf-8"))
+                    vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
+                    if vbr_nm is not None:
+                        entries = json.loads(r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES).decode("utf-8"))
                         for item in entries:
                             stats["total_entries"] += 1
                             mt = item.get("mtime_utc", "")
@@ -856,7 +839,7 @@ def load_vbr_matches(
                             if rec:
                                 records.append(rec)
                     else:
-                        for nm in sorted(n for n in zf.namelist() if n.lower().endswith(".vbr") and not n.endswith("/")):
+                        for nm in sorted(n for n in zf.namelist() if n.lower().endswith(".vbr") and not n.replace("\\", "/").endswith("/")):
                             stats["total_entries"] += 1
                             info = zf.getinfo(nm)
                             mt_ts = dt.datetime(*info.date_time).timestamp()
