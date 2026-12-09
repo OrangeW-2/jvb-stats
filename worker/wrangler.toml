@@ -4,6 +4,9 @@ compatibility_date = "2025-12-01"
 
 [vars]
 ALLOWED_ORIGIN = "https://orangew-2.github.io"
+GITHUB_REPO = "OrangeW-2/jvb-stats"
+GITHUB_WORKFLOW = "rebuild.yml"
+GITHUB_REF = "main"
 
 [[r2_buckets]]
 binding = "UPLOADS"

@@ -4,6 +4,10 @@ const MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const ALLOWED_COLLECTOR_VERSIONS = new Set(["1.0", "1.1"]);
 const STEAM_ID_RE = /^7656119\d{10}$/;
+const DISPATCH_STATE_KEY = "meta/dispatch_state.json";
+const DISPATCH_WINDOW_MS = 60 * 60 * 1000;
+const MAX_DISPATCHES_PER_HOUR = 8;
+const DISPATCH_TIMEOUT_MS = 4000;
 
 const isPlainObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -309,6 +313,70 @@ async function notifyDiscord(env, info) {
   } catch (_) {}
 }
 
+export async function triggerRebuild(env, fetchImpl = fetch, nowMs = Date.now()) {
+  const token = String(env.GITHUB_DISPATCH_TOKEN || "").trim();
+  const repo = String(env.GITHUB_REPO || "").trim();
+  const workflow = String(env.GITHUB_WORKFLOW || "").trim();
+  if (!token || !repo || !workflow) {
+    return { triggered: false, reason: "unconfigured" };
+  }
+
+  let recent = [];
+  if (env.UPLOADS && typeof env.UPLOADS.get === "function") {
+    try {
+      const obj = await env.UPLOADS.get(DISPATCH_STATE_KEY);
+      if (obj) {
+        const parsed = await obj.json();
+        if (parsed && Array.isArray(parsed.timestamps)) {
+          recent = parsed.timestamps.filter(
+            ts => typeof ts === "number" && Number.isFinite(ts) && ts > nowMs - DISPATCH_WINDOW_MS && ts <= nowMs + 60000
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (recent.length >= MAX_DISPATCHES_PER_HOUR) {
+    return { triggered: false, reason: "hourly_cap" };
+  }
+
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`;
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "jvb-upload-worker/1.1",
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ ref: env.GITHUB_REF || "main" }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS)
+    });
+  } catch (err) {
+    console.error("GitHub workflow_dispatch error:", err && err.message ? err.message : String(err));
+    return { triggered: false, reason: "network_error" };
+  }
+
+  if (!res || !res.ok) {
+    console.error("GitHub workflow_dispatch failed:", res ? res.status : "no_response");
+    return { triggered: false, reason: `http_${res ? res.status : 0}` };
+  }
+
+  if (env.UPLOADS && typeof env.UPLOADS.put === "function") {
+    try {
+      await env.UPLOADS.put(
+        DISPATCH_STATE_KEY,
+        JSON.stringify({ timestamps: [...recent, nowMs] }),
+        { httpMetadata: { contentType: "application/json" } }
+      );
+    } catch (_) {}
+  }
+  return { triggered: true };
+}
+
 export default {
   async fetch(req, env, ctx) {
     const origin = req.headers.get("Origin");
@@ -360,6 +428,7 @@ export default {
       }
     });
     await env.UPLOADS.put(dedupeKey, new Uint8Array(0), { customMetadata: { key } });
+    const dispatch = await triggerRebuild(env);
 
     if (env.DISCORD_WEBHOOK_URL) {
       ctx.waitUntil(notifyDiscord(env, { ...valid, key, bytes: bodyRes.bytes.byteLength }));
@@ -371,7 +440,8 @@ export default {
       player_name: valid.playerName,
       replays: valid.replayCount,
       profiles: valid.profileCount,
-      bytes: bodyRes.bytes.byteLength
+      bytes: bodyRes.bytes.byteLength,
+      rebuild_triggered: dispatch.triggered
     }, 201, env);
   }
 };

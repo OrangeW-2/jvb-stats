@@ -699,8 +699,11 @@
     if (res.ok && body.duplicate) {
       setStatus("This exact bundle was already uploaded. No new data to add.", "ok");
     } else if (res.ok) {
+      const rebuildNote = body.rebuild_triggered
+        ? "A site rebuild has been triggered (usually live in ~2 minutes)."
+        : "The site rebuilds automatically every 4 hours.";
       setStatus(
-        `Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). The site rebuilds automatically every 4 hours.`,
+        `Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). ${rebuildNote}`,
         "ok"
       );
     } else {

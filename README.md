@@ -6,7 +6,7 @@ Live site: https://orangew-2.github.io/jvb-stats/
 
 ## Submitting Player Data
 
-The live site rebuilds automatically from uploaded bundles every 4 hours.
+The live site triggers an automatic rebuild on each new upload (usually live in ~2 minutes, capped at 8 auto-rebuilds per hour) and falls back to a scheduled rebuild every 4 hours.
 
 **Option 1 (browser folder upload):**
 
@@ -62,6 +62,6 @@ python r2_sync.py verify --html index.html
 
 ## Upload Worker and CI Pipeline
 
-- `worker/index.js`: Cloudflare Worker that validates uploaded `.zip` bundles (`<= 15 MB`, path allowlist, `manifest.json` checks, SHA-256 deduplication) and stores them in R2 under `submissions/`.
+- `worker/index.js`: Cloudflare Worker that validates uploaded `.zip` bundles (`<= 15 MB`, path allowlist, `manifest.json` checks, SHA-256 deduplication), stores them in R2 under `submissions/`, and triggers `.github/workflows/rebuild.yml` via `GITHUB_DISPATCH_TOKEN` (capped at 8/hour via `meta/dispatch_state.json`).
 - `r2_sync.py`: seeds baseline data (`seed`), pulls `baseline/`, `corpus/community_corpus.json.gz`, and pending `submissions/` (`pull`), compacts processed uploads into `corpus/community_corpus.json.gz` (`compact`), and runs post-build checks (`verify`).
-- `.github/workflows/rebuild.yml`: runs on push to `main`, every 4 hours, or manual dispatch to pull from R2, build `_site/index.html`, run `r2_sync.py verify`, compact new uploads, and deploy to GitHub Pages.
+- `.github/workflows/rebuild.yml`: runs on push to `main`, Worker upload dispatch, 4-hour fallback schedule, or manual dispatch to pull from R2, build `_site/index.html`, run `r2_sync.py verify`, compact new uploads, and deploy to GitHub Pages.
