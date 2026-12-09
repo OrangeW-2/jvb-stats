@@ -31,7 +31,7 @@ python build_site.py --no-local
 
 Option 1 (script):
 
-Run `collect_just_volleyball_data.bat` on Windows to package a player's Just Volleyball data into a `.zip`, then drop the `.zip` into `submissions/` and rebuild.
+Run `collect_just_volleyball_data.bat` on Windows to package a player's Just Volleyball data into a `.zip`, then drop the `.zip` into OrangeW's DMs.
 
 Option 2 (manual):
 
