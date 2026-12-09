@@ -312,7 +312,8 @@ def discover_profile_blobs(
                     )
                     for nm in names:
                         try:
-                            blobs.append((f"{zp.name}:{nm}", json.loads(zf.read(nm).decode("utf-8"))))
+                            raw_prof = r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES)
+                            blobs.append((f"{zp.name}:{nm}", json.loads(raw_prof.decode("utf-8"))))
                         except Exception:
                             continue
             except Exception:
@@ -374,7 +375,7 @@ def resolve_player_key(
 ) -> tuple[str, str]:
     base_name, has_cpu_sfx = strip_cpu_suffix(raw_name.strip())
     if sid and sid != "0":
-        disp = sid_latest_name.get(sid, base_name or sid)
+        disp = sid_latest_name.get(sid, base_name or f"Player …{sid[-4:]}")
         return f"SID::{sid}", disp
     if is_bot or (has_cpu_sfx and not sid):
         return CPU_KEY, "[CPU]"
@@ -833,7 +834,7 @@ def load_vbr_matches(
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
                     if "replays/vbr_replays.json" in zf.namelist():
-                        entries = json.loads(zf.read("replays/vbr_replays.json").decode("utf-8"))
+                        entries = json.loads(r2_sync.read_zip_member_limited(zf, "replays/vbr_replays.json", r2_sync.MAX_ZIP_VBR_JSON_BYTES).decode("utf-8"))
                         for item in entries:
                             stats["total_entries"] += 1
                             mt = item.get("mtime_utc", "")
@@ -859,7 +860,7 @@ def load_vbr_matches(
                             stats["total_entries"] += 1
                             info = zf.getinfo(nm)
                             mt_ts = dt.datetime(*info.date_time).timestamp()
-                            meta, slots, events = read_vbr_meta_slots_events(zf.read(nm), keep_event_kinds=VBR_KEEP_EVENTS)
+                            meta, slots, events = read_vbr_meta_slots_events(r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_VBR_RAW_BYTES), keep_event_kinds=VBR_KEEP_EVENTS)
                             rec, st = match_from_vbr_parsed(
                                 f"{zp.name}:{nm}", mt_ts, meta, slots, events, sid_latest_name, name_to_sid
                             )

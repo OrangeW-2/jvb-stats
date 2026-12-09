@@ -8,9 +8,7 @@ import argparse
 import datetime as dt
 import json
 import math
-import os
-import pathlib
-import sys
+import os, pathlib, re, sys
 from collections import Counter, defaultdict
 
 for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -51,6 +49,10 @@ SPLIT_RAPM_ALPHA = 40.0
 
 def short_id(key: str) -> str:
     return "…" + key.split("::", 1)[1][-4:] if key.startswith("SID::") else "unlinked"
+
+
+def _safe_display_name(key: str) -> str:
+    return f"Player …{key[-4:]}" if key.startswith("SID::") else key.split("::", 1)[-1]
 
 
 def r2(v) -> float:
@@ -722,7 +724,7 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         rows_out.append({
             "key": pk,
             "is_qual": is_qual,
-            "name": mm.get("name") or display_names.get(pk) or pk.split("::", 1)[-1],
+            "name": mm.get("name") or display_names.get(pk) or _safe_display_name(pk),
             "sid4": short_id(pk),
             "arch": arch,
             "vpm": r2(vpm), "o_vpm": r2(ovpm), "d_vpm": r2(dvpm), "v_eff": r2(veff),
@@ -785,7 +787,7 @@ def build_site(
     for m in matches:
         for k in m.team_a + m.team_b:
             if k not in display_names:
-                display_names[k] = k.split("::", 1)[-1]
+                display_names[k] = _safe_display_name(k)
 
     all_keys = sorted({p for m in matches for p in (m.team_a + m.team_b)})
     human_keys = [p for p in all_keys if p != CPU_KEY]
@@ -862,6 +864,11 @@ def build_site(
         if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
     ]
     rallies.sort(key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
+    for r in rallies:
+        for c in r.get("contacts") or []:
+            ck, cn = c.get("key"), str(c.get("name") or "").strip()
+            if ck and cn and not re.fullmatch(r"7656119\d{10}", cn) and (ck not in display_names or display_names[ck] == _safe_display_name(ck)):
+                display_names[ck] = cn
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 
     pbp_res = (
@@ -946,7 +953,7 @@ def build_site(
     template_path = SITE_DIR / "template.html"
     tpl = template_path.read_text(encoding="utf-8")
     assets = [
-        ("__SITE_DATA_JSON__", json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))),
+        ("__SITE_DATA_JSON__", json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026").replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")),
         ("__APP_SIMPLE_CSS__", (SITE_DIR / "app_simple.css").read_text(encoding="utf-8")),
         ("__APP_CORE_JS__", (SITE_DIR / "app_core.js").read_text(encoding="utf-8")),
         ("__APP_ROLES_JS__", (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")),

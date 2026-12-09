@@ -322,6 +322,7 @@ def _clean_rally(r: dict) -> dict:
         "team_neg": list(r.get("team_neg", [])),
         "winner_side": int(r["winner_side"]),
         "reason": r.get("reason", ""),
+        "src": r.get("src", "vbtsess"),
         "contacts": [
             {
                 "key": c.get("key"),
@@ -375,6 +376,14 @@ def _session_key(r: dict) -> str:
     return f"seed:{seed}" if seed is not None else f"file:{r['session']}"
 
 
+def _session_rank(rs: list[dict]) -> tuple[int, int]:
+    """True `.vbtsess` PBP always outranks `.vbr`-reconstructed PBP for one seed."""
+    if not rs:
+        return (-1, 0)
+    is_vbt = 1 if rs[0].get("src", "vbtsess") == "vbtsess" else 0
+    return (is_vbt, len(rs))
+
+
 def _merge_rallies_by_session(archived: list[dict], live: list[dict]) -> list[dict]:
     arch_by_sess: dict[str, list[dict]] = defaultdict(list)
     live_by_sess: dict[str, list[dict]] = defaultdict(list)
@@ -387,7 +396,7 @@ def _merge_rallies_by_session(archived: list[dict], live: list[dict]) -> list[di
     for sk in sorted(set(arch_by_sess) | set(live_by_sess)):
         a_rs = arch_by_sess.get(sk, [])
         l_rs = live_by_sess.get(sk, [])
-        chosen = l_rs if len(l_rs) >= len(a_rs) else a_rs
+        chosen = l_rs if _session_rank(l_rs) >= _session_rank(a_rs) else a_rs
         merged.extend(chosen)
     merged.sort(key=lambda r: (r["session"], r["rally_id"]))
     return merged
@@ -502,6 +511,122 @@ def _parse_session_rallies(
     return out, contact_ok, contact_mismatch
 
 
+def _vbr_entry_ts(item: dict) -> float:
+    mt = str(item.get("mtime_utc") or "")
+    try:
+        return dt.datetime.fromisoformat(mt.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _collect_vbr_pbp_rallies(
+    local_root: pathlib.Path | None,
+    include_local: bool,
+    submissions_dir: pathlib.Path | None,
+    sid_latest: dict[str, str],
+    name_to_sid: dict[str, str],
+    covered_seeds: set,
+    archived_seeds: set,
+    stats: Counter,
+) -> list[dict]:
+    """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
+
+    Reads `replays/vbr_replays.json` from collector `v1.1` submissions and, when
+    local data is enabled, local `.vbr` replays whose seed has no true
+    `.vbtsess` PBP. Duplicate copies of one `match_seed` keep the longest
+    reconstruction.
+    """
+    import vbr_pbp
+
+    best: dict[tuple, list[dict]] = {}
+
+    def keep(key: tuple, rallies: list[dict]) -> None:
+        prev = best.get(key)
+        if prev is None or len(rallies) > len(prev):
+            best[key] = rallies
+
+    if submissions_dir and submissions_dir.exists():
+        for zp in sorted(submissions_dir.glob("*.zip")):
+            try:
+                with zipfile.ZipFile(zp, "r") as zf:
+                    if "replays/vbr_replays.json" not in zf.namelist():
+                        continue
+                    raw_vbr = r2_sync.read_zip_member_limited(
+                        zf, "replays/vbr_replays.json", r2_sync.MAX_ZIP_VBR_JSON_BYTES
+                    )
+                    entries = json.loads(raw_vbr.decode("utf-8"))
+            except Exception:
+                stats["zip_vbr_read_errors"] += 1
+                continue
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                meta = item.get("meta") or {}
+                seed = meta.get("match_seed")
+                if seed is not None and seed in covered_seeds:
+                    stats["vbr_skipped_vbtsess"] += 1
+                    continue
+                name = str(item.get("file") or f"{zp.name}.vbr")
+                try:
+                    rallies, _ = vbr_pbp.reconstruct_with_stats(
+                        name, _vbr_entry_ts(item), meta,
+                        item.get("slots") or [], item.get("events") or [],
+                        sid_latest, name_to_sid,
+                    )
+                except Exception:
+                    stats["vbr_reconstruct_errors"] += 1
+                    continue
+                stats["zip_vbr_replays"] += 1
+                keep(("seed", seed) if seed is not None else ("file", zp.name, name), rallies)
+
+    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir):
+        seed = meta.get("match_seed")
+        if seed is not None and (seed in covered_seeds or seed in archived_seeds):
+            stats["vbr_skipped_vbtsess"] += 1
+            continue
+        vbr_name = src_id.split(":", 1)[1] if ":" in src_id else src_id
+        try:
+            rallies, _ = vbr_pbp.reconstruct_with_stats(
+                vbr_name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
+            )
+        except Exception:
+            stats["vbr_reconstruct_errors"] += 1
+            continue
+        stats["json_gz_vbr_replays"] += 1
+        keep(("seed", seed) if seed is not None else ("file", src_id), rallies)
+
+    if include_local and local_root and (local_root / "replays").exists():
+        for path in sorted((local_root / "replays").glob("*.vbr")):
+            stats["local_vbr_scanned"] += 1
+            try:
+                meta, _, _ = _ing.read_vbr_file_meta_slots_events(path, keep_event_kinds={"point"})
+            except Exception:
+                stats["vbr_read_errors"] += 1
+                continue
+            seed = meta.get("match_seed")
+            if seed is not None and (seed in covered_seeds or seed in archived_seeds):
+                stats["local_vbr_skipped_covered"] += 1
+                continue
+            try:
+                meta, slots, events = _ing.read_vbr_file_meta_slots_events(
+                    path, keep_event_kinds=set(vbr_pbp.PBP_EVENT_KINDS)
+                )
+                rallies, _ = vbr_pbp.reconstruct_with_stats(
+                    path.name, path.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid
+                )
+            except Exception:
+                stats["vbr_read_errors"] += 1
+                continue
+            keep(("seed", seed) if seed is not None else ("file", path.name), rallies)
+
+    out: list[dict] = []
+    for rallies in best.values():
+        out.extend(rallies)
+    stats["vbr_pbp_replays"] += len(best)
+    stats["vbr_pbp_rallies"] += len(out)
+    return out
+
+
 def extract_pbp_rallies(
     local_root: pathlib.Path | None,
     include_local: bool,
@@ -540,7 +665,7 @@ def extract_pbp_rallies(
                         nm_low = info.filename.lower()
                         if nm_low.endswith(".vbtsess") and zstd is not None:
                             try:
-                                raw = zf.read(info.filename)
+                                raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
                                 res = _read_vbtsess_stream(io.BytesIO(raw))
                                 if res is None:
                                     continue
@@ -556,9 +681,10 @@ def extract_pbp_rallies(
                                 continue
                         elif "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
                             try:
-                                raw = zf.read(info.filename)
-                                text = gzip.decompress(raw).decode("utf-8") if nm_low.endswith(".gz") else raw.decode("utf-8")
-                                doc = json.loads(text)
+                                raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
+                                if nm_low.endswith(".gz"):
+                                    raw = r2_sync.read_gzip_bytes_limited(raw, r2_sync.MAX_ZIP_PBP_BYTES)
+                                doc = json.loads(raw.decode("utf-8"))
                                 rs = doc.get("rallies", []) if isinstance(doc, dict) else []
                                 comm_rallies.extend(rs)
                                 stats["zip_pbp_json_files"] += 1
@@ -588,14 +714,27 @@ def extract_pbp_rallies(
     if checked and (contact_mismatch / checked) > 0.05:
         raise AssertionError(f"Contact side mismatch rate too high: {contact_mismatch}/{checked}")
 
+    archived: list[dict] = []
+    if archive_path is not None and archive_path.exists():
+        with gzip.open(archive_path, "rt", encoding="utf-8") as gf:
+            archived = json.load(gf).get("rallies", [])
+
+    vbtsess_seeds = {r.get("seed") for r in rallies_out if r.get("seed") is not None}
+    archived_vbt_seeds = {
+        r.get("seed") for r in archived
+        if r.get("seed") is not None and r.get("src", "vbtsess") == "vbtsess"
+    }
+    vbr_rallies = _collect_vbr_pbp_rallies(
+        local_root, include_local, submissions_dir, sid_latest, name_to_sid,
+        vbtsess_seeds, archived_vbt_seeds, stats,
+    )
+
     if comm_rallies:
         rallies_out = _merge_rallies_by_session(comm_rallies, rallies_out)
+    if vbr_rallies:
+        rallies_out = _merge_rallies_by_session(vbr_rallies, rallies_out)
 
     if archive_path is not None:
-        archived: list[dict] = []
-        if archive_path.exists():
-            with gzip.open(archive_path, "rt", encoding="utf-8") as gf:
-                archived = json.load(gf).get("rallies", [])
         arch_sess = {_session_key(r) for r in archived}
         stats["archived_sessions_loaded"] = len(arch_sess)
         merged = [_relink_rally(r, sid_latest, name_to_sid) for r in _merge_rallies_by_session(archived, rallies_out)]

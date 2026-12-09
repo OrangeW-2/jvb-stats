@@ -468,6 +468,32 @@ public static class JvCollector {
         }
     }
 
+    private static readonly string[] PbpSfx = new string[] {
+        "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"
+    };
+
+    private static double DblVal(object v) {
+        if (v == null) return 0.0;
+        try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); }
+        catch { return 0.0; }
+    }
+
+    private static double RoundD(double v, int digits) {
+        if (double.IsNaN(v) || double.IsInfinity(v)) return 0.0;
+        try {
+            return (double)Math.Round((decimal)v, digits, MidpointRounding.AwayFromZero);
+        } catch {
+            return Math.Round(v, digits, MidpointRounding.AwayFromZero);
+        }
+    }
+
+    private static Dictionary<string, object> CompactEv(double t, string kind) {
+        var ce = new Dictionary<string, object>(3);
+        ce["t"] = t;
+        ce["k"] = kind;
+        return ce;
+    }
+
     public static Dictionary<string, object> ExtractVbrSummary(string path) {
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         using (var br = new BinaryReader(fs)) {
@@ -482,7 +508,7 @@ public static class JvCollector {
                 throw new NotSupportedException("Unexpected GCPF compression mode " + cmode);
             }
             if (bsize == 0) throw new InvalidDataException("Zero GCPF block size");
-            int bc = (int)(((ulong)total + bsize - 1UL) / bsize);
+            int bc = (int)(total / bsize) + 1;
             uint[] csizes = new uint[bc];
             for (int i = 0; i < bc; i++) csizes[i] = br.ReadUInt32();
 
@@ -572,13 +598,12 @@ public static class JvCollector {
                         var ed = rawEvents[i] as IDictionary;
                         if (ed == null || !ed.Contains("k")) continue;
                         string kind = Convert.ToString(ed["k"], CultureInfo.InvariantCulture);
+                        double et = RoundD(DblVal(ed.Contains("t") ? ed["t"] : null), 4);
+                        var dd = ed.Contains("d") ? (ed["d"] as IDictionary) : null;
                         if (kind == "point") {
                             cleanEvents.Add(ed);
                         } else if (kind == "seat") {
-                            var ce = new Dictionary<string, object>(3);
-                            if (ed.Contains("t")) ce["t"] = ed["t"];
-                            ce["k"] = "seat";
-                            var dd = ed.Contains("d") ? (ed["d"] as IDictionary) : null;
+                            var ce = CompactEv(et, "seat");
                             if (dd != null) {
                                 var cd = new Dictionary<string, object>(dd.Count);
                                 foreach (DictionaryEntry dde in dd) {
@@ -588,6 +613,46 @@ public static class JvCollector {
                                 }
                                 ce["d"] = cd;
                             }
+                            cleanEvents.Add(ce);
+                        } else if (kind == "combo") {
+                            var cd = new Dictionary<string, object>(3);
+                            if (dd != null) {
+                                if (dd.Contains("s")) cd["s"] = dd["s"];
+                                if (dd.Contains("n")) cd["n"] = dd["n"];
+                                if (dd.Contains("f")) cd["f"] = dd["f"];
+                            }
+                            var ce = CompactEv(et, "combo");
+                            ce["d"] = cd;
+                            cleanEvents.Add(ce);
+                        } else if (kind == "burst") {
+                            var cd = new Dictionary<string, object>(2);
+                            if (dd != null) {
+                                if (dd.Contains("s")) cd["s"] = DblVal(dd["s"]);
+                                var vec = dd.Contains("d") ? dd["d"] as IList : null;
+                                if (vec != null && vec.Count > 1) cd["vy"] = DblVal(vec[1]);
+                            }
+                            var ce = CompactEv(et, "burst");
+                            ce["d"] = cd;
+                            cleanEvents.Add(ce);
+                        } else if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst" || kind == "shock") {
+                            cleanEvents.Add(CompactEv(et, kind));
+                        } else if (kind == "float") {
+                            string ft = dd != null && dd.Contains("t") ? Convert.ToString(dd["t"], CultureInfo.InvariantCulture) : "";
+                            if (ft != "block broken!") continue;
+                            var cd = new Dictionary<string, object>(2);
+                            cd["t"] = ft;
+                            if (dd.Contains("s")) cd["s"] = dd["s"];
+                            var ce = CompactEv(et, "float");
+                            ce["d"] = cd;
+                            cleanEvents.Add(ce);
+                        } else if (kind == "sfx") {
+                            string sn = dd != null && dd.Contains("n") ? Convert.ToString(dd["n"], CultureInfo.InvariantCulture) : "";
+                            if (Array.IndexOf(PbpSfx, sn) < 0) continue;
+                            var cd = new Dictionary<string, object>(2);
+                            cd["n"] = sn;
+                            if (sn == "spike" && dd.Contains("db")) cd["db"] = DblVal(dd["db"]);
+                            var ce = CompactEv(et, "sfx");
+                            ce["d"] = cd;
                             cleanEvents.Add(ce);
                         }
                     }
@@ -613,7 +678,7 @@ public static class JvCollector {
 '@
 
 Write-Host '======================================================'
-Write-Host '  Just Volleyball Data Collector (v1.0)'
+Write-Host '  Just Volleyball Data Collector (v1.1)'
 Write-Host '======================================================'
 Write-Host "Reading game data from: $appDataRoot"
 Write-Host 'Initializing helpers...'
@@ -764,7 +829,7 @@ try {
     Write-Host "  Saved $($counts.save_backups_saved) unique backup file(s) ($($counts.save_backups_deduped) duplicate/empty skipped)."
 
     # 3. Online .vbr replay summaries
-    Write-Host '[3/3] Extracting online replay metadata & point/seat events (.vbr)...'
+    Write-Host '[3/3] Extracting online replay metadata & contact events (.vbr)...'
     $replaysDir = Join-Path $appDataRoot 'replays'
     $vbrSummaries = New-Object 'System.Collections.Generic.List[object]'
     if (Test-Path -LiteralPath $replaysDir) {
@@ -793,7 +858,7 @@ try {
 
     # Write manifest.json
     $manifest = [ordered]@{
-        collector_version = '1.0'
+        collector_version = '1.1'
         collected_at_utc  = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
         player_name       = $playerName
         player_sid        = $playerSid
@@ -802,7 +867,8 @@ try {
             'chat logs removed from match_history and favorite_matches',
             'cosmetic avatar cfg removed from match players, replay slots, and seat events',
             'account bindings, seals, achievements, cosmetics, settings, and UI prefs excluded',
-            'Steam tokens, config files, crash/debug logs, and 3D replay pose frames excluded'
+            'Steam tokens, config files, crash/debug logs, and 3D replay pose frames excluded',
+            'replay events restricted to contacts (no 3D ball positions or pose frames)'
         )
         errors            = @($errorsList)
     }

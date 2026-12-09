@@ -424,10 +424,101 @@
   glossaryModal.addEventListener("click", e => { if (e.target === glossaryModal) glossaryModal.classList.add("hidden"); });
   glossarySearch.addEventListener("input", e => renderGlossary(e.target.value));
 
+  const UPLOAD_ENDPOINT = "https://jvb-upload.jvb-stats.workers.dev/upload";
+  const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
   const uploadModal = document.getElementById("upload-modal");
+  const uploadDrop = document.getElementById("upload-drop");
+  const uploadInput = document.getElementById("upload-file");
+  const uploadMeta = document.getElementById("upload-file-meta");
+  const uploadSubmit = document.getElementById("upload-submit");
+  const uploadStatus = document.getElementById("upload-status");
+  let selectedUploadFile = null;
+  let uploadingBundle = false;
+
+  const setUploadStatus = (msg, kind = "") => {
+    uploadStatus.textContent = msg;
+    uploadStatus.className = `upload-status${kind ? ` is-${kind}` : ""}${msg ? "" : " hidden"}`;
+  };
+  const selectUploadFile = file => {
+    if (!file) {
+      selectedUploadFile = null;
+      uploadMeta.textContent = "";
+      uploadSubmit.disabled = true;
+      return;
+    }
+    if (!/\.zip$/i.test(file.name)) {
+      selectedUploadFile = null;
+      uploadInput.value = "";
+      uploadMeta.textContent = "";
+      uploadSubmit.disabled = true;
+      setUploadStatus("Please select a .zip bundle created by collect_just_volleyball_data.bat.", "err");
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+      selectedUploadFile = null;
+      uploadInput.value = "";
+      uploadMeta.textContent = "";
+      uploadSubmit.disabled = true;
+      setUploadStatus(file.size <= 0 ? "Selected .zip file is empty." : "Selected .zip exceeds the 15 MB limit.", "err");
+      return;
+    }
+    selectedUploadFile = file;
+    const kb = file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${(file.size / 1024).toFixed(1)} KB`;
+    uploadMeta.textContent = `${file.name} (${kb})`;
+    uploadSubmit.disabled = uploadingBundle;
+    setUploadStatus("");
+  };
+
   document.getElementById("open-upload").addEventListener("click", () => uploadModal.classList.remove("hidden"));
   document.getElementById("close-upload").addEventListener("click", () => uploadModal.classList.add("hidden"));
   uploadModal.addEventListener("click", e => { if (e.target === uploadModal) uploadModal.classList.add("hidden"); });
+  uploadInput.addEventListener("change", () => selectUploadFile(uploadInput.files && uploadInput.files[0]));
+  ["dragenter", "dragover"].forEach(ev => uploadDrop.addEventListener(ev, e => {
+    e.preventDefault();
+    uploadDrop.classList.add("is-dragover");
+  }));
+  ["dragleave", "drop"].forEach(ev => uploadDrop.addEventListener(ev, e => {
+    e.preventDefault();
+    uploadDrop.classList.remove("is-dragover");
+  }));
+  uploadDrop.addEventListener("drop", e => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) selectUploadFile(f);
+  });
+  uploadSubmit.addEventListener("click", async () => {
+    if (!selectedUploadFile || uploadingBundle) return;
+    uploadingBundle = true;
+    uploadSubmit.disabled = true;
+    setUploadStatus("Uploading...");
+    try {
+      const res = await fetch(UPLOAD_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: selectedUploadFile
+      });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (res.ok && body.duplicate) {
+        setUploadStatus("This exact bundle was already uploaded. No new data to add.", "ok");
+        selectUploadFile(null);
+        uploadInput.value = "";
+      } else if (res.ok) {
+        setUploadStatus(
+          `Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). The site rebuilds automatically every 4 hours.`,
+          "ok"
+        );
+        selectUploadFile(null);
+        uploadInput.value = "";
+      } else {
+        setUploadStatus(body.error || `Upload failed (${res.status}).`, "err");
+      }
+    } catch (_) {
+      setUploadStatus("Network error while uploading. Please try again.", "err");
+    } finally {
+      uploadingBundle = false;
+      uploadSubmit.disabled = !selectedUploadFile;
+    }
+  });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
     if (!glossaryModal.classList.contains("hidden")) glossaryModal.classList.add("hidden");

@@ -29,6 +29,7 @@ SETTER_MIN_TEAM_SET_SHARE = 0.40
 SPIKER_MIN_SESS_ATT = 4
 SPIKER_MIN_TEAM_ATT_SHARE = 0.20
 RECENT_WINDOW_DAYS = 7
+INVARIANT_MIN_RALLIES = 1000
 
 HARD_DIG_INCOMING = {"attack", "tip", "dump", "block"}
 ATTACK_KINDS = {"attack", "tip", "dump"}
@@ -546,7 +547,7 @@ def compute_role_metrics(
     display_names: dict[str, str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute Spiker, Setter, and Libero out-of-fold ratings and telemetry."""
-    check_invariants = len(rallies) >= 1000
+    check_invariants = len(rallies) >= INVARIANT_MIN_RALLIES
     vpm_map = {r["key"]: r for r in pbp_rows}
     rec_cutoff = (max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0) if rallies else 0.0
 
@@ -625,6 +626,7 @@ def compute_role_metrics(
             L = len(cs)
             std_epas = oof_std_epas[r_idx]
             is_rec = r["ts"] >= rec_cutoff
+            block_ok = r.get("src", "vbtsess") != "vbr"
 
             for k in set(r["team_pos"] + r["team_neg"]):
                 if _is_human(k):
@@ -664,7 +666,7 @@ def compute_role_metrics(
                 if c.get("name"):
                     p_names[k] = c["name"]
 
-                if kind == "block":
+                if kind == "block" and block_ok:
                     if (sess, k) in desig_setters:
                         p_set_blk_epa[k] += std_epas[i]
                         p_set_blk_n[k] += 1
@@ -788,7 +790,7 @@ def compute_role_metrics(
         if not _is_human(k) or p_rallies[k] == 0:
             continue
         vr = vpm_map.get(k, {})
-        name = vr.get("name") or display_names.get(k) or p_names.get(k) or k.split("::", 1)[-1]
+        name = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
         sid4 = _short_id(k)
         mmr_idx = mmr_key_to_idx.get(k, -1)
         nr = int(p_rallies[k])

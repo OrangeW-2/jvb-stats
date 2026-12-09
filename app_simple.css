@@ -163,3 +163,23 @@
       .s-mini-bar { display: none; }
       .s-row-sub { white-space: normal; }
     }
+
+    /* Upload Data Modal */
+    .upload-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+    .upload-step { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-sm); }
+    .upload-drop {
+      position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 4px; padding: 20px 14px; border: 1.5px dashed var(--line); border-radius: var(--radius-sm);
+      background: var(--surface-subtle); text-align: center; cursor: pointer;
+      transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+    }
+    .upload-drop:hover, .upload-drop.is-dragover, .upload-drop:focus-within {
+      border-color: var(--accent); background: var(--accent-soft);
+    }
+    .upload-drop input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+    .upload-status {
+      padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line);
+      background: var(--surface-subtle); font-size: var(--text-sm); line-height: 1.45;
+    }
+    .upload-status.is-ok { border-color: var(--pos); color: var(--pos); }
+    .upload-status.is-err { border-color: var(--neg); color: var(--neg); }

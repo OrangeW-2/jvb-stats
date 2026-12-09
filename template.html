@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://jvb-upload.jvb-stats.workers.dev; img-src 'self' data:; base-uri 'none'; form-action 'none';" />
   <title>Just Volleyball Stats</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -953,15 +954,34 @@ __APP_SIMPLE_CSS__
     </div>
   </div>
 
-  <!-- Upload Coming Soon Modal -->
+  <!-- Upload Data Modal -->
   <div id="upload-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
-    <div class="modal-box" style="max-width:420px;">
+    <div class="modal-box" style="max-width:500px;">
       <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
         <h2 id="upload-modal-title">Upload Data</h2>
         <button id="close-upload" type="button" class="btn btn-sm">Close</button>
       </div>
-      <div style="padding:20px;">
-        <p class="prose" style="margin:0;">Coming soon.</p>
+      <div class="upload-body">
+        <div class="upload-step">
+          <div class="between" style="gap:10px;flex-wrap:wrap;">
+            <strong>1. Collect your match bundle</strong>
+            <a class="btn btn-sm" href="https://raw.githubusercontent.com/OrangeW-2/jvb-stats/main/collect_just_volleyball_data.bat" download="collect_just_volleyball_data.bat" target="_blank" rel="noopener noreferrer">Download Collector (.bat)</a>
+          </div>
+          <p class="muted prose">Run the script on Windows to create <code>JustVolleyball_Data_*.zip</code>. No chat logs, Steam tokens, settings, or 3D frames are collected.</p>
+        </div>
+        <div class="upload-step">
+          <strong>2. Submit your .zip bundle</strong>
+          <label id="upload-drop" class="upload-drop" for="upload-file">
+            <input id="upload-file" type="file" accept=".zip,application/zip" />
+            <span id="upload-drop-label">Drop your <code>JustVolleyball_Data_*.zip</code> here or click to choose</span>
+            <span id="upload-file-meta" class="muted"></span>
+          </label>
+        </div>
+        <div class="between" style="gap:10px;flex-wrap:wrap;">
+          <button id="upload-submit" type="button" class="btn btn-primary" disabled>Upload Bundle</button>
+          <span class="muted" style="font-size:var(--text-sm);">Max 15 MB .zip</span>
+        </div>
+        <div id="upload-status" class="upload-status hidden" aria-live="polite"></div>
       </div>
     </div>
   </div>

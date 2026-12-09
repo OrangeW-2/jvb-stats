@@ -122,7 +122,7 @@
   };
 
   function esc(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function svgEl(tag, attrs = {}, text = null) {
     const el = document.createElementNS("http://www.w3.org/2000/svg", tag);

@@ -56,6 +56,9 @@ def compute_specialist_metrics(
         L = len(cs)
         v_pg = v_pg_by_rally[ri]
         std_epas = oof_std_epas[ri]
+        # `.vbr` reconstruction cannot attribute ~25-30% of non-combo blocks to a
+        # slot, which biases Stuff% / Blk-Eff, so Blocker metrics stay `.vbtsess`-only.
+        block_ok = r.get("src", "vbtsess") != "vbr"
         for i, c in enumerate(cs):
             k = c.get("key")
             if not rm._is_human(k):
@@ -78,7 +81,7 @@ def compute_specialist_metrics(
                     is_err = 0
                     is_g3 = int(g == "G3_insys_att")
                     raw_srv[(ri, i)] = (val, is_ace, is_err, is_g3)
-            elif kind == "block":
+            elif kind == "block" and block_ok:
                 val = float(std_epas[i])
                 is_stuff = int(i == L - 1 and side == w)
                 is_err = int(i == L - 1 and side != w)
@@ -164,7 +167,7 @@ def compute_specialist_metrics(
         rec_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + SRV_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
         jmp_eff = (100.0 * sa["jmp_d"] / (sa["jmp_n"] + 25.0)) if sa["jmp_n"] >= 5 else None
         flt_eff = (100.0 * sa["flt_d"] / (sa["flt_n"] + 25.0)) if sa["flt_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or k.split("::", 1)[-1]
+        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
         srv_items.append((
             qual, sp_eff,
             [
@@ -191,7 +194,7 @@ def compute_specialist_metrics(
         b_vpm = 100.0 * ba["sum_d"] / (nr + SPEC_VPM_SHRINK)
         qual = bool(nr >= 100 and n >= 15)
         rec_eff = (100.0 * ba["rec_d"] / (ba["rec_n"] + BLK_EFF_SHRINK)) if ba["rec_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or k.split("::", 1)[-1]
+        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
         blk_items.append((
             qual, b_eff,
             [
@@ -298,7 +301,7 @@ def compute_match_grade_sheets(
         rows = []
         for pk, d in p_agg.items():
             team_ab = 0 if pk in ta_set else (1 if pk in tb_set else 0)
-            nm = display_names.get(pk) or pk.split("::", 1)[-1]
+            nm = display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1])
             a_v = rm._clean_num(100.0 * d["spk_d"] / d["spk_n"], 1) if d["spk_n"] >= 2 else None
             s_v = rm._clean_num(100.0 * d["set_d"] / d["set_n"], 1) if d["set_n"] >= 2 else None
             l_v = rm._clean_num(100.0 * d["lib_d"] / d["lib_n"], 1) if d["lib_n"] >= 2 else None

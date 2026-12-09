@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import gzip
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -16,6 +18,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from typing import Any
 
 SITE_DIR = pathlib.Path(__file__).resolve().parent
@@ -27,15 +30,42 @@ FORBIDDEN_KEYS = frozenset({
 })
 PROFILE_KEEP_KEYS = ("name", "uid", "level", "xp", "stats")
 VBR_KEEP_META = frozenset({
-    "online", "home_sets", "away_sets", "team_size", "stage", "match_seed",
+    "online", "practice", "home_sets", "away_sets", "team_size", "stage", "match_seed",
     "recorded_at", "duration", "set_points", "sets_to_win", "home_score", "away_score",
 })
+VBR_PBP_SFX_ALLOW = frozenset({
+    "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
+})
+VBR_PBP_PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
 VBT_KEEP_META = frozenset({
     "online", "practice", "set_points", "sets_to_win", "team_size", "stage", "match_seed",
 })
 VBTSESS_MATCH_EVENTS = frozenset({"rally_end", "slot_assign", "slot_release", "side_switch"})
+MAX_ZIP_PROFILE_BYTES = 16 * 1024 * 1024
+MAX_ZIP_VBR_JSON_BYTES = 80 * 1024 * 1024
+MAX_ZIP_VBR_RAW_BYTES = 32 * 1024 * 1024
+MAX_ZIP_PBP_BYTES = 32 * 1024 * 1024
+MAX_GZIP_DECOMP_BYTES = 80 * 1024 * 1024
 
 _JSON_GZ_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[tuple[pathlib.Path, dict]]] = {}
+
+
+def read_zip_member_limited(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
+    """Read a ZIP member up to max_bytes, raising ValueError on zip-bomb expansion."""
+    with zf.open(name, "r") as member:
+        data = member.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"ZIP entry {name!r} exceeds {max_bytes} decompressed bytes")
+    return data
+
+
+def read_gzip_bytes_limited(raw: bytes, max_bytes: int = MAX_GZIP_DECOMP_BYTES) -> bytes:
+    """Decompress gzip bytes up to max_bytes, raising ValueError on bomb expansion."""
+    with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gf:
+        data = gf.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Gzip payload exceeds {max_bytes} decompressed bytes")
+    return data
 
 
 def _parse_iso_utc_ts(raw: Any) -> float:
@@ -65,8 +95,8 @@ def iter_json_gz_docs(submissions_dir: pathlib.Path | None) -> list[tuple[pathli
     docs: list[tuple[pathlib.Path, dict]] = []
     for p in files:
         try:
-            with gzip.open(p, "rt", encoding="utf-8") as gf:
-                doc = json.load(gf)
+            raw_json = read_gzip_bytes_limited(p.read_bytes(), MAX_GZIP_DECOMP_BYTES)
+            doc = json.loads(raw_json.decode("utf-8"))
             if not isinstance(doc, dict):
                 print(f"WARN: Skipping non-object JSON payload {p}", file=sys.stderr)
                 continue
@@ -161,8 +191,16 @@ def _clean_profile_entry(pr: dict[str, Any]) -> dict[str, Any]:
     return cp
 
 
+def _strip_forbidden_keys(val: Any) -> Any:
+    if isinstance(val, list):
+        return [_strip_forbidden_keys(x) for x in val]
+    if isinstance(val, dict):
+        return {k: _strip_forbidden_keys(v) for k, v in val.items() if str(k).lower() not in FORBIDDEN_KEYS}
+    return val
+
+
 def scrub_profile_blob(raw: dict[str, Any]) -> dict[str, Any]:
-    """Strip chat logs and cosmetic player configs from a raw profiles JSON root."""
+    """Strip chat logs, cosmetic configs, and any forbidden keys from a raw profiles JSON root."""
     out: dict[str, Any] = {}
     for top_key in ("version", "active"):
         if top_key in raw:
@@ -172,7 +210,7 @@ def scrub_profile_blob(raw: dict[str, Any]) -> dict[str, Any]:
         out[arr_key] = [
             _clean_profile_entry(pr) for pr in lst if isinstance(pr, dict)
         ] if isinstance(lst, list) else []
-    return out
+    return _strip_forbidden_keys(out)
 
 
 def assert_no_forbidden_keys(root: Any) -> None:
@@ -268,6 +306,13 @@ class _R2Client:
             return
         self._cf_request("PUT", f"objects/{urllib.parse.quote(key, safe='/')}", body=data, content_type=content_type)
 
+    def delete_key(self, key: str) -> None:
+        """Delete a single object key from the R2 bucket."""
+        if self.mode == "s3":
+            self._s3.delete_object(Bucket=self.bucket, Key=key)
+            return
+        self._cf_request("DELETE", f"objects/{urllib.parse.quote(key, safe='/')}")
+
 
 def create_r2_client(bucket_override: str | None = None) -> _R2Client:
     """Create an R2 client from S3 env vars or local Cloudflare API env vars."""
@@ -302,21 +347,60 @@ def create_r2_client(bucket_override: str | None = None) -> _R2Client:
 
 def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     kind = ev.get("k")
-    if kind not in {"point", "seat"} or not isinstance(ev.get("d"), dict):
+    try:
+        t = round(float(ev.get("t", 0.0)), 4)
+    except (TypeError, ValueError):
+        t = 0.0
+    if kind in VBR_PBP_PRESENCE_KINDS:
+        return {"t": t, "k": kind}
+    d = ev.get("d")
+    if not isinstance(d, dict):
         return None
-    d = ev["d"]
+    if kind == "point":
+        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if str(k).lower() not in FORBIDDEN_KEYS}}
     if kind == "seat":
-        clean_d = {k: v for k, v in d.items() if k in {"s", "bot", "name"}}
-    else:
-        clean_d = {k: v for k, v in d.items() if str(k).lower() not in FORBIDDEN_KEYS}
-    return {"t": ev.get("t", 0.0), "k": kind, "d": clean_d}
+        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if k in {"s", "bot", "name"}}}
+    if kind == "combo":
+        return {"t": t, "k": kind, "d": {k: d[k] for k in ("s", "n", "f") if k in d}}
+    if kind == "burst":
+        clean_d: dict[str, Any] = {}
+        if "s" in d:
+            clean_d["s"] = float(d["s"])
+        if "vy" in d:
+            clean_d["vy"] = float(d["vy"])
+        elif isinstance(d.get("d"), (list, tuple)) and len(d["d"]) > 1:
+            clean_d["vy"] = float(d["d"][1])
+        return {"t": t, "k": kind, "d": clean_d}
+    if kind == "float":
+        if d.get("t") != "block broken!":
+            return None
+        clean_d = {"t": "block broken!"}
+        if "s" in d:
+            clean_d["s"] = d["s"]
+        return {"t": t, "k": kind, "d": clean_d}
+    if kind == "sfx":
+        sn = d.get("n")
+        if sn not in VBR_PBP_SFX_ALLOW:
+            return None
+        clean_d = {"n": sn}
+        if sn == "spike" and "db" in d:
+            clean_d["db"] = float(d["db"])
+        return {"t": t, "k": kind, "d": clean_d}
+    return None
 
 
-def _scrub_vbr_entry(fname: str, mtime_s: float, meta: dict, slots: list, events: list) -> dict[str, Any]:
+def _scrub_vbr_entry(
+    fname: str, mtime_val: float | str, meta: dict, slots: list, events: list
+) -> dict[str, Any]:
     clean_events = [ce for e in events if isinstance(e, dict) and (ce := _scrub_vbr_event(e))]
+    mtime_utc = (
+        mtime_val
+        if isinstance(mtime_val, str)
+        else dt.datetime.fromtimestamp(mtime_val, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
     return {
         "file": fname,
-        "mtime_utc": dt.datetime.fromtimestamp(mtime_s, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mtime_utc": mtime_utc,
         "meta": {k: v for k, v in meta.items() if k in VBR_KEEP_META},
         "slots": [
             {
@@ -378,8 +462,9 @@ def _scrub_vbtsess_entry(fname: str, mtime_s: float, ts_val: float, ent: dict[st
 
 def cmd_seed(args: argparse.Namespace) -> int:
     """Scrub local baseline data and upload baseline/*.zip, local_*.json.gz, and pbp_archive.json.gz to R2."""
-    # Always import ingest before vbt_ingest to avoid circular import errors.
+    # Always import ingest before vbt_ingest/vbr_pbp to avoid circular import errors.
     import ingest as ing  # noqa: PLC0415
+    import vbr_pbp  # noqa: PLC0415
     import vbt_ingest  # noqa: PLC0415
 
     local_root = args.local_root
@@ -400,21 +485,13 @@ def cmd_seed(args: argparse.Namespace) -> int:
         if p.exists():
             profiles_list.append(scrub_profile_blob(json.loads(p.read_text(encoding="utf-8"))))
 
-    vbr_cache_path = SITE_DIR / ".vbr_cache.json.gz"
-    vbr_cache: dict[str, dict] = {}
-    if vbr_cache_path.exists():
-        with gzip.open(vbr_cache_path, "rt", encoding="utf-8") as gf:
-            vbr_cache = json.load(gf).get("files", {})
     vbr_entries: list[dict[str, Any]] = []
     replays_dir = local_root / "replays"
     if replays_dir.exists():
+        keep_kinds = set(vbr_pbp.PBP_EVENT_KINDS)
         for p in sorted(replays_dir.glob("*.vbr")):
             pst = p.stat()
-            ce = vbr_cache.get(p.name)
-            if ce and ce.get("size") == pst.st_size and ce.get("mtime_ns") == pst.st_mtime_ns:
-                meta, slots, events = ce["meta"], ce["slots"], ce["events"]
-            else:
-                meta, slots, events = ing.read_vbr_file_meta_slots_events(p, keep_event_kinds=ing.VBR_KEEP_EVENTS)
+            meta, slots, events = ing.read_vbr_file_meta_slots_events(p, keep_event_kinds=keep_kinds)
             vbr_entries.append(_scrub_vbr_entry(p.name, pst.st_mtime, meta, slots, events))
 
     vbt_entries: list[dict[str, Any]] = []
@@ -466,8 +543,186 @@ def cmd_seed(args: argparse.Namespace) -> int:
     return 0
 
 
+def _extract_profile_blobs_from_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    prof = doc.get("profiles")
+    out: list[dict[str, Any]] = []
+    if isinstance(prof, dict):
+        if isinstance(prof.get("profiles"), list) or isinstance(prof.get("recently_deleted"), list):
+            out.append(scrub_profile_blob(prof))
+    elif isinstance(prof, list):
+        loose: list[dict] = []
+        for item in prof:
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("profiles"), list) or isinstance(item.get("recently_deleted"), list):
+                out.append(scrub_profile_blob(item))
+            else:
+                loose.append(item)
+        if loose:
+            out.append(scrub_profile_blob({"profiles": loose}))
+    return out
+
+
+def _rally_session_key(r: dict[str, Any]) -> str:
+    seed = r.get("seed")
+    return f"seed:{seed}" if seed is not None else f"file:{r.get('session', '')}"
+
+
+def _rally_session_rank(rs: list[dict[str, Any]]) -> tuple[int, int]:
+    if not rs:
+        return (-1, 0)
+    return (1 if rs[0].get("src", "vbtsess") == "vbtsess" else 0, len(rs))
+
+
+def merge_submissions_into_corpus(
+    existing_corpus: dict[str, Any] | None,
+    bundle_paths: list[pathlib.Path],
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Merge .zip and .json.gz submission bundles into a deduplicated .json.gz corpus."""
+    profiles_out: list[dict[str, Any]] = []
+    seen_prof_hashes: set[str] = set()
+    vbr_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    pbp_by_sess: dict[str, list[dict[str, Any]]] = {}
+
+    def add_profile_blob(blob: dict[str, Any]) -> None:
+        cleaned = scrub_profile_blob(blob)
+        canon = json.dumps(cleaned, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(canon).hexdigest()
+        if digest not in seen_prof_hashes:
+            seen_prof_hashes.add(digest)
+            profiles_out.append(cleaned)
+
+    def add_vbr_item(item: dict[str, Any], fallback_name: str = "unknown.vbr") -> None:
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        slots = item.get("slots") if isinstance(item.get("slots"), list) else []
+        events = item.get("events") if isinstance(item.get("events"), list) else []
+        fname = str(item.get("file") or fallback_name)
+        mtime_val: float | str = str(item.get("mtime_utc") or "")
+        cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events)
+        seed = cleaned["meta"].get("match_seed")
+        key: tuple[Any, ...] = ("seed", seed) if seed is not None else ("file", cleaned["file"], cleaned["mtime_utc"])
+        prev = vbr_by_key.get(key)
+        if prev is None or len(cleaned["events"]) > len(prev["events"]):
+            vbr_by_key[key] = cleaned
+
+    def merge_pbp_list(rallies: list[dict[str, Any]]) -> None:
+        inc_by_sess: dict[str, list[dict[str, Any]]] = {}
+        for r in rallies:
+            if isinstance(r, dict):
+                inc_by_sess.setdefault(_rally_session_key(r), []).append(r)
+        for sk, rs in inc_by_sess.items():
+            prev_rs = pbp_by_sess.get(sk, [])
+            if _rally_session_rank(rs) >= _rally_session_rank(prev_rs):
+                pbp_by_sess[sk] = rs
+
+    if existing_corpus:
+        for pb in _extract_profile_blobs_from_doc(existing_corpus):
+            add_profile_blob(pb)
+        for item in existing_corpus.get("vbr_replays") or []:
+            if isinstance(item, dict):
+                add_vbr_item(item)
+        raw_pbp = existing_corpus.get("pbp_rallies") if existing_corpus.get("pbp_rallies") is not None else existing_corpus.get("rallies")
+        if isinstance(raw_pbp, list):
+            merge_pbp_list(raw_pbp)
+
+    prev_counts = {
+        "profiles": len(profiles_out),
+        "vbr_replays": len(vbr_by_key),
+        "pbp_rallies": sum(len(rs) for rs in pbp_by_sess.values()),
+        "pbp_sessions": len(pbp_by_sess),
+    }
+
+    for bp in sorted(bundle_paths, key=lambda p: p.name):
+        low = bp.name.lower()
+        if low.endswith(".zip"):
+            with zipfile.ZipFile(bp, "r") as zf:
+                names = sorted(
+                    n for n in zf.namelist()
+                    if not n.endswith("/")
+                    and (
+                        "data" in pathlib.PurePosixPath(n).parts[:-1]
+                        or "save_backups" in pathlib.PurePosixPath(n).parts[:-1]
+                    )
+                    and "profiles" in pathlib.PurePosixPath(n).name.lower()
+                )
+                names.sort(
+                    key=lambda n: (
+                        "data" in pathlib.PurePosixPath(n).parts[:-1],
+                        pathlib.PurePosixPath(n).name == "profiles.json",
+                        n,
+                    )
+                )
+                for nm in names:
+                    raw_prof = read_zip_member_limited(zf, nm, MAX_ZIP_PROFILE_BYTES)
+                    blob = json.loads(raw_prof.decode("utf-8"))
+                    if not isinstance(blob, dict):
+                        raise ValueError(f"Expected JSON object in {nm}")
+                    add_profile_blob(blob)
+                if "replays/vbr_replays.json" in zf.namelist():
+                    raw_vbr = read_zip_member_limited(zf, "replays/vbr_replays.json", MAX_ZIP_VBR_JSON_BYTES)
+                    entries = json.loads(raw_vbr.decode("utf-8"))
+                    if not isinstance(entries, list):
+                        raise ValueError("Expected JSON array in replays/vbr_replays.json")
+                    for item in entries:
+                        if isinstance(item, dict):
+                            add_vbr_item(item, f"{bp.name}.vbr")
+                for nm in sorted(zf.namelist()):
+                    nm_low = nm.lower()
+                    if not nm.endswith("/") and "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
+                        raw = read_zip_member_limited(zf, nm, MAX_ZIP_PBP_BYTES)
+                        if nm_low.endswith(".gz"):
+                            raw = read_gzip_bytes_limited(raw, MAX_ZIP_PBP_BYTES)
+                        doc = json.loads(raw.decode("utf-8"))
+                        if isinstance(doc, dict) and isinstance(doc.get("rallies"), list):
+                            merge_pbp_list(doc["rallies"])
+        elif low.endswith(".json.gz"):
+            doc = json.loads(read_gzip_bytes_limited(bp.read_bytes(), MAX_GZIP_DECOMP_BYTES).decode("utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError(f"Expected JSON object in {bp}")
+            for pb in _extract_profile_blobs_from_doc(doc):
+                add_profile_blob(pb)
+            for item in doc.get("vbr_replays") or []:
+                if isinstance(item, dict):
+                    add_vbr_item(item, f"{bp.name}.vbr")
+            raw_pbp = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
+            if isinstance(raw_pbp, list):
+                merge_pbp_list(raw_pbp)
+
+    vbr_out = [vbr_by_key[k] for k in sorted(vbr_by_key, key=lambda k: (k[0], *(str(x) for x in k[1:])))]
+    pbp_out = [r for sk in sorted(pbp_by_sess) for r in pbp_by_sess[sk]]
+    new_corpus = {
+        "manifest": {
+            "collector_version": "r2-corpus-1",
+            "collected_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "player_name": "community",
+            "player_sid": "76561198000000000",
+        },
+        "profiles": profiles_out,
+        "vbr_replays": vbr_out,
+        "pbp_rallies": pbp_out,
+    }
+    assert_no_forbidden_keys(new_corpus)
+    if len(profiles_out) < prev_counts["profiles"]:
+        raise AssertionError("Corpus compaction shrunk profile blob count")
+    if len(vbr_out) < prev_counts["vbr_replays"]:
+        raise AssertionError("Corpus compaction shrunk vbr_replays count")
+    if len(pbp_by_sess) < prev_counts["pbp_sessions"]:
+        raise AssertionError("Corpus compaction shrunk pbp_rallies session count")
+
+    summary = {
+        "bundles": len(bundle_paths),
+        "profiles": len(profiles_out),
+        "vbr_replays": len(vbr_out),
+        "pbp_rallies": len(pbp_out),
+        "added_profiles": len(profiles_out) - prev_counts["profiles"],
+        "added_vbr": len(vbr_out) - prev_counts["vbr_replays"],
+        "added_pbp": len(pbp_out) - prev_counts["pbp_rallies"],
+    }
+    return new_corpus, summary
+
+
 def cmd_pull(args: argparse.Namespace) -> int:
-    """Download baseline and community submissions from R2 into staging paths."""
+    """Download baseline, compacted corpus, and pending community submissions from R2."""
     out_dir: pathlib.Path = args.out_dir
     pbp_out: pathlib.Path = args.pbp_archive
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -478,7 +733,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
     if not baseline_keys:
         raise RuntimeError(f"Refusing pull: zero objects found under baseline/ in R2 bucket {client.bucket}")
 
-    counts = {"pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "community_json_gz": 0}
+    counts = {"pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "corpus": 0, "community_inbox": 0}
     for key in baseline_keys:
         name = posixpath.basename(key)
         if not name:
@@ -493,19 +748,143 @@ def cmd_pull(args: argparse.Namespace) -> int:
             (out_dir / name).write_bytes(client.get_bytes(key))
             counts["baseline_json_gz"] += 1
 
-    for key in sorted(client.list_prefix("submissions/").keys()):
+    corpus_keys = client.list_prefix("corpus/")
+    if "corpus/community_corpus.json.gz" in corpus_keys:
+        (out_dir / "community_corpus.json.gz").write_bytes(client.get_bytes("corpus/community_corpus.json.gz"))
+        counts["corpus"] += 1
+
+    pending_keys: list[str] = []
+    staged_map: dict[str, str] = {}
+    for idx, key in enumerate(sorted(client.list_prefix("submissions/").keys())):
         name = posixpath.basename(key)
-        if name.endswith(".json.gz") and name != "pbp_archive.json.gz":
-            dest = out_dir / name
-            if dest.exists():
-                dest = out_dir / f"sub_{name}"
-            dest.write_bytes(client.get_bytes(key))
-            counts["community_json_gz"] += 1
+        if not name or name == "pbp_archive.json.gz":
+            continue
+        if not (name.endswith(".zip") or name.endswith(".json.gz")):
+            continue
+        dest = out_dir / f"inbox_{name}"
+        if dest.exists():
+            dest = out_dir / f"inbox_{idx}_{name}"
+        dest.write_bytes(client.get_bytes(key))
+        pending_keys.append(key)
+        staged_map[key] = dest.name
+        counts["community_inbox"] += 1
+
+    (out_dir / ".pending_inbox.json").write_text(
+        json.dumps({"keys": pending_keys, "staged": staged_map}, indent=2),
+        encoding="utf-8",
+    )
 
     print(
         f"Pulled R2 {client.bucket}: pbp_archive={counts['pbp_archive']}, "
         f"baseline_zips={counts['baseline_zips']}, baseline_json_gz={counts['baseline_json_gz']}, "
-        f"community_json_gz={counts['community_json_gz']}"
+        f"corpus={counts['corpus']}, community_inbox={counts['community_inbox']}"
+    )
+    return 0
+
+
+def cmd_compact(args: argparse.Namespace) -> int:
+    """Compact pending submissions/ bundles into corpus/community_corpus.json.gz and prune inbox."""
+    staging_dir: pathlib.Path = args.staging_dir
+    pending_path = staging_dir / ".pending_inbox.json"
+    if not pending_path.exists():
+        print("No pending R2 submissions/ to compact.")
+        return 0
+    pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    keys: list[str] = pending.get("keys") or []
+    staged: dict[str, str] = pending.get("staged") or {}
+    if not keys:
+        print("No pending R2 submissions/ to compact.")
+        return 0
+
+    bundle_paths: list[pathlib.Path] = []
+    for k in keys:
+        fname = staged.get(k)
+        if not fname:
+            raise FileNotFoundError(f"Missing staged filename mapping for {k}")
+        bp = staging_dir / fname
+        if not bp.exists():
+            raise FileNotFoundError(f"Missing staged submission bundle {bp} for {k}")
+        bundle_paths.append(bp)
+
+    client = create_r2_client(args.bucket)
+    prev_bytes: bytes | None = None
+    existing_corpus: dict[str, Any] | None = None
+    if "corpus/community_corpus.json.gz" in client.list_prefix("corpus/"):
+        prev_bytes = client.get_bytes("corpus/community_corpus.json.gz")
+        existing_corpus = json.loads(read_gzip_bytes_limited(prev_bytes, MAX_GZIP_DECOMP_BYTES).decode("utf-8"))
+
+    base_profiles = len(existing_corpus.get("profiles") or []) if existing_corpus else 0
+    base_vbr = len(existing_corpus.get("vbr_replays") or []) if existing_corpus else 0
+    base_pbp = len(existing_corpus.get("pbp_rallies") or []) if existing_corpus else 0
+
+    running_corpus = existing_corpus
+    merged_keys: list[str] = []
+    quarantined_keys: list[str] = []
+    summary: dict[str, int] | None = None
+    for k, bp in zip(keys, bundle_paths):
+        try:
+            cand_corpus, summary = merge_submissions_into_corpus(running_corpus, [bp])
+            running_corpus = cand_corpus
+            merged_keys.append(k)
+        except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, ValueError, KeyError, OSError) as exc:
+            print(f"WARN: Quarantining invalid submission {k}: {exc}", file=sys.stderr)
+            if not args.dry_run:
+                client.put_bytes(f"rejected/{posixpath.basename(k)}", bp.read_bytes(), "application/octet-stream")
+                client.delete_key(k)
+            quarantined_keys.append(k)
+
+    if not merged_keys or running_corpus is None or summary is None:
+        if quarantined_keys and not args.dry_run:
+            pending_path.write_text(json.dumps({"keys": [], "staged": {}}, indent=2), encoding="utf-8")
+        print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}).")
+        return 0
+
+    new_corpus = running_corpus
+    new_gz = gzip.compress(
+        json.dumps(new_corpus, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        mtime=0,
+    )
+    rt = json.loads(gzip.decompress(new_gz))
+    if (
+        len(rt.get("profiles") or []) != summary["profiles"]
+        or len(rt.get("vbr_replays") or []) != summary["vbr_replays"]
+        or len(rt.get("pbp_rallies") or []) != summary["pbp_rallies"]
+    ):
+        raise AssertionError("Compacted corpus gzip round-trip mismatch")
+
+    total_added_prof = summary["profiles"] - base_profiles
+    total_added_vbr = summary["vbr_replays"] - base_vbr
+    total_added_pbp = summary["pbp_rallies"] - base_pbp
+
+    if args.dry_run:
+        print(
+            f"[DRY-RUN] Would compact {len(merged_keys)} valid inbox object(s) (quarantined={len(quarantined_keys)}) "
+            f"-> community_corpus.json.gz ({len(new_gz):,}B): "
+            f"profiles={summary['profiles']} (+{total_added_prof}), "
+            f"vbr_replays={summary['vbr_replays']} (+{total_added_vbr}), "
+            f"pbp_rallies={summary['pbp_rallies']} (+{total_added_pbp})"
+        )
+        return 0
+
+    if prev_bytes is not None:
+        client.put_bytes("corpus/community_corpus.prev.json.gz", prev_bytes, "application/gzip")
+    client.put_bytes("corpus/community_corpus.json.gz", new_gz, "application/gzip")
+    remote_corpus = client.list_prefix("corpus/")
+    if remote_corpus.get("corpus/community_corpus.json.gz") != len(new_gz):
+        raise RuntimeError(
+            f"R2 upload size check failed for corpus/community_corpus.json.gz "
+            f"(expected {len(new_gz)}, got {remote_corpus.get('corpus/community_corpus.json.gz')})"
+        )
+
+    for k in merged_keys:
+        client.delete_key(k)
+    pending_path.write_text(json.dumps({"keys": [], "staged": {}}, indent=2), encoding="utf-8")
+    print(
+        f"Compacted {len(merged_keys)} inbox object(s) (quarantined={len(quarantined_keys)}) "
+        f"into corpus/community_corpus.json.gz ({len(new_gz):,}B): "
+        f"profiles={summary['profiles']} (+{total_added_prof}), "
+        f"vbr_replays={summary['vbr_replays']} (+{total_added_vbr}), "
+        f"pbp_rallies={summary['pbp_rallies']} (+{total_added_pbp})"
     )
     return 0
 
@@ -529,7 +908,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
     m_data = re.search(r"const SITE_DATA = (\{.*?\});\s*\n", html, re.S)
     if not m_data:
         raise RuntimeError(f"Missing SITE_DATA JSON payload in {html_path}")
-    site_data = json.loads(m_data.group(1))
+    raw_json = m_data.group(1)
+    if "</script" in raw_json.lower():
+        raise AssertionError(f"Unescaped </script tag found in SITE_DATA of {html_path}")
+    if re.search(r"7656119\d{10}", raw_json):
+        raise AssertionError(f"Full 17-digit SteamID64 found in SITE_DATA of {html_path}")
+    site_data = json.loads(raw_json)
     meta = site_data["meta"]
     for req_key in ("mmr_matches", "mmr_players", "pbp_rallies"):
         if int(meta.get(req_key, 0)) <= 0:
@@ -567,6 +951,11 @@ def main() -> int:
     p_pull.add_argument("--pbp-archive", type=pathlib.Path, required=True)
     p_pull.add_argument("--bucket", default=None)
 
+    p_compact = sub.add_parser("compact", help="Merge pending R2 submissions/ into corpus/ and prune inbox.")
+    p_compact.add_argument("--staging-dir", type=pathlib.Path, required=True)
+    p_compact.add_argument("--bucket", default=None)
+    p_compact.add_argument("--dry-run", action="store_true")
+
     p_ver = sub.add_parser("verify", help="Verify built HTML inline JS and SITE_DATA invariants.")
     p_ver.add_argument("--html", type=pathlib.Path, required=True)
 
@@ -575,6 +964,8 @@ def main() -> int:
         return cmd_seed(args)
     if args.cmd == "pull":
         return cmd_pull(args)
+    if args.cmd == "compact":
+        return cmd_compact(args)
     return cmd_verify(args)
 
 

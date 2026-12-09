@@ -1,14 +1,9 @@
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_REPLAYS = 500;
-const MAX_PROFILES = 10;
-const MAX_JSON_DEPTH = 24;
-const MAX_JSON_NODES = 150000;
+const MAX_ZIP_BYTES = 15 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 200;
+const MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const ALLOWED_COLLECTOR_VERSIONS = new Set(["1.0", "1.1"]);
 const STEAM_ID_RE = /^7656119\d{10}$/;
-const FORBIDDEN_KEYS = new Set([
-  "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",
-  "settings", "ui_prefs", "steam_token", "token", "auth_token",
-  "password", "frames", "pose_frames", "poses"
-]);
 
 const isPlainObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -58,75 +53,241 @@ async function readLimitedBody(req, maxBytes) {
   return { tooLarge: false, bytes: out };
 }
 
-function scanJsonSafety(root) {
-  const stack = [[root, 0]];
-  let nodes = 0;
-  while (stack.length) {
-    const [val, depth] = stack.pop();
-    if (depth > MAX_JSON_DEPTH) return `JSON depth exceeds limit (${MAX_JSON_DEPTH})`;
-    if (++nodes > MAX_JSON_NODES) return `JSON size exceeds node limit (${MAX_JSON_NODES})`;
-    if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) stack.push([val[i], depth + 1]);
-    } else if (isPlainObj(val)) {
-      for (const k of Object.keys(val)) {
-        if (FORBIDDEN_KEYS.has(k.toLowerCase())) return `Forbidden unscrubbed field present: ${k}`;
-        stack.push([val[k], depth + 1]);
-      }
+function isAllowedZipPath(rawName, uncompSize) {
+  if (!rawName || rawName.length > 200 || /[\x00-\x1f]/.test(rawName)) return null;
+  const norm = rawName.replace(/\\/g, "/");
+  if (norm.startsWith("/")) return null;
+  const parts = norm.split("/");
+  if (parts.some(p => p === "..")) return null;
+  if (norm.endsWith("/")) {
+    if (uncompSize !== 0) return null;
+    if (/^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays)\/$/.test(norm)) {
+      return { norm, kind: "dir" };
     }
+    return null;
   }
+  if (parts.some(p => !p)) return null;
+  if (norm === "manifest.json") return { norm, kind: "manifest" };
+  if (norm === "replays/vbr_replays.json") return { norm, kind: "replays" };
+  if (/^data\/(?:flagged\/)?profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
+  if (/^save_backups\/(?:[^/]+\/)*profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
   return null;
 }
 
-function validatePayload(data) {
-  if (!isPlainObj(data)) return { error: "Payload root must be a JSON object" };
-  const safetyErr = scanJsonSafety(data);
-  if (safetyErr) return { error: safetyErr };
+async function inflateLimited(compBytes, maxBytes) {
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  const writeDone = writer.write(compBytes).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return { tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  await writeDone;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+  return { tooLarge: false, bytes: out };
+}
 
-  const m = data.manifest;
-  if (!isPlainObj(m)) return { error: "Missing manifest object" };
-  if (typeof m.collector_version !== "string" || !m.collector_version.trim() || m.collector_version.length > 32) {
-    return { error: "Invalid manifest.collector_version" };
+export async function inspectZip(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 22) {
+    return { error: "Invalid ZIP archive" };
+  }
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    return { error: "Payload is not a valid ZIP file" };
+  }
+
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minEocd = Math.max(0, bytes.byteLength - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.byteLength - 22; i >= minEocd; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      const commentLen = dv.getUint16(i + 20, true);
+      if (i + 22 + commentLen === bytes.byteLength) {
+        eocdOffset = i;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) return { error: "Missing ZIP end-of-central-directory record" };
+
+  const diskNo = dv.getUint16(eocdOffset + 4, true);
+  const cdDisk = dv.getUint16(eocdOffset + 6, true);
+  const diskEntries = dv.getUint16(eocdOffset + 8, true);
+  const totalEntries = dv.getUint16(eocdOffset + 10, true);
+  const cdSize = dv.getUint32(eocdOffset + 12, true);
+  const cdOffset = dv.getUint32(eocdOffset + 16, true);
+  if (diskNo !== 0 || cdDisk !== 0 || diskEntries !== totalEntries
+    || totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    return { error: "Unsupported multi-disk or ZIP64 archive" };
+  }
+  if (totalEntries === 0 || totalEntries > MAX_ZIP_ENTRIES) {
+    return { error: `ZIP entry count must be between 1 and ${MAX_ZIP_ENTRIES}` };
+  }
+  if (cdOffset + cdSize > eocdOffset) return { error: "Corrupt ZIP central directory bounds" };
+
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const seenNames = new Set();
+  let pos = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  let totalUncompressed = 0;
+  let hasProfile = false;
+  let hasReplays = false;
+  let manifestEntry = null;
+
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (pos + 46 > cdEnd || dv.getUint32(pos, true) !== 0x02014b50) {
+      return { error: "Corrupt ZIP central directory entry" };
+    }
+    const flags = dv.getUint16(pos + 8, true);
+    if ((flags & 1) !== 0) return { error: "Encrypted ZIP entries are not allowed" };
+    const method = dv.getUint16(pos + 10, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const uncompSize = dv.getUint32(pos + 24, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const localOffset = dv.getUint32(pos + 42, true);
+
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) {
+      return { error: "ZIP64 entries are not supported" };
+    }
+    if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) {
+      return { error: "Corrupt ZIP entry header length" };
+    }
+    let rawName;
+    try { rawName = utf8.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)); }
+    catch { return { error: "Invalid UTF-8 ZIP entry filename" }; }
+
+    const allowed = isAllowedZipPath(rawName, uncompSize);
+    if (!allowed) return { error: `Disallowed ZIP entry path: ${rawName.slice(0, 80)}` };
+    if (seenNames.has(allowed.norm)) return { error: `Duplicate ZIP entry: ${allowed.norm}` };
+    seenNames.add(allowed.norm);
+
+    if (allowed.kind !== "dir") {
+      if (method !== 0 && method !== 8) {
+        return { error: `Unsupported ZIP compression method (${method}) for ${allowed.norm}` };
+      }
+      if (method === 0 && compSize !== uncompSize) {
+        return { error: `Stored ZIP entry size mismatch for ${allowed.norm}` };
+      }
+      if (method === 8 && compSize > uncompSize + 1024) {
+        return { error: `Suspicious ZIP size ratio for ${allowed.norm}` };
+      }
+    }
+
+    totalUncompressed += uncompSize;
+    if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
+      return { error: "ZIP uncompressed size exceeds safety limit" };
+    }
+    if (localOffset + 30 > cdOffset) return { error: "Invalid ZIP local header offset" };
+
+    if (allowed.kind === "profile") hasProfile = true;
+    else if (allowed.kind === "replays") hasReplays = true;
+    else if (allowed.kind === "manifest") {
+      manifestEntry = { method, compSize, uncompSize, localOffset };
+    }
+
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  if (pos !== cdEnd) return { error: "ZIP central directory size mismatch" };
+  if (!manifestEntry) return { error: "Missing manifest.json in ZIP" };
+  if (!hasProfile && !hasReplays) return { error: "ZIP contains no profiles or replays" };
+  if (manifestEntry.uncompSize === 0 || manifestEntry.uncompSize > MAX_MANIFEST_BYTES) {
+    return { error: "Invalid manifest.json size in ZIP" };
+  }
+
+  const lo = manifestEntry.localOffset;
+  if (lo + 30 > cdOffset || dv.getUint32(lo, true) !== 0x04034b50) {
+    return { error: "Corrupt manifest.json local ZIP header" };
+  }
+  const lfFlags = dv.getUint16(lo + 6, true);
+  if ((lfFlags & 1) !== 0) return { error: "Encrypted manifest.json not allowed" };
+  if (dv.getUint16(lo + 8, true) !== manifestEntry.method) {
+    return { error: "Mismatched manifest.json compression method" };
+  }
+  if ((lfFlags & 8) === 0) {
+    if (dv.getUint32(lo + 18, true) !== manifestEntry.compSize
+      || dv.getUint32(lo + 22, true) !== manifestEntry.uncompSize) {
+      return { error: "Mismatched manifest.json local ZIP header sizes" };
+    }
+  }
+  const lfNameLen = dv.getUint16(lo + 26, true);
+  const lfExtraLen = dv.getUint16(lo + 28, true);
+  const dataStart = lo + 30 + lfNameLen + lfExtraLen;
+  if (dataStart + manifestEntry.compSize > cdOffset) {
+    return { error: "Corrupt manifest.json data bounds" };
+  }
+  let lfName;
+  try { lfName = utf8.decode(bytes.subarray(lo + 30, lo + 30 + lfNameLen)).replace(/\\/g, "/"); }
+  catch { return { error: "Invalid UTF-8 manifest.json local header name" }; }
+  if (lfName !== "manifest.json") {
+    return { error: "Mismatched manifest.json local ZIP header filename" };
+  }
+  const compBytes = bytes.subarray(dataStart, dataStart + manifestEntry.compSize);
+
+  let manifestBytes;
+  if (manifestEntry.method === 0) {
+    if (compBytes.byteLength !== manifestEntry.uncompSize) {
+      return { error: "manifest.json stored size mismatch" };
+    }
+    manifestBytes = compBytes;
+  } else {
+    let inf;
+    try { inf = await inflateLimited(compBytes, MAX_MANIFEST_BYTES); }
+    catch { return { error: "Failed to decompress manifest.json" }; }
+    if (inf.tooLarge) return { error: "manifest.json exceeds decompressed limit" };
+    manifestBytes = inf.bytes;
+  }
+
+  let m;
+  try { m = JSON.parse(utf8.decode(manifestBytes)); }
+  catch { return { error: "Invalid UTF-8 JSON in manifest.json" }; }
+  if (!isPlainObj(m)) return { error: "manifest.json must be a JSON object" };
+
+  const collectorVersion = String(m.collector_version || "");
+  if (!ALLOWED_COLLECTOR_VERSIONS.has(collectorVersion)) {
+    return { error: `Unsupported collector_version: ${collectorVersion || "missing"}` };
   }
   if (typeof m.collected_at_utc !== "string" || Number.isNaN(Date.parse(m.collected_at_utc))) {
     return { error: "Invalid manifest.collected_at_utc" };
   }
   const pname = typeof m.player_name === "string" ? m.player_name.trim() : "";
-  if (!pname || pname.length > 80) return { error: "Invalid manifest.player_name" };
+  if (!pname || pname.length > 80 || /[\x00-\x1f\x7f]/.test(pname)) {
+    return { error: "Invalid manifest.player_name" };
+  }
   if (typeof m.player_sid !== "string" || !STEAM_ID_RE.test(m.player_sid)) {
     return { error: "Invalid manifest.player_sid (expected 17-digit SteamID64)" };
   }
+  if (!isPlainObj(m.counts)) return { error: "Missing manifest.counts object" };
 
-  let profileCount = 0;
-  if (data.profiles !== undefined) {
-    if (Array.isArray(data.profiles)) {
-      if (data.profiles.length > MAX_PROFILES) return { error: `Too many profile files (max ${MAX_PROFILES})` };
-      if (!data.profiles.every(isPlainObj)) return { error: "Invalid profiles entry" };
-      profileCount = data.profiles.length;
-    } else if (isPlainObj(data.profiles) && Array.isArray(data.profiles.profiles)) {
-      if (data.profiles.profiles.length > MAX_PROFILES) return { error: `Too many profiles (max ${MAX_PROFILES})` };
-      profileCount = data.profiles.profiles.length;
-    } else {
-      return { error: "Invalid profiles field" };
-    }
+  const pSaved = Number(m.counts.profiles_saved ?? 0);
+  const bSaved = Number(m.counts.save_backups_saved ?? 0);
+  const rSaved = Number(m.counts.vbr_online_saved ?? 0);
+  if (!Number.isInteger(pSaved) || pSaved < 0 || !Number.isInteger(bSaved) || bSaved < 0
+    || !Number.isInteger(rSaved) || rSaved < 0) {
+    return { error: "Invalid manifest.counts values" };
   }
+  const profileCount = pSaved + bSaved;
+  const replayCount = rSaved;
+  if (profileCount + replayCount === 0) return { error: "Bundle contains no profiles or replays" };
 
-  let replayCount = 0;
-  if (data.vbr_replays !== undefined) {
-    if (!Array.isArray(data.vbr_replays) || data.vbr_replays.length > MAX_REPLAYS) {
-      return { error: `vbr_replays must be an array of at most ${MAX_REPLAYS} entries` };
-    }
-    for (let i = 0; i < data.vbr_replays.length; i++) {
-      const r = data.vbr_replays[i];
-      if (!isPlainObj(r) || typeof r.file !== "string" || !r.file || r.file.length > 160
-        || !isPlainObj(r.meta) || !Array.isArray(r.slots) || !Array.isArray(r.events)) {
-        return { error: `Invalid replay entry at vbr_replays[${i}]` };
-      }
-    }
-    replayCount = data.vbr_replays.length;
-  }
-
-  if (profileCount + replayCount === 0) return { error: "Payload contains no profiles or replays" };
-  return { playerSid: m.player_sid, playerName: pname, profileCount, replayCount };
+  return { collectorVersion, playerSid: m.player_sid, playerName: pname, profileCount, replayCount };
 }
 
 async function sha256Hex(bytes) {
@@ -134,20 +295,11 @@ async function sha256Hex(bytes) {
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function gzipBytes(bytes) {
-  const cs = new CompressionStream("gzip");
-  const writer = cs.writable.getWriter();
-  const writeDone = writer.write(bytes).then(() => writer.close());
-  const compressed = await new Response(cs.readable).arrayBuffer();
-  await writeDone;
-  return new Uint8Array(compressed);
-}
-
 async function notifyDiscord(env, info) {
   if (!env.DISCORD_WEBHOOK_URL) return;
   const safeName = info.playerName.replace(/[\r\n`@]/g, " ").slice(0, 60);
-  const msg = `New JVB upload from **${safeName}** (…${info.playerSid.slice(-4)}): `
-    + `${info.replayCount} replays, ${info.profileCount} profiles (${(info.gzBytes / 1024).toFixed(1)} KB gz) -> \`${info.key}\``;
+  const msg = `New JVB upload from **${safeName}** (…${info.playerSid.slice(-4)}, v${info.collectorVersion}): `
+    + `${info.replayCount} replays, ${info.profileCount} profiles (${(info.bytes / 1024).toFixed(1)} KB zip) -> \`${info.key}\``;
   try {
     await fetch(env.DISCORD_WEBHOOK_URL, {
       method: "POST",
@@ -179,14 +331,10 @@ export default {
       if (!success) return jsonRes({ ok: false, error: "Rate limit exceeded; wait a minute and try again" }, 429, env);
     }
 
-    const bodyRes = await readLimitedBody(req, MAX_BODY_BYTES);
-    if (bodyRes.tooLarge) return jsonRes({ ok: false, error: `Payload exceeds ${MAX_BODY_BYTES} bytes` }, 413, env);
+    const bodyRes = await readLimitedBody(req, MAX_ZIP_BYTES);
+    if (bodyRes.tooLarge) return jsonRes({ ok: false, error: `Bundle exceeds ${MAX_ZIP_BYTES} bytes` }, 413, env);
 
-    let data;
-    try { data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bodyRes.bytes)); }
-    catch { return jsonRes({ ok: false, error: "Invalid UTF-8 JSON body" }, 400, env); }
-
-    const valid = validatePayload(data);
+    const valid = await inspectZip(bodyRes.bytes);
     if (valid.error) return jsonRes({ ok: false, error: valid.error }, 400, env);
 
     const sha256 = await sha256Hex(bodyRes.bytes);
@@ -197,15 +345,15 @@ export default {
 
     const nowIso = new Date().toISOString();
     const tsCompact = nowIso.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-    const key = `submissions/${valid.playerSid}_${tsCompact}_${sha256.slice(0, 12)}.json.gz`;
-    const gz = await gzipBytes(bodyRes.bytes);
+    const key = `submissions/${valid.playerSid}_${tsCompact}_${sha256.slice(0, 12)}.zip`;
 
-    await env.UPLOADS.put(key, gz, {
-      httpMetadata: { contentType: "application/gzip" },
+    await env.UPLOADS.put(key, bodyRes.bytes, {
+      httpMetadata: { contentType: "application/zip" },
       customMetadata: {
         player_sid: valid.playerSid,
         player_name: valid.playerName,
         sha256,
+        collector_version: valid.collectorVersion,
         replay_count: String(valid.replayCount),
         profile_count: String(valid.profileCount),
         uploaded_at: nowIso
@@ -214,11 +362,16 @@ export default {
     await env.UPLOADS.put(dedupeKey, new Uint8Array(0), { customMetadata: { key } });
 
     if (env.DISCORD_WEBHOOK_URL) {
-      ctx.waitUntil(notifyDiscord(env, { ...valid, key, gzBytes: gz.byteLength }));
+      ctx.waitUntil(notifyDiscord(env, { ...valid, key, bytes: bodyRes.bytes.byteLength }));
     }
     return jsonRes({
-      ok: true, duplicate: false, key,
-      replays: valid.replayCount, profiles: valid.profileCount, bytes_gz: gz.byteLength
+      ok: true,
+      duplicate: false,
+      key,
+      player_name: valid.playerName,
+      replays: valid.replayCount,
+      profiles: valid.profileCount,
+      bytes: bodyRes.bytes.byteLength
     }, 201, env);
   }
 };
