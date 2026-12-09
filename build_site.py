@@ -769,12 +769,13 @@ def build_site(
     submissions_dir: pathlib.Path | None,
     include_local: bool,
     out_path: pathlib.Path,
+    pbp_archive_path: pathlib.Path = SITE_DIR / "pbp_archive.json.gz",
 ) -> None:
     blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
     prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
     vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=SITE_DIR / ".vbr_cache.json.gz")
-    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz")
+    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz", submissions_dir=submissions_dir)
     matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, sess_recs)
     matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
@@ -853,7 +854,7 @@ def build_site(
     box_res = compute_box_metrics(box_matches)
     pbp_data = ing.extract_pbp_rallies(
         local_root, include_local, sid_latest, name_to_sid,
-        archive_path=SITE_DIR / "pbp_archive.json.gz", submissions_dir=submissions_dir,
+        archive_path=pbp_archive_path, submissions_dir=submissions_dir,
         vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz",
     )
     rallies = [
@@ -904,8 +905,8 @@ def build_site(
         for r in pbp_res["pbp_rows"]
     ]
 
-    date_min = dt.datetime.fromtimestamp(matches[0].ts).strftime("%Y-%m-%d") if matches else ""
-    date_max = dt.datetime.fromtimestamp(matches[-1].ts).strftime("%Y-%m-%d") if matches else ""
+    date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
+    date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
 
     bundle = {
         "meta": {
@@ -978,10 +979,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Just Volleyball analytics site.")
     parser.add_argument("--submissions", type=pathlib.Path, default=SITE_DIR / "submissions", help="Folder of submitted .zip files")
     parser.add_argument("--local-root", type=pathlib.Path, default=ing.DEFAULT_LOCAL_ROOT, help="Local Godot userdata root")
-    parser.add_argument("--no-local", action="store_true", help="Build strictly from submitted .zip files without local userdata")
+    parser.add_argument("--no-local", action="store_true", help="Build strictly from submitted files without local userdata")
+    parser.add_argument("--pbp-archive", type=pathlib.Path, default=SITE_DIR / "pbp_archive.json.gz", help="Path to archived PBP rallies file")
     parser.add_argument("--out", type=pathlib.Path, default=SITE_DIR / "index.html", help="Output HTML path")
     args = parser.parse_args()
-    build_site(args.local_root, args.submissions, not args.no_local, args.out)
+    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=args.pbp_archive)
 
 
 if __name__ == "__main__":

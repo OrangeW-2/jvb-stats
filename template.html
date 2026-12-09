@@ -346,6 +346,7 @@ __APP_SIMPLE_CSS__
           <button id="mode-btn-simple" type="button" class="seg-btn is-active" aria-pressed="true" title="Streamlined player summary view">Simple</button>
           <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">Advanced</button>
         </div>
+        <button id="open-upload" type="button" class="btn btn-sm" title="Upload match data">Upload Data</button>
         <button id="open-glossary" type="button" class="btn btn-sm btn-ghost hidden" title="Open searchable metric glossary">Glossary</button>
         <button id="theme-toggle" type="button" class="btn btn-sm" title="Switch color theme" aria-label="Switch color theme"></button>
       </div>
@@ -949,6 +950,19 @@ __APP_SIMPLE_CSS__
         </div>
       </div>
       <div id="glossary-body" style="padding:18px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:18px;"></div>
+    </div>
+  </div>
+
+  <!-- Upload Coming Soon Modal -->
+  <div id="upload-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-box" style="max-width:420px;">
+      <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
+        <h2 id="upload-modal-title">Upload Data</h2>
+        <button id="close-upload" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div style="padding:20px;">
+        <p class="prose" style="margin:0;">Coming soon.</p>
+      </div>
     </div>
   </div>
 

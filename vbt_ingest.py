@@ -18,6 +18,7 @@ except ImportError:
     zstd = None
 
 import ingest as _ing
+import r2_sync
 
 SIDE_SWITCH_COOLDOWN_TICKS = 60
 KEPT_VBT_EVENTS = {"rally_start", "rally_end", "contact", "slot_assign", "slot_release", "side_switch"}
@@ -142,10 +143,18 @@ def load_vbtsess_matches(
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
     vbt_cache_path: pathlib.Path | None = None,
+    submissions_dir: pathlib.Path | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
-    if not (include_local and local_root and (local_root / "vbt").exists() and zstd is not None):
+    entries: list[dict] = []
+    if include_local and local_root and (local_root / "vbt").exists() and zstd is not None:
+        entries.extend(_load_local_vbtsess_entries(local_root, vbt_cache_path))
+    seen_names = {item["name"] for item in entries}
+    for item in r2_sync.iter_json_gz_vbtsess_entries(submissions_dir):
+        if item["name"] not in seen_names:
+            seen_names.add(item["name"])
+            entries.append(item)
+    if not entries:
         return [], {}
-    entries = _load_local_vbtsess_entries(local_root, vbt_cache_path)
     records: list[MatchRecord] = []
     stats = Counter()
 
@@ -242,9 +251,12 @@ def load_vbtsess_matches(
                     names_b.add(base_nm)
 
         fname = item["name"]
-        stem_parts = pathlib.PurePosixPath(fname).stem.split("_")
-        ts = dt.datetime.strptime(f"{stem_parts[0]}_{stem_parts[1]}", "%Y-%m-%d_%H-%M-%S").timestamp()
-        ts = max(ts, item["mtime"])
+        if item.get("ts") is not None:
+            ts = float(item["ts"])
+        else:
+            stem_parts = pathlib.PurePosixPath(fname).stem.split("_")
+            ts = dt.datetime.strptime(f"{stem_parts[0]}_{stem_parts[1]}", "%Y-%m-%d_%H-%M-%S").timestamp()
+            ts = max(ts, item["mtime"])
         ts_z = int(meta.get("team_size", 0))
         records.append(
             _ing.MatchRecord(
@@ -554,6 +566,8 @@ def extract_pbp_rallies(
                                 continue
             except Exception:
                 continue
+
+    comm_rallies.extend(r2_sync.iter_json_gz_pbp_rallies(submissions_dir))
 
     selected = []
     for lst in candidates.values():

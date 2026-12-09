@@ -423,7 +423,16 @@
   document.getElementById("close-glossary").addEventListener("click", () => glossaryModal.classList.add("hidden"));
   glossaryModal.addEventListener("click", e => { if (e.target === glossaryModal) glossaryModal.classList.add("hidden"); });
   glossarySearch.addEventListener("input", e => renderGlossary(e.target.value));
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !glossaryModal.classList.contains("hidden")) glossaryModal.classList.add("hidden"); });
+
+  const uploadModal = document.getElementById("upload-modal");
+  document.getElementById("open-upload").addEventListener("click", () => uploadModal.classList.remove("hidden"));
+  document.getElementById("close-upload").addEventListener("click", () => uploadModal.classList.add("hidden"));
+  uploadModal.addEventListener("click", e => { if (e.target === uploadModal) uploadModal.classList.add("hidden"); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (!glossaryModal.classList.contains("hidden")) glossaryModal.classList.add("hidden");
+    if (!uploadModal.classList.contains("hidden")) uploadModal.classList.add("hidden");
+  });
 
   function renderActiveTab() {
     if (state.tab === "scatter") { renderScatter(); renderSandboxTable(); }

@@ -20,6 +20,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+import r2_sync
+
 try:
     import zstandard as zstd
 except ImportError:
@@ -315,6 +317,7 @@ def discover_profile_blobs(
                             continue
             except Exception:
                 continue
+    blobs.extend(r2_sync.iter_json_gz_profile_blobs(submissions_dir))
     return blobs
 
 
@@ -865,6 +868,13 @@ def load_vbr_matches(
                                 records.append(rec)
             except Exception:
                 continue
+
+    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir):
+        stats["total_entries"] += 1
+        rec, st = match_from_vbr_parsed(src_id, mt_ts, meta, slots, events, sid_latest_name, name_to_sid)
+        stats[st] += 1
+        if rec:
+            records.append(rec)
 
     return records, dict(stats)
 
