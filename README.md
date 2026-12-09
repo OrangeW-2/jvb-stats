@@ -1,54 +1,67 @@
 # Just Volleyball Stats
 
-Static analytics site for Just Volleyball. Computes Elo, Bradley-Terry MMR, Box BPM, Markov EPA, Rally RAPM, VPM, V-WAR, and others.
+Static analytics site for Just Volleyball (`4v4` and `5v5`, at most 1 CPU per team). Computes Elo, Bradley-Terry MMR, Box BPM, Markov EPA, Rally RAPM, VPM, V-WAR, and role ratings (Libero, Setter, Spiker, Server, Blocker) across Simple and Full views.
 
 Live site: https://orangew-2.github.io/jvb-stats/
 
-## Requirements
+## Submitting Player Data
 
-- Python 3
-- `numpy`, `scipy`, `scikit-learn`, `zstandard`
+The live site rebuilds automatically from uploaded bundles every 4 hours.
 
-```powershell
-pip install numpy scipy scikit-learn zstandard
-```
+**Option 1 (browser folder upload):**
 
-## Usage
+1. Open https://orangew-2.github.io/jvb-stats/ and click **Upload Data**.
+2. Copy `%APPDATA%\Godot\app_userdata\volleyball` and open or drop the `volleyball` folder (select the full `volleyball` folder, not just `data`, so `.vbr` replays are included for play-by-play).
+3. Your browser strips chat logs, cosmetic configs, settings, Steam tokens, and 3D replay pose frames locally before uploading the resulting `.zip`.
 
-Build `index.html` from local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`) and any `.zip` bundles in `submissions/`:
+**Option 2 (Windows `.bat` collector):**
 
-```powershell
-python build_site.py
-```
-
-Build strictly from `submissions/` without local userdata:
-
-```powershell
-python build_site.py --no-local
-```
+Run [`collect_just_volleyball_data.bat`](collect_just_volleyball_data.bat) (`v1.1`, also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or send it directly to OrangeW.
 
 ## Play-by-Play Sources
 
 Play-by-play (PBP) rallies come from two sources:
 
-1. `.vbtsess` VBT recordings (full contact telemetry). A `.vbtsess` rally always wins for one `match_seed`.
-2. `.vbr` replay events, reconstructed by `vbr_pbp.py` when no `.vbtsess` recording exists. These rallies carry `"src": "vbr"`.
+1. `.vbtsess` VBT recordings (full contact telemetry). A `.vbtsess` recording always wins for a given `match_seed`.
+2. `.vbr` replay contact events, reconstructed by `vbr_pbp.py` when no `.vbtsess` recording exists (`"src": "vbr"`).
 
-Collector `v1.1` keeps only contact events in `replays/vbr_replays.json` (no 3D pose frames, no 3D ball positions). Blocker metrics ignore `src == "vbr"` rallies, because about 25-30% of non-combo blocks have no slot ID.
+Both the browser uploader and collector `v1.1` keep only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames). Blocker metrics ignore `src == "vbr"` rallies because ~25-30% of non-combo blocks have no slot ID.
 
-Check the reconstruction against local `.vbtsess` recordings:
+Check `.vbr` reconstruction against local `.vbtsess` recordings:
 
 ```powershell
 python vbr_pbp_bench.py                                 # Gate 1: correlation table
 python vbr_pbp_bench.py --collector-zip <bundle.zip>    # Gate 2: v1.1 round-trip
 ```
 
-## Collecting Player Data
+## Local Build
 
-Option 1 (script):
+Requirements: Python 3 with `numpy`, `scipy`, `scikit-learn`, `zstandard` (plus `boto3` for S3-mode R2 sync and Node.js for `r2_sync.py verify`).
 
-Run `collect_just_volleyball_data.bat` on Windows to package a player's Just Volleyball data into a `.zip`, then drop the `.zip` into OrangeW's DMs.
+```powershell
+pip install numpy scipy scikit-learn zstandard
+```
 
-Option 2 (manual):
+Build `index.html` from local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`), `pbp_archive.json.gz`, and any bundles in `submissions/`:
 
-Open `%APPDATA%\Godot\app_userdata\volleyball`, zip the `replays` and `data` folders (zipping `replays` alone works for match records; including `data\profiles.json` adds Steam IDs and box-score stats), and send the `.zip` to be placed in `submissions/`.
+```powershell
+python build_site.py
+```
+
+Build strictly from `submissions/` and `pbp_archive.json.gz` without local userdata:
+
+```powershell
+python build_site.py --no-local
+```
+
+Verify inline JavaScript syntax, privacy scrubbing, match floors, and OOF role-delta centering:
+
+```powershell
+python r2_sync.py verify --html index.html
+```
+
+## Upload Worker and CI Pipeline
+
+- `worker/index.js`: Cloudflare Worker that validates uploaded `.zip` bundles (`<= 15 MB`, path allowlist, `manifest.json` checks, SHA-256 deduplication) and stores them in R2 under `submissions/`.
+- `r2_sync.py`: seeds baseline data (`seed`), pulls `baseline/`, `corpus/community_corpus.json.gz`, and pending `submissions/` (`pull`), compacts processed uploads into `corpus/community_corpus.json.gz` (`compact`), and runs post-build checks (`verify`).
+- `.github/workflows/rebuild.yml`: runs on push to `main`, every 4 hours, or manual dispatch to pull from R2, build `_site/index.html`, run `r2_sync.py verify`, compact new uploads, and deploy to GitHub Pages.
