@@ -621,6 +621,25 @@ def extract_box_matches(
     return {"matches": matches, "skipped": dict(skipped)}
 
 
+def infer_vbr_start_set(pt_events: list[tuple[float, dict]]) -> int:
+    """Infer the active set when a .vbr replay's t=0 slots were captured."""
+    if not pt_events:
+        return 1
+    first_t, p0 = pt_events[0]
+    if first_t >= VBR_PRUNE_CHUNK_S:
+        return 1
+    s0 = int(p0.get("set", 1) or 1)
+    if len(pt_events) >= 2 and first_t < 2.0:
+        p1 = pt_events[1][1]
+        s1 = int(p1.get("set", s0) or s0)
+        if s1 > s0:
+            if (int(p1.get("h", 0) or 0) + int(p1.get("a", 0) or 0)) > 1:
+                return s1
+            if (s1 - s0) >= 2:
+                return s1 - 1
+    return s0
+
+
 def match_from_vbr_parsed(
     source_id: str,
     mtime_ts: float,
@@ -643,10 +662,7 @@ def match_from_vbr_parsed(
         if isinstance(e, dict) and e.get("k") == "point" and isinstance(e.get("d"), dict)
     ]
     pts = [d for _, d in pt_events]
-    # Long replays prune early events in 120s ring-buffer chunks while keeping
-    # slots captured at t=0; only trust pts[0]["set"] when unpruned.
-    first_pt_t = pt_events[0][0] if pt_events else 0.0
-    set0 = 1 if first_pt_t >= VBR_PRUNE_CHUNK_S else (int(pts[0].get("set", 1)) if pts else 1)
+    set0 = infer_vbr_start_set(pt_events)
     tot = hs + aws
     win_final = 1 if hs > aws else -1
     win_tid = win_final * ((-1) ** (tot - 1))

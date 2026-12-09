@@ -383,10 +383,11 @@ def reconstruct_with_stats(
 
     first_pt_t = pts[0]["t"]
     pruned = first_pt_t >= _ing.VBR_PRUNE_CHUNK_S
-    # `d["w"]` is a stable home/away polarity and `slots[*]["side"]` is the side
-    # each player held in set 1, so both are converted to the physical side of
-    # the current set with `(-1) ** (set - 1)` (teams swap ends between sets).
-    cur_set = int(_num(pts[0]["d"].get("set", 1), 1) or 1)
+    set0 = _ing.infer_vbr_start_set([(p["t"], p["d"]) for p in pts])
+    set0_flip = (-1) ** (set0 - 1)
+    # `d["w"]` is a stable home/away polarity, whereas unpruned `slots[*]["side"]`
+    # starts in `set0` and must be normalized back to Set-1 polarity via `set0_flip`.
+    cur_set = int(_num(pts[0]["d"].get("set", 1), 1) or 1) if pruned else set0
     flip = (-1) ** (cur_set - 1)
 
     stem = pathlib.PurePosixPath(source_name).stem
@@ -402,9 +403,8 @@ def reconstruct_with_stats(
         raw_name = str(s.get("name", "")).strip()
         is_bot = bool(s.get("is_bot", False))
         key, disp = _ing.resolve_player_key(raw_name, None, is_bot, sid_latest, name_to_sid)
-        active_slots[idx] = {"key": key, "name": disp, "side": int(_num(s.get("side", 0), 0)), "tid": 0}
-    for info in active_slots.values():
-        info["tid"] = info["side"] * flip
+        base_side = int(_num(s.get("side", 0), 0)) * set0_flip
+        active_slots[idx] = {"key": key, "name": disp, "side": base_side, "tid": base_side * flip}
 
     def set_flip(new_flip: int) -> None:
         nonlocal flip
@@ -427,7 +427,10 @@ def reconstruct_with_stats(
 
         pd = ev["d"]
         pt_set = int(_num(pd.get("set", cur_set), cur_set) or cur_set)
-        if pt_set != cur_set:
+        if ev is pts[0] and not pruned and pt_set < set0:
+            buf = []
+            continue
+        if pt_set > cur_set:
             cur_set = pt_set
             set_flip((-1) ** (cur_set - 1))
         w_tid = int(_num(pd.get("w", 0), 0))
