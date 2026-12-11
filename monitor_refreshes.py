@@ -227,10 +227,11 @@ def fetch_latest_actions_run(url: str = ACTIONS_RUNS_URL, timeout_s: int = 10) -
             payload = json.loads(resp.read().decode("utf-8"))
         runs = payload.get("workflow_runs") or []
         completed = next((r for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"), None)
+        active = runs[0] if runs and runs[0].get("status") in ("in_progress", "queued") else None
         pick = completed or (runs[0] if runs else None)
         if not pick:
             return {"ok": False, "error": "No workflow runs returned"}
-        return {
+        res: dict[str, Any] = {
             "ok": True,
             "run": {
                 "id": pick.get("id"),
@@ -242,6 +243,15 @@ def fetch_latest_actions_run(url: str = ACTIONS_RUNS_URL, timeout_s: int = 10) -
                 "html_url": pick.get("html_url"),
             },
         }
+        if active and active.get("id") != pick.get("id"):
+            res["active_run"] = {
+                "id": active.get("id"),
+                "event": active.get("event"),
+                "status": active.get("status"),
+                "created_at": active.get("created_at"),
+                "html_url": active.get("html_url"),
+            }
+        return res
     except urllib.error.HTTPError as exc:
         return {"ok": False, "error": f"GitHub API HTTP {exc.code}"}
     except Exception as exc:
@@ -593,6 +603,11 @@ def format_report(
                 f"Build trigger: {run.get('event')} | status={run.get('conclusion') or run.get('status')} | "
                 f"updated={run.get('updated_at')} | {run.get('html_url')}"
             )
+            active = run_info.get("active_run")
+            if isinstance(active, dict):
+                lines.append(
+                    f"Active workflow run: {active.get('event')} ({active.get('status')}) started {active.get('created_at')} | {active.get('html_url')}"
+                )
         elif run_info.get("error"):
             lines.append(f"Build trigger lookup: {run_info['error']}")
 

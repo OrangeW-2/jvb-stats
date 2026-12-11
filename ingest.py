@@ -707,36 +707,35 @@ def match_from_vbr_parsed(
         ),
         key=lambda x: (x[0], x[1], x[2]),
     )
+    def slot_key(slot_d: dict[str, Any]) -> str:
+        return resolve_player_key(slot_d["name"], None, False, sid_latest_name, name_to_sid)[0]
+
+    def clear_slot(slot_d: dict[str, Any]) -> None:
+        slot_d.update({"name": "", "is_bot": True, "vacated": False})
+
     for _, _, _, sd in seat_events:
         s_idx = int(sd.get("s", -1))
         if not (0 <= s_idx < len(final_slots)):
             continue
         if bool(sd.get("bot", False)):
+            if final_slots[s_idx]["is_bot"]:
+                continue
             final_slots[s_idx]["vacated"] = True
-            cur_name = final_slots[s_idx]["name"]
-            if cur_name and not final_slots[s_idx]["is_bot"]:
-                cur_key, _ = resolve_player_key(cur_name, None, False, sid_latest_name, name_to_sid)
-                if any(
-                    oi != s_idx and not o["is_bot"]
-                    and resolve_player_key(o["name"], None, False, sid_latest_name, name_to_sid)[0] == cur_key
+            if final_slots[s_idx]["name"]:
+                cur_key = slot_key(final_slots[s_idx])
+                if cur_key != CPU_KEY and any(
+                    oi != s_idx and not o["is_bot"] and slot_key(o) == cur_key
                     for oi, o in enumerate(final_slots)
                 ):
-                    final_slots[s_idx]["name"] = ""
-                    final_slots[s_idx]["is_bot"] = True
-                    final_slots[s_idx]["vacated"] = False
+                    clear_slot(final_slots[s_idx])
         else:
             new_name = str(sd.get("name", "")).strip()
             new_key, _ = resolve_player_key(new_name, None, False, sid_latest_name, name_to_sid)
-            for other_idx, other in enumerate(final_slots):
-                if other_idx != s_idx and other["vacated"] and not other["is_bot"]:
-                    other_key, _ = resolve_player_key(other["name"], None, False, sid_latest_name, name_to_sid)
-                    if other_key == new_key:
-                        other["name"] = ""
-                        other["is_bot"] = True
-                        other["vacated"] = False
-            final_slots[s_idx]["name"] = new_name
-            final_slots[s_idx]["is_bot"] = False
-            final_slots[s_idx]["vacated"] = False
+            if new_key != CPU_KEY:
+                for other_idx, other in enumerate(final_slots):
+                    if other_idx != s_idx and not other["is_bot"] and slot_key(other) == new_key:
+                        clear_slot(other)
+            final_slots[s_idx].update({"name": new_name, "is_bot": False, "vacated": False})
 
     team_a, team_b = [], []
     names_a, names_b = set(), set()

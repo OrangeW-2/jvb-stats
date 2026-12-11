@@ -342,6 +342,11 @@ def _apply_seat(sd: dict, active_slots: dict[int, dict], sid_latest: dict[str, s
     raw_name = str(sd.get("name", "")).strip()
     key, disp = _ing.resolve_player_key(raw_name, None, False, sid_latest, name_to_sid)
     if key:
+        # Clear any prior slot held by this player on a direct team/seat switch without bot=True.
+        if key != _ing.CPU_KEY:
+            for other_idx, other in active_slots.items():
+                if other_idx != idx and other["key"] == key:
+                    other["key"], other["name"] = _ing.CPU_KEY, "[CPU]"
         cur["key"], cur["name"] = key, disp
 
 
