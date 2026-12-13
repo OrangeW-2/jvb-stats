@@ -43,15 +43,15 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz
+        run: python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz
 
       - name: Build site
         run: |
           mkdir -p _site
-          python build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html
+          python src/build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html
 
       - name: Verify built output
-        run: python r2_sync.py verify --html _site/index.html
+        run: python src/r2_sync.py verify --html _site/index.html
 
       - name: Compact new R2 submissions
         env:
@@ -59,7 +59,7 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python r2_sync.py compact --staging-dir _r2_staging
+        run: python src/r2_sync.py compact --staging-dir _r2_staging
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6

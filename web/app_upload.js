@@ -3,7 +3,7 @@
   const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
   const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
   const WIN_FOLDER_PATH = "%APPDATA%\\Godot\\app_userdata\\volleyball";
-  const COLLECTOR_URL = "https://raw.githubusercontent.com/OrangeW-2/jvb-stats/main/collect_just_volleyball_data.bat";
+  const COLLECTOR_URL = "https://raw.githubusercontent.com/OrangeW-2/jvb-stats/main/scripts/collect_just_volleyball_data.bat";
   const STEAM_ID_RE = /^7656119\d{10}$/;
   const FORBIDDEN_KEYS = new Set([
     "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",

@@ -6,7 +6,7 @@ output. Then it aligns rallies, reports contact-kind agreement, and correlates
 per-player metrics between the two sources.
 
 Usage:
-    python vbr_pbp_bench.py [--limit N] [--json out.json] [--verbose]
+    python scripts/vbr_pbp_bench.py [--limit N] [--json out.json] [--verbose]
 """
 
 from __future__ import annotations
@@ -20,15 +20,16 @@ import os
 import pathlib
 import sys
 
+ROOT = pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball"
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR / "src"))
+
 import build_site as bs
 import extra_metrics as em
 import ingest
 import role_metrics as rm
 import vbt_ingest
 import vbr_pbp
-
-ROOT = pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball"
-HERE = pathlib.Path(__file__).resolve().parent
 
 PASS_KINDS = {"bump", "receive", "dig", "shank"}
 HIT_KINDS = {"attack", "tip", "dump"}
@@ -95,9 +96,9 @@ def _align(win_a: list[int], win_b: list[int]) -> list[tuple[int, int]]:
 
 def discover_pairs() -> list[tuple[str, pathlib.Path, dict, list, list, dict, list]]:
     sid_latest, _, name_to_sid = ingest.build_identity_maps(
-        ingest.discover_profile_blobs(ROOT, HERE / "submissions", include_local=True)
+        ingest.discover_profile_blobs(ROOT, ROOT_DIR / "data" / "submissions", include_local=True)
     )
-    entries = vbt_ingest._load_local_vbtsess_entries(ROOT, HERE / ".vbt_cache.json.gz")
+    entries = vbt_ingest._load_local_vbtsess_entries(ROOT, ROOT_DIR / ".cache" / "vbt_cache.json.gz")
     sess_by_seed: dict[int, dict] = {}
     for item in entries:
         ent = item["ent"]
@@ -276,7 +277,7 @@ def gate2_roundtrip(zip_path: pathlib.Path) -> int:
         ok = ok and good
 
     sid_latest, _, name_to_sid = ingest.build_identity_maps(
-        ingest.discover_profile_blobs(None, HERE / "submissions", include_local=False)
+        ingest.discover_profile_blobs(None, ROOT_DIR / "data" / "submissions", include_local=False)
     )
     bad, same, differ = 0, 0, []
     for item in entries:
@@ -359,7 +360,7 @@ def main() -> int:
             flag = "" if th2 == tt2 else f"  TEAM {th2}/{tt2}"
             print(f"  {name:<42} sess={ns:<4} rec={nr:<4}{flag}")
 
-    blobs = ingest.discover_profile_blobs(ROOT, HERE / "submissions", include_local=True)
+    blobs = ingest.discover_profile_blobs(ROOT, ROOT_DIR / "data" / "submissions", include_local=True)
     sid_latest, _, name_to_sid = ingest.build_identity_maps(blobs)
     box_matches = ingest.extract_box_matches(blobs, sid_latest, name_to_sid)["matches"]
     names = {k: k for k in {c["key"] for r in vb + vr for c in r["contacts"] if c.get("key")}}

@@ -4,7 +4,7 @@ EPA, Rally RAPM, VPM, V-WAR) and build a standalone, player-agnostic HTML site.
 
 from __future__ import annotations
 
-import argparse, datetime as dt, inspect, json, math, os, pathlib, re, sys
+import argparse, datetime as dt, inspect, json, math, os, pathlib, re, shutil, sys
 from collections import Counter, defaultdict
 
 for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -21,8 +21,8 @@ _LR_USES_ALPHA = "alpha" in inspect.signature(LogisticRegression.__init__).param
 def _make_lr(c: float, **kw) -> LogisticRegression:
     return LogisticRegression(alpha=1.0 / c, **kw) if _LR_USES_ALPHA else LogisticRegression(C=c, **kw)
 
-SITE_DIR = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(SITE_DIR))
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
 import extra_metrics as em  # noqa: E402
@@ -771,13 +771,13 @@ def build_site(
     submissions_dir: pathlib.Path | None,
     include_local: bool,
     out_path: pathlib.Path,
-    pbp_archive_path: pathlib.Path = SITE_DIR / "pbp_archive.json.gz",
+    pbp_archive_path: pathlib.Path = ROOT_DIR / "data" / "pbp_archive.json.gz",
 ) -> None:
     blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
     prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
-    vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=SITE_DIR / ".vbr_cache.json.gz")
-    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz", submissions_dir=submissions_dir)
+    vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz")
+    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=ROOT_DIR / ".cache" / "vbt_cache.json.gz", submissions_dir=submissions_dir)
     matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, sess_recs)
     matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
@@ -857,7 +857,7 @@ def build_site(
     pbp_data = ing.extract_pbp_rallies(
         local_root, include_local, sid_latest, name_to_sid,
         archive_path=pbp_archive_path, submissions_dir=submissions_dir,
-        vbt_cache_path=SITE_DIR / ".vbt_cache.json.gz",
+        vbt_cache_path=ROOT_DIR / ".cache" / "vbt_cache.json.gz",
     )
     rallies = [
         r for r in pbp_data["rallies"]
@@ -950,46 +950,35 @@ def build_site(
     }
 
     check_finite(bundle)
-    template_path = SITE_DIR / "template.html"
-    tpl = template_path.read_text(encoding="utf-8")
-    assets = [
-        ("__SITE_DATA_JSON__", json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026").replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")),
-        ("__APP_SIMPLE_CSS__", (SITE_DIR / "app_simple.css").read_text(encoding="utf-8")),
-        ("__APP_CORE_JS__", (SITE_DIR / "app_core.js").read_text(encoding="utf-8")),
-        ("__APP_ROLES_JS__", (SITE_DIR / "app_roles.js").read_text(encoding="utf-8")),
-        ("__APP_EXTRA_JS__", (SITE_DIR / "app_extra.js").read_text(encoding="utf-8")),
-        ("__APP_VIEWS_JS__", (SITE_DIR / "app_views.js").read_text(encoding="utf-8")),
-        ("__APP_UPLOAD_JS__", (SITE_DIR / "app_upload.js").read_text(encoding="utf-8")),
-        ("__APP_SIMPLE_JS__", (SITE_DIR / "app_simple.js").read_text(encoding="utf-8")),
-    ]
+    web_dir = ROOT_DIR / "web"
+    tpl = (web_dir / "template.html").read_text(encoding="utf-8")
+    asset_files = (
+        ("__APP_SIMPLE_CSS__", "app_simple.css"), ("__APP_CORE_JS__", "app_core.js"), ("__APP_ROLES_JS__", "app_roles.js"),
+        ("__APP_EXTRA_JS__", "app_extra.js"), ("__APP_VIEWS_JS__", "app_views.js"), ("__APP_UPLOAD_JS__", "app_upload.js"), ("__APP_SIMPLE_JS__", "app_simple.js"),
+    )
+    site_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026").replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     out_html = tpl
-    for ph, text in assets:
+    for ph, text in [("__SITE_DATA_JSON__", site_json)] + [(ph, (web_dir / fn).read_text(encoding="utf-8")) for ph, fn in asset_files]:
         if ph not in out_html:
-            raise RuntimeError(f"Missing {ph} placeholder in template.html")
+            raise RuntimeError(f"Missing {ph} placeholder in web/template.html")
         out_html = out_html.replace(ph, text, 1)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(out_html, encoding="utf-8")
-    role_summary = ""
-    if roles_res:
-        rmeta = roles_res["meta"]
-        role_summary = (
-            f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, "
-            f"{rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos"
-        )
-    print(
-        f"Built {out_path} ({len(out_html.encode('utf-8')):,} bytes): "
-        f"{len(matches)} matches, {len(mmr_players)} MMR players, "
-        f"{len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}"
-    )
+    fav_src = ROOT_DIR / "favicon.svg"
+    if fav_src.exists() and out_path.parent.resolve() != ROOT_DIR.resolve():
+        shutil.copy2(fav_src, out_path.parent / "favicon.svg")
+    rmeta = roles_res["meta"] if roles_res else None
+    role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
+    print(f"Built {out_path} ({len(out_html.encode('utf-8')):,} bytes): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build standalone Just Volleyball analytics site.")
-    parser.add_argument("--submissions", type=pathlib.Path, default=SITE_DIR / "submissions", help="Folder of submitted .zip files")
+    parser.add_argument("--submissions", type=pathlib.Path, default=ROOT_DIR / "data" / "submissions", help="Folder of submitted .zip files")
     parser.add_argument("--local-root", type=pathlib.Path, default=ing.DEFAULT_LOCAL_ROOT, help="Local Godot userdata root")
     parser.add_argument("--no-local", action="store_true", help="Build strictly from submitted files without local userdata")
-    parser.add_argument("--pbp-archive", type=pathlib.Path, default=SITE_DIR / "pbp_archive.json.gz", help="Path to archived PBP rallies file")
-    parser.add_argument("--out", type=pathlib.Path, default=SITE_DIR / "index.html", help="Output HTML path")
+    parser.add_argument("--pbp-archive", type=pathlib.Path, default=ROOT_DIR / "data" / "pbp_archive.json.gz", help="Path to archived PBP rallies file")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT_DIR / "index.html", help="Output HTML path")
     args = parser.parse_args()
     build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=args.pbp_archive)
 

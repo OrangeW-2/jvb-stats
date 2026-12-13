@@ -21,7 +21,9 @@ import urllib.request
 import zipfile
 from typing import Any
 
-SITE_DIR = pathlib.Path(__file__).resolve().parent
+SRC_DIR = pathlib.Path(__file__).resolve().parent
+ROOT_DIR = SRC_DIR.parent
+sys.path.insert(0, str(SRC_DIR))
 DEFAULT_BUCKET = "jvb-stats-uploads"
 FORBIDDEN_KEYS = frozenset({
     "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",
@@ -517,7 +519,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
             vbr_entries.append(_scrub_vbr_entry(p.name, pst.st_mtime, meta, slots, events))
 
     vbt_entries: list[dict[str, Any]] = []
-    for item in vbt_ingest._load_local_vbtsess_entries(local_root, SITE_DIR / ".vbt_cache.json.gz"):
+    for item in vbt_ingest._load_local_vbtsess_entries(local_root, ROOT_DIR / ".cache" / "vbt_cache.json.gz"):
         ent = item["ent"]
         if ent.get("skip") or tuple(ent.get("first_world") or ()) != (0, 0, 0, 0):
             continue
@@ -956,8 +958,8 @@ def main() -> int:
 
     p_seed = sub.add_parser("seed", help="Scrub local baseline and upload to R2.")
     p_seed.add_argument("--local-root", type=pathlib.Path, default=pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball")
-    p_seed.add_argument("--submissions", type=pathlib.Path, default=SITE_DIR / "submissions")
-    p_seed.add_argument("--pbp-archive", type=pathlib.Path, default=SITE_DIR / "pbp_archive.json.gz")
+    p_seed.add_argument("--submissions", type=pathlib.Path, default=ROOT_DIR / "data" / "submissions")
+    p_seed.add_argument("--pbp-archive", type=pathlib.Path, default=ROOT_DIR / "data" / "pbp_archive.json.gz")
     p_seed.add_argument("--bucket", default=None)
     p_seed.add_argument("--force", action="store_true")
 

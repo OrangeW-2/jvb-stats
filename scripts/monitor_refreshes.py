@@ -20,9 +20,9 @@ from xml.sax.saxutils import escape as xml_escape
 
 SITE_URL = "https://orangew-2.github.io/jvb-stats/"
 ACTIONS_RUNS_URL = "https://api.github.com/repos/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/runs?per_page=5"
-SITE_DIR = pathlib.Path(__file__).resolve().parent
-DEFAULT_STATE_PATH = SITE_DIR / ".refresh_state.json"
-DEFAULT_LOG_PATH = SITE_DIR / ".refresh_history.log"
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_STATE_PATH = ROOT_DIR / ".cache" / "refresh_state.json"
+DEFAULT_LOG_PATH = ROOT_DIR / ".cache" / "refresh_history.log"
 DEFAULT_FOCUS_PLAYER = "OrangeW"
 DEFAULT_INTERVAL_SEC = 120
 MAX_NEW_MATCHES_SHOWN = 15

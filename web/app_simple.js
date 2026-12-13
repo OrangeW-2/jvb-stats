@@ -47,7 +47,7 @@
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Liberos ranked by first-contact pass quality on serve-receives and floor digs.",
       primaryStat: r => `${fmt(r.clean, 1)}% clean passes`,
-      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} serve-receive, ${r.dig_n} digs) · ${fmt(r.in_sys, 1)}% in-system`,
+      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} serve-receive, ${r.dig_n} digs) · ${fmt(r.in_sys, 1)}% in-system · ${fmt(r.sec_pct, 1)}% 2nd-touch`,
       tip: "Serve-receive and floor dig reliability keeping the offense in system.",
       sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · ${fmt(r.err_pct, 1)}% err`,
       podiumStat: r => `${fmt(r.clean, 1)}% clean · ${fmt(r.in_sys, 1)}% in-system`,

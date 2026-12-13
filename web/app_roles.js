@@ -22,7 +22,9 @@
     rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_raw: r[10],
     l_eff: (100 * r[9]) / (r[6] + 40), l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
     fc_share: r[14], fc_per_r: r[15], in_sys: r[16], clean: r[17], err_pct: r[18], sc_pct: r[19],
-    vpm: r[20], rec_eff: r[21] ?? null, rec_n: r[22] ?? 0, blk_neut_pct: r[23] ?? 0
+    vpm: r[20], rec_eff: r[21] ?? null, rec_n: r[22] ?? 0, blk_neut_pct: r[23] ?? 0,
+    sec_n: r[24] ?? 0, sec_pct: r[25] ?? null, sec_per_r: r[26] ?? null,
+    sec_eff: r[27] ?? null, sec_atk_pct: r[28] ?? null
   })) : [];
 
   // Attach qualified role efficiency metrics onto main scatter player objects
@@ -532,7 +534,7 @@
     if (!hasPbp || !roleLiberos.length) return;
     const rm = ROLES.meta;
     document.getElementById("libero-sub").textContent =
-      `5-fold DataVolley pass-grade model across ${rm.libero_events_human.toLocaleString()} human cross-net first contacts (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100).`;
+      `5-fold DataVolley pass-grade model across ${rm.libero_events_human.toLocaleString()} human cross-net first contacts (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100), plus ${(rm.lib2_events_human || 0).toLocaleString()} non-setter second touches graded on the setter-delivery model.`;
 
     roleLiberos.forEach(p => {
       const baseEff = (100 * p.sum_delta) / Math.max(1, p.fc_n + state.rLM);
@@ -540,17 +542,28 @@
       p.l_se = (rm.lib_sigma || 16.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.fc_n) + state.rLM));
       p.sr_se = p.sr_n > 0 ? (rm.sr_sigma || 16.0) / Math.sqrt(p.sr_n + 25) : null;
       p.dig_se = p.dig_n > 0 ? (rm.dig_sigma || 16.0) / Math.sqrt(p.dig_n + 25) : null;
+      p.sec_se = p.sec_n > 0 ? (rm.lib2_sigma || 16.0) / Math.sqrt(p.sec_n + 25) : null;
       p.low_conf = !p.qualified || (state.rLRecent ? p.rec_n < 15 : p.fc_n < LOW_CONF_MIN_EVENTS);
     });
     const qList = roleLiberos.filter(p => p.qualified && p.l_eff !== null);
     const byLeff = [...qList].sort((a, b) => b.l_eff - a.l_eff);
     const bySr = [...qList].filter(p => p.sr_eff !== null).sort((a, b) => b.sr_eff - a.sr_eff);
     const byDig = [...qList].filter(p => p.dig_eff !== null).sort((a, b) => b.dig_eff - a.dig_eff);
+    const bySec = [...qList].filter(p => p.sec_pct !== null && p.sec_n >= 10).sort((a, b) => b.sec_pct - a.sec_pct);
     const primCnt = qList.filter(p => p.is_primary).length;
+    // Terciles of 2nd%T split the qualified pool into defensive / balanced / distributor liberos.
+    const secVals = qList.map(p => p.sec_pct).filter(v => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
+    const secT1 = secVals.length ? secVals[Math.floor(secVals.length / 3)] : null;
+    const secT2 = secVals.length ? secVals[Math.floor((2 * secVals.length) / 3)] : null;
+    roleLiberos.forEach(p => {
+      p.sec_role = (p.sec_pct === null || secT1 === null) ? "First-contact"
+        : (p.sec_pct <= secT1 ? "Defensive" : (p.sec_pct <= secT2 ? "Balanced" : "Distributor"));
+    });
     renderRoleKpis("libero-kpis", [
       byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM}${state.rLRecent ? ", 7d" : ""})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${fmt(byLeff[0].in_sys, 1)}% InSys)`, tip: "Top qualified player by DataVolley pass-grade L-Eff", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
       bySr[0] ? { lbl: "Top serve-receive (SR-Eff)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive efficiency (m=25)", pickIdx: bySr[0].idx } : { lbl: "Top SR-Eff", val: "-", sub: "" },
       byDig[0] ? { lbl: "Top floor dig (Dig-Eff)", val: byDig[0].name, sub: `${fmt(byDig[0].dig_eff, 2, true)} (${byDig[0].dig_n} digs)`, tip: "Top hard-dig efficiency off attacks/tips/blocks (m=25)", pickIdx: byDig[0].idx } : { lbl: "Top Dig-Eff", val: "-", sub: "" },
+      bySec[0] ? { lbl: "Top 2nd-touch share (2nd%T)", val: bySec[0].name, sub: `${fmt(bySec[0].sec_pct, 1)}% (${bySec[0].sec_n} 2nd)`, tip: "Largest share of own touches taken as the team's second contact: a distributor libero", pickIdx: bySec[0].idx } : { lbl: "Top 2nd%T", val: "-", sub: "" },
       { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified players with >=100 non-setter rallies and >=40 first contacts" }
     ], idx => { state.rLSel = idx; renderLiberoTab(); });
 
@@ -558,19 +571,24 @@
     const q = state.rLSearch.trim().toLowerCase();
     const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
     const isSrDig = state.rLMode === "sr_dig";
+    const isSec = state.rLMode === "second";
+    const exTitle = document.getElementById("r-lib-explorer-title");
+    if (exTitle) exTitle.textContent = isSrDig ? "Libero explorer (dot size = serve-receive contacts)"
+      : (isSec ? "Libero explorer (dot size = second contacts)" : "Libero explorer (dot size = first contacts)");
     renderRoleScatter("r-libero-svg", "r-libero-tip", list, {
-      xFn: isSrDig ? p => p.sr_eff : p => p.fc_per_r,
-      yFn: isSrDig ? p => p.dig_eff : p => p.l_eff,
+      xFn: isSrDig ? p => p.sr_eff : (isSec ? p => p.sec_pct : p => p.fc_per_r),
+      yFn: isSrDig ? p => p.dig_eff : (isSec ? p => p.sec_eff : p => p.l_eff),
       xSeFn: isSrDig ? p => p.sr_se : null,
-      ySeFn: isSrDig ? p => p.dig_se : p => p.l_se,
+      ySeFn: isSrDig ? p => p.dig_se : (isSec ? p => p.sec_se : p => p.l_se),
       showErrBars: state.rLErr,
       dimLowConf: state.rLDimLow,
       isLowConfFn: p => p.low_conf,
-      rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.fc_n) * 0.55)), xDec: isSrDig ? 1 : 2,
-      xLabel: isSrDig ? "Serve-receive SR-Eff (pts / 100 SR, m=25)" : "First-contact workload (first contacts / rally)",
-      yLabel: isSrDig ? "Floor hard-dig Dig-Eff (pts / 100 digs, m=25)" : `True first-contact L-Eff (pts / 100 FC, m=${state.rLM})`,
+      rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(isSec ? p.sec_n : p.fc_n) * (isSec ? 0.85 : 0.55))),
+      xDec: isSrDig || isSec ? 1 : 2,
+      xLabel: isSrDig ? "Serve-receive SR-Eff (pts / 100 SR, m=25)" : (isSec ? "Second-touch share (2nd%T of own touches)" : "First-contact workload (first contacts / rally)"),
+      yLabel: isSrDig ? "Floor hard-dig Dig-Eff (pts / 100 digs, m=25)" : (isSec ? "2nd-Eff (pts / 100 2nd, m=25)" : `True first-contact L-Eff (pts / 100 FC, m=${state.rLM})`),
       selIdx: state.rLSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · L-VPM: ${fmt(p.l_vpm, 2, true)}<br/>SR-Eff: ${fmt(p.sr_eff, 2, true)}${p.sr_se !== null ? ` (±${fmt(p.sr_se, 1)})` : ""} · Dig-Eff: ${fmt(p.dig_eff, 2, true)}${p.dig_se !== null ? ` (±${fmt(p.dig_se, 1)})` : ""}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · L-VPM: ${fmt(p.l_vpm, 2, true)}<br/>SR-Eff: ${fmt(p.sr_eff, 2, true)}${p.sr_se !== null ? ` (±${fmt(p.sr_se, 1)})` : ""} · Dig-Eff: ${fmt(p.dig_eff, 2, true)}${p.dig_se !== null ? ` (±${fmt(p.dig_se, 1)})` : ""}<br/>2nd: ${p.sec_n} (${fmt(p.sec_per_r, 2)}/R, ${fmt(p.sec_pct, 1)}%T) · 2nd-Eff: ${fmt(p.sec_eff, 2, true)}${p.sec_se !== null ? ` (±${fmt(p.sec_se, 1)})` : ""}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
       onSelect: idx => { state.rLSel = idx; renderLiberoTab(); }
     });
 
@@ -580,7 +598,7 @@
       <div class="between" style="padding-bottom:6px;">
         <div>
           <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(&lt;100R)</span>'}</h3>
-          <div class="muted">${p.is_primary ? "Primary libero" : "Two-way / hybrid"} · ${p.rallies}R</div>
+          <div class="muted">${p.is_primary ? "Primary libero" : "Two-way / hybrid"} · ${p.sec_role} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
           <div class="muted">L-Eff (m=${state.rLM})</div>
@@ -593,6 +611,9 @@
         ["L-Eff raw (m=0)", fmt(p.l_eff_raw, 2, true), valCls(p.l_eff_raw)],
         ["L-VPM (/100R)", fmt(p.l_vpm, 2, true), valCls(p.l_vpm)],
         [`FC (${p.fc_n}) / FC%T`, `${fmt(p.fc_share, 1)}% (${fmt(p.fc_per_r, 2)}/R)`, ""],
+        [`2nd (${p.sec_n}) / 2nd%T`, `${fmt(p.sec_pct, 1)}% (${fmt(p.sec_per_r, 2)}/R)`, ""],
+        ["2nd-Eff (m=25)", fmt(p.sec_eff, 2, true), valCls(p.sec_eff)],
+        ["2nd attack% (of 2nd)", `${fmt(p.sec_atk_pct, 1)}%`, ""],
         ["In-System% / Clean%", `${fmt(p.in_sys, 1)}% / ${fmt(p.clean, 1)}%`, ""],
         ["Err% / Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
         [`Blk-Neutral% / 7d (${p.rec_n})`, `${fmt(p.blk_neut_pct, 1)}% / ${fmt(p.rec_eff, 1, true)}`, ""],
@@ -611,6 +632,9 @@
       { k: "dig_eff", lbl: "Dig-Eff", tip: "Floor Hard-Dig quality off attacks/tips/blocks (m=25)" },
       { k: "fc_n", lbl: "FC", tip: "Total cross-net non-block first contacts" },
       { k: "fc_share", lbl: "FC%T", tip: "Share of touches that are first contacts" },
+      { k: "sec_pct", lbl: "2nd%T", tip: "Share of touches taken as the team's second contact (distributor duty)" },
+      { k: "sec_n", lbl: "2nd", tip: "Total second contacts taken as a non-setter" },
+      { k: "sec_eff", lbl: "2nd-Eff", tip: "Second-touch delivery value on the setter-delivery model (pts / 100 2nd, m=25)" },
       { k: "in_sys", lbl: "InSys%", tip: "Share of passes leading to clean attack/dump (G3)" },
       { k: "clean", lbl: "Clean%", tip: "Passes avoiding terminal error or carom; shanks are graded by outcome" },
       { k: "sc_pct", lbl: "Carom%", tip: "Carom rate on first contacts" },
@@ -628,6 +652,9 @@
         <td class="right">${fmt(r.dig_eff, 2, true)}</td>
         <td class="right">${r.fc_n}</td>
         <td class="right">${fmt(r.fc_share, 1)}%</td>
+        <td class="right">${fmt(r.sec_pct, 1)}%</td>
+        <td class="right">${r.sec_n}</td>
+        <td class="right ${valCls(r.sec_eff)}">${fmt(r.sec_eff, 2, true)}</td>
         <td class="right">${fmt(r.in_sys, 1)}%</td>
         <td class="right">${fmt(r.clean, 1)}%</td>
         <td class="right">${fmt(r.sc_pct, 1)}%</td>
@@ -681,17 +708,16 @@
   document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoTab(); });
-  document.getElementById("r-lib-mode-sr").addEventListener("click", () => {
-    state.rLMode = "sr_dig";
-    const srB = document.getElementById("r-lib-mode-sr"), ldB = document.getElementById("r-lib-mode-load");
-    srB.classList.add("is-active"); srB.setAttribute("aria-pressed", "true");
-    ldB.classList.remove("is-active"); ldB.setAttribute("aria-pressed", "false");
+  const setLibMode = mode => {
+    state.rLMode = mode;
+    [["r-lib-mode-sr", "sr_dig"], ["r-lib-mode-load", "load"], ["r-lib-mode-second", "second"]].forEach(([id, m]) => {
+      const b = document.getElementById(id);
+      if (!b) return;
+      b.classList.toggle("is-active", m === mode);
+      b.setAttribute("aria-pressed", m === mode ? "true" : "false");
+    });
     renderLiberoTab();
-  });
-  document.getElementById("r-lib-mode-load").addEventListener("click", () => {
-    state.rLMode = "load";
-    const srB = document.getElementById("r-lib-mode-sr"), ldB = document.getElementById("r-lib-mode-load");
-    ldB.classList.add("is-active"); ldB.setAttribute("aria-pressed", "true");
-    srB.classList.remove("is-active"); srB.setAttribute("aria-pressed", "false");
-    renderLiberoTab();
-  });
+  };
+  document.getElementById("r-lib-mode-sr").addEventListener("click", () => setLibMode("sr_dig"));
+  document.getElementById("r-lib-mode-load").addEventListener("click", () => setLibMode("load"));
+  document.getElementById("r-lib-mode-second").addEventListener("click", () => setLibMode("second"));

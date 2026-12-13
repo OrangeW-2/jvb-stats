@@ -1,7 +1,7 @@
 """Portable data ingestion and cross-source deduplication for Just Volleyball.
 
 Reads local Godot userdata (when enabled) and submitted player .zip bundles
-created by collect_just_volleyball_data.bat, keeping zero owner-specific
+created by scripts/collect_just_volleyball_data.bat, keeping zero owner-specific
 assumptions.
 """
 

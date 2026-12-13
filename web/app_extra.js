@@ -235,7 +235,7 @@
     const cards = [
       card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmt(sp.true_hit, 3)}` : "", "spiker", i => { state.rKSel = i; }),
       card("Setter S-Eff", st, o => (100 * o.sum_delta) / (o.act + 40), st ? (rm.set_sigma || 18) / Math.sqrt(st.act + 40) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
-      card("Libero L-Eff", lb, o => (100 * o.sum_delta) / (o.fc_n + 40), lb ? (rm.lib_sigma || 16) / Math.sqrt(lb.fc_n + 40) : 0, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}%` : "", "libero", i => { state.rLSel = i; }),
+      card("Libero L-Eff", lb, o => (100 * o.sum_delta) / (o.fc_n + 40), lb ? (rm.lib_sigma || 16) / Math.sqrt(lb.fc_n + 40) : 0, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
       card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
       card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })
     ];
@@ -290,6 +290,7 @@
       { lbl: "Spiker A-Eff", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r ? { v: (100 * r.sum_epa) / (r.att + 40), se: (rm.spk_sigma || 25) / Math.sqrt(r.att + 40), n: r.att + " att" } : null; } },
       { lbl: "Setter S-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleSetters, p); return r ? { v: (100 * r.sum_delta) / (r.act + 40), se: (rm.set_sigma || 18) / Math.sqrt(r.act + 40), n: r.act + " act" } : null; } },
       { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: (100 * r.sum_delta) / (r.fc_n + 40), se: (rm.lib_sigma || 16) / Math.sqrt(r.fc_n + 40), n: r.fc_n + " FC" } : null; } },
+      { lbl: "Libero 2nd-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r && r.sec_eff !== null ? { v: r.sec_eff, se: (rm.lib2_sigma || 16) / Math.sqrt(r.sec_n + 25), n: r.sec_n + " 2nd" } : null; } },
       { lbl: "Serve SP-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(specServers, p); return r ? { v: (100 * r.sum_d) / (r.n + 40), se: (sm.srv_sigma || 20) / Math.sqrt(r.n + 40), n: r.n + " srv" } : null; } },
       { lbl: "Block Blk-Eff", lo: -20, hi: 20, get: p => { const r = byNameId(specBlockers, p); return r ? { v: (100 * r.sum_d) / (r.n + 25), se: (sm.blk_sigma || 30) / Math.sqrt(r.n + 25), n: r.n + " blk" } : null; } }
     ];
