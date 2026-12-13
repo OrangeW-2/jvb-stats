@@ -937,6 +937,7 @@ def build_site(
             "bo3_slope": BO3_21_SLOPE,
             "bo3_rallies": BO3_21_RALLIES,
             "bpm_r2": box_res["bpm_r2"],
+            "recent_uploads": em.extract_recent_uploads(submissions_dir),
         },
         "mmr_players": mmr_players,
         "matches": compact_matches,

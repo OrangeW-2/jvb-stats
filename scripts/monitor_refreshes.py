@@ -490,6 +490,26 @@ def compute_diff(
     spotlight = _compute_focus_spotlight(
         focus_player, mmr_matched, mmr_added, pbp_matched, pbp_added, prev_roles, curr_roles
     )
+    prev_ups = {(str(u.get("sid4") or u.get("name") or ""), str(u.get("at") or "")) for u in (pm.get("recent_uploads") or []) if isinstance(u, dict)}
+    uploads = [
+        {"name": str(u.get("name") or ""), "sid4": str(u.get("sid4") or ""), "at": str(u.get("at") or "")}
+        for u in (cm.get("recent_uploads") or [])
+        if "recent_uploads" in pm and isinstance(u, dict) and u.get("name") and (str(u.get("sid4") or u.get("name") or ""), str(u.get("at") or "")) not in prev_ups
+    ]
+    inferred_uploaders: list[dict[str, Any]] = []
+    if not uploads and added_matches:
+        appear: Counter[str] = Counter()
+        for m in added_matches:
+            for p in set(m["team_a"] + m["team_b"]):
+                if p and p != "[CPU]":
+                    appear[p] += 1
+        n_m = len(added_matches)
+        ranked = appear.most_common()
+        if ranked and n_m >= 2:
+            top_c = ranked[0][1]
+            thresh = max(2, int((n_m * 3 + 3) // 4))
+            if top_c >= thresh:
+                inferred_uploaders = [{"name": nm, "matches": c, "total": n_m} for nm, c in ranked if c == top_c]
 
     has_data_change = (
         any(d != 0 for _, _, d in meta_deltas.values())
@@ -509,6 +529,8 @@ def compute_diff(
         "stale_regression": stale_regression,
         "has_data_change": has_data_change,
         "meta_deltas": meta_deltas,
+        "uploads": uploads,
+        "inferred_uploaders": inferred_uploaders,
         "added_matches": added_matches,
         "removed_matches_count": removed_matches_count,
         "mmr": mmr_diff,
@@ -610,6 +632,16 @@ def format_report(
                 )
         elif run_info.get("error"):
             lines.append(f"Build trigger lookup: {run_info['error']}")
+
+    if diff.get("uploads"):
+        up_bits = [
+            f"{u['name']}" + (f" ({u['sid4']}, {u['at'].replace('T', ' ').replace('Z', ' UTC')})" if u.get("sid4") or u.get("at") else "")
+            for u in diff["uploads"]
+        ]
+        lines.append("Uploaded by: " + ", ".join(up_bits))
+    elif diff.get("inferred_uploaders"):
+        inf_bits = [f"{u['name']} ({u['matches']}/{u['total']} new matches)" for u in diff["inferred_uploaders"]]
+        lines.append("Uploaded by (inferred): " + ", ".join(inf_bits))
 
     summary_bits: list[str] = []
     for key, label in META_COUNT_FIELDS:
@@ -728,7 +760,9 @@ def format_report(
 
 def format_toast_summary(diff: dict[str, Any]) -> tuple[str, str]:
     """Return a concise (title, body) pair suitable for Windows Toast notifications."""
-    title = "JVB Stats Refreshed"
+    ups = diff.get("uploads") or diff.get("inferred_uploaders") or []
+    who = ", ".join(dict.fromkeys(u["name"] for u in ups))
+    title = f"JVB Stats Refreshed ({who})" if who else "JVB Stats Refreshed"
     m_d = diff["meta_deltas"]["mmr_matches"][2]
     p_d = diff["meta_deltas"]["mmr_players"][2]
     r_d = diff["meta_deltas"]["pbp_rallies"][2]

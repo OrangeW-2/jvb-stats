@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
+import pathlib
+import zipfile
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -378,3 +381,35 @@ def extract_official_ranks(
                             if key not in latest or cand[:2] > latest[key][:2]:
                                 latest[key] = cand
     return {k: v[2] for k, v in latest.items()}
+
+
+def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30) -> list[dict[str, str]]:
+    """Collect recent player upload records (name, sid4, at) from corpus and submission bundles."""
+    if not submissions_dir or not submissions_dir.exists():
+        return []
+    import r2_sync
+
+    uploads: dict[tuple[str, str], dict[str, str]] = {}
+
+    def record(raw: Any) -> None:
+        if not isinstance(raw, dict):
+            return
+        nm = str(raw.get("name") or raw.get("player_name") or "").strip()
+        at = str(raw.get("at") or raw.get("collected_at_utc") or "").strip()
+        sid = str(raw.get("player_sid") or "").strip()
+        sid4 = str(raw.get("sid4") or (f"…{sid[-4:]}" if len(sid) >= 4 else "")).strip()
+        if nm and nm.lower() != "community" and at:
+            uploads[(sid4 or nm.lower(), at)] = {"name": nm, "sid4": sid4, "at": at}
+
+    for _, doc in r2_sync.iter_json_gz_docs(submissions_dir):
+        record(doc.get("manifest"))
+        for u in doc.get("recent_uploads") or []:
+            record(u)
+
+    for zp in sorted(submissions_dir.glob("*.zip")):
+        with zipfile.ZipFile(zp, "r") as zf:
+            man_nm = r2_sync.find_zip_member(zf, "manifest.json")
+            if man_nm is not None:
+                record(json.loads(r2_sync.read_zip_member_limited(zf, man_nm, 262144).decode("utf-8")))
+
+    return sorted(uploads.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))[-limit:]

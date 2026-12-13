@@ -607,6 +607,16 @@ def merge_submissions_into_corpus(
     seen_prof_hashes: set[str] = set()
     vbr_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
     pbp_by_sess: dict[str, list[dict[str, Any]]] = {}
+    uploads_by_key: dict[tuple[str, str], dict[str, str]] = {}
+
+    def add_upload(m: Any) -> None:
+        if not isinstance(m, dict):
+            return
+        nm, at = str(m.get("name") or m.get("player_name") or "").strip(), str(m.get("at") or m.get("collected_at_utc") or "").strip()
+        sid = str(m.get("player_sid") or "").strip()
+        sid4 = str(m.get("sid4") or (f"…{sid[-4:]}" if len(sid) >= 4 else "")).strip()
+        if nm and nm.lower() != "community" and at:
+            uploads_by_key[(sid4 or nm.lower(), at)] = {"name": nm, "sid4": sid4, "at": at}
 
     def add_profile_blob(blob: dict[str, Any]) -> None:
         cleaned = scrub_profile_blob(blob)
@@ -648,6 +658,8 @@ def merge_submissions_into_corpus(
         raw_pbp = existing_corpus.get("pbp_rallies") if existing_corpus.get("pbp_rallies") is not None else existing_corpus.get("rallies")
         if isinstance(raw_pbp, list):
             merge_pbp_list(raw_pbp)
+        for u in existing_corpus.get("recent_uploads") or []:
+            add_upload(u)
 
     prev_counts = {
         "profiles": len(profiles_out),
@@ -660,6 +672,9 @@ def merge_submissions_into_corpus(
         low = bp.name.lower()
         if low.endswith(".zip"):
             with zipfile.ZipFile(bp, "r") as zf:
+                man_nm = find_zip_member(zf, "manifest.json")
+                if man_nm is not None:
+                    add_upload(json.loads(read_zip_member_limited(zf, man_nm, 262144).decode("utf-8")))
                 zip_records = 0
                 for nm in iter_zip_profile_members(zf):
                     raw_prof = read_zip_member_limited(zf, nm, MAX_ZIP_PROFILE_BYTES)
@@ -703,9 +718,13 @@ def merge_submissions_into_corpus(
             raw_pbp = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
             if isinstance(raw_pbp, list):
                 merge_pbp_list(raw_pbp)
+            add_upload(doc.get("manifest"))
+            for u in doc.get("recent_uploads") or []:
+                add_upload(u)
 
     vbr_out = [vbr_by_key[k] for k in sorted(vbr_by_key, key=lambda k: (k[0], *(str(x) for x in k[1:])))]
     pbp_out = [r for sk in sorted(pbp_by_sess) for r in pbp_by_sess[sk]]
+    recent_uploads = sorted(uploads_by_key.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))[-30:]
     new_corpus = {
         "manifest": {
             "collector_version": "r2-corpus-1",
@@ -713,28 +732,19 @@ def merge_submissions_into_corpus(
             "player_name": "community",
             "player_sid": "76561198000000000",
         },
+        "recent_uploads": recent_uploads,
         "profiles": profiles_out,
         "vbr_replays": vbr_out,
         "pbp_rallies": pbp_out,
     }
     assert_no_forbidden_keys(new_corpus)
-    if len(profiles_out) < prev_counts["profiles"]:
-        raise AssertionError("Corpus compaction shrunk profile blob count")
-    if len(vbr_out) < prev_counts["vbr_replays"]:
-        raise AssertionError("Corpus compaction shrunk vbr_replays count")
-    if len(pbp_by_sess) < prev_counts["pbp_sessions"]:
-        raise AssertionError("Corpus compaction shrunk pbp_rallies session count")
-
-    summary = {
-        "bundles": len(bundle_paths),
-        "profiles": len(profiles_out),
-        "vbr_replays": len(vbr_out),
-        "pbp_rallies": len(pbp_out),
-        "added_profiles": len(profiles_out) - prev_counts["profiles"],
-        "added_vbr": len(vbr_out) - prev_counts["vbr_replays"],
-        "added_pbp": len(pbp_out) - prev_counts["pbp_rallies"],
+    for lbl, cur_n, prev_n in (("profile blob", len(profiles_out), prev_counts["profiles"]), ("vbr_replays", len(vbr_out), prev_counts["vbr_replays"]), ("pbp_rallies session", len(pbp_by_sess), prev_counts["pbp_sessions"])):
+        if cur_n < prev_n:
+            raise AssertionError(f"Corpus compaction shrunk {lbl} count")
+    return new_corpus, {
+        "bundles": len(bundle_paths), "profiles": len(profiles_out), "vbr_replays": len(vbr_out), "pbp_rallies": len(pbp_out),
+        "added_profiles": len(profiles_out) - prev_counts["profiles"], "added_vbr": len(vbr_out) - prev_counts["vbr_replays"], "added_pbp": len(pbp_out) - prev_counts["pbp_rallies"],
     }
-    return new_corpus, summary
 
 
 def cmd_pull(args: argparse.Namespace) -> int:
@@ -977,13 +987,7 @@ def main() -> int:
     p_ver.add_argument("--html", type=pathlib.Path, required=True)
 
     args = parser.parse_args()
-    if args.cmd == "seed":
-        return cmd_seed(args)
-    if args.cmd == "pull":
-        return cmd_pull(args)
-    if args.cmd == "compact":
-        return cmd_compact(args)
-    return cmd_verify(args)
+    return {"seed": cmd_seed, "pull": cmd_pull, "compact": cmd_compact, "verify": cmd_verify}[args.cmd](args)
 
 
 if __name__ == "__main__":
