@@ -389,7 +389,9 @@ def reconstruct_with_stats(
     first_pt_t = pts[0]["t"]
     dur = float(_num(meta.get("duration", 0.0), 0.0))
     pruned = first_pt_t >= _ing.VBR_PRUNE_CHUNK_S and (dur <= 0.0 or dur >= 900.0)
-    set0 = _ing.infer_vbr_start_set([(p["t"], p["d"]) for p in pts], dur)
+    tot_sets = int(_num(meta.get("home_sets", 0), 0)) + int(_num(meta.get("away_sets", 0), 0))
+    set_pts = int(_num(meta.get("set_points", 0), 0))
+    set0 = _ing.infer_vbr_start_set([(p["t"], p["d"]) for p in pts], dur, total_sets=tot_sets, set_points=set_pts)
     set0_flip = (-1) ** (set0 - 1)
     # `d["w"]` is a stable home/away polarity, whereas unpruned `slots[*]["side"]`
     # starts in `set0` and must be normalized back to Set-1 polarity via `set0_flip`.

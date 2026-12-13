@@ -422,7 +422,12 @@ def extract_box_matches(
     return {"matches": matches, "skipped": dict(skipped)}
 
 
-def infer_vbr_start_set(pt_events: list[tuple[float, dict]], duration: float = 0.0) -> int:
+def infer_vbr_start_set(
+    pt_events: list[tuple[float, dict]],
+    duration: float = 0.0,
+    total_sets: int = 0,
+    set_points: int = 0,
+) -> int:
     """Infer the active set when a .vbr replay's t=0 slots were captured."""
     if not pt_events:
         return 1
@@ -431,13 +436,16 @@ def infer_vbr_start_set(pt_events: list[tuple[float, dict]], duration: float = 0
     if first_t >= VBR_PRUNE_CHUNK_S:
         # Ring-buffer pruning only hits long replays (~18m / >=900s); unpruned slow starts stay at p0["set"].
         return 1 if (duration <= 0.0 or duration >= 900.0) else s0
+    if len(pt_events) == 1 and total_sets > s0 and set_points > 0:
+        if max(int(p0.get("h", 0) or 0), int(p0.get("a", 0) or 0)) >= set_points:
+            return total_sets
     if len(pt_events) >= 2:
         p1 = pt_events[1][1]
         s1 = int(p1.get("set", s0) or s0)
         if s1 > s0:
             if (int(p1.get("h", 0) or 0) + int(p1.get("a", 0) or 0)) > 1:
                 return s1
-            if first_t < 2.0 and (s1 - s0) >= 2:
+            if (s1 - s0) >= 2:
                 return s1 - 1
     return s0
 
@@ -464,8 +472,16 @@ def match_from_vbr_parsed(
         if isinstance(e, dict) and e.get("k") == "point" and isinstance(e.get("d"), dict)
     ]
     pts = [d for _, d in pt_events]
+    tot = hs + aws
+    set_points = int(meta.get("set_points") or 0)
+    if pts:
+        last_pt = pts[-1]
+        last_s = int(last_pt.get("set", 0) or 0)
+        last_max = max(int(last_pt.get("h", 0) or 0), int(last_pt.get("a", 0) or 0))
+        if 0 < last_s < tot and not (len(pts) == 1 and set_points > 0 and last_max >= set_points):
+            return None, "skipped_forfeit"
     dur = float(meta.get("duration") or 0.0)
-    set0 = infer_vbr_start_set(pt_events, dur)
+    set0 = infer_vbr_start_set(pt_events, dur, total_sets=tot, set_points=set_points)
     first_t = pt_events[0][0] if pt_events else 0.0
     pruned = bool(pt_events) and first_t >= VBR_PRUNE_CHUNK_S and (dur <= 0.0 or dur >= 900.0)
     p0 = pt_events[0][1] if pt_events else {}
@@ -479,7 +495,6 @@ def match_from_vbr_parsed(
         vbr_trust = 1
     else:
         vbr_trust = 0
-    tot = hs + aws
     win_final = 1 if hs > aws else -1
     win_tid = win_final * ((-1) ** (tot - 1))
     if pts and "w" in pts[-1] and int(pts[-1]["w"]) != win_tid:
@@ -512,6 +527,7 @@ def match_from_vbr_parsed(
             "name": str(s.get("name", "")).strip(),
             "is_bot": bool(s.get("is_bot", False)),
             "vacated": False,
+            "from_initial": True,
         }
         for s in slots
     ]
@@ -527,13 +543,33 @@ def match_from_vbr_parsed(
         return resolve_player_key(slot_d["name"], None, False, sid_latest_name, name_to_sid)[0]
 
     def clear_slot(slot_d: dict[str, Any]) -> None:
-        slot_d.update({"name": "", "is_bot": True, "vacated": False})
+        slot_d.update({"name": "", "is_bot": True, "vacated": False, "from_initial": False})
 
     for _, _, _, sd in seat_events:
         s_idx = int(sd.get("s", -1))
         if not (0 <= s_idx < len(final_slots)):
             continue
         if bool(sd.get("bot", False)):
+            dep_base, has_cpu_sfx = strip_cpu_suffix(str(sd.get("name", "")).strip())
+            if has_cpu_sfx and dep_base:
+                dep_key, _ = resolve_player_key(dep_base, None, False, sid_latest_name, name_to_sid)
+                cur_slot = final_slots[s_idx]
+                cur_matches = (not cur_slot["is_bot"]) and slot_key(cur_slot) == dep_key
+                if not cur_matches and dep_key != CPU_KEY:
+                    # Recover humans who joined or switched into s_idx during a pruned window,
+                    # without clobbering an active slot populated by an observed join event.
+                    in_observed_other = any(
+                        oi != s_idx and not o["is_bot"] and not o["from_initial"] and slot_key(o) == dep_key
+                        for oi, o in enumerate(final_slots)
+                    )
+                    if in_observed_other:
+                        clear_slot(cur_slot)
+                        continue
+                    for oi, o in enumerate(final_slots):
+                        if oi != s_idx and not o["is_bot"] and o["from_initial"] and slot_key(o) == dep_key:
+                            clear_slot(o)
+                    cur_slot.update({"name": dep_base, "is_bot": False, "vacated": True, "from_initial": False})
+                    continue
             if final_slots[s_idx]["is_bot"]:
                 continue
             final_slots[s_idx]["vacated"] = True
@@ -551,7 +587,7 @@ def match_from_vbr_parsed(
                 for other_idx, other in enumerate(final_slots):
                     if other_idx != s_idx and not other["is_bot"] and slot_key(other) == new_key:
                         clear_slot(other)
-            final_slots[s_idx].update({"name": new_name, "is_bot": False, "vacated": False})
+            final_slots[s_idx].update({"name": new_name, "is_bot": False, "vacated": False, "from_initial": False})
 
     team_a, team_b = [], []
     names_a, names_b = set(), set()
@@ -709,16 +745,37 @@ def _pair_counts(m1: MatchRecord, m2: MatchRecord) -> tuple[int, int]:
     return len(w1 & w2) + len(l1 & l2), len(w1 & l2) + len(l1 & w2)
 
 
+def _pair_diag(m1: MatchRecord, m2: MatchRecord, agree: int, conflict: int) -> str:
+    a1 = frozenset(p for p in m1.team_a if p != CPU_KEY)
+    b1 = frozenset(p for p in m1.team_b if p != CPU_KEY)
+    a2 = frozenset(p for p in m2.team_a if p != CPU_KEY)
+    b2 = frozenset(p for p in m2.team_b if p != CPU_KEY)
+    w1, l1 = (a1, b1) if m1.winner == "A" else (b1, a1)
+    w2, l2 = (a2, b2) if m2.winner == "A" else (b2, a2)
+    bad = sorted((w1 & l2) | (l1 & w2))
+    return (
+        f"agree={agree} conflict={conflict} dt={m1.ts - m2.ts:+.1f}s "
+        f"m1=({m1.sets_a}-{m1.sets_b} {m1.winner} rank={m1.vbr_rank}) "
+        f"m2=({m2.sets_a}-{m2.sets_b} {m2.winner} rank={m2.vbr_rank}) bad={bad}"
+    )
+
+
+def _same_match_meta(m1: MatchRecord, m2: MatchRecord) -> bool:
+    if sorted((m1.sets_a, m1.sets_b)) != sorted((m2.sets_a, m2.sets_b)):
+        return False
+    return not (m1.stage and m2.stage and m1.stage != m2.stage)
+
+
 def check_pair_agreement(m1: MatchRecord, m2: MatchRecord, label: str) -> None:
     agree, conflict = _pair_counts(m1, m2)
-    assert conflict == 0, f"Winner mismatch [{label}] {m1.source_id} vs {m2.source_id}"
-    assert agree > 0, f"No shared humans [{label}] {m1.source_id} vs {m2.source_id}"
+    assert conflict == 0, f"Winner mismatch [{label}] {m1.source_id} vs {m2.source_id} ({_pair_diag(m1, m2, agree, conflict)})"
+    assert agree > 0, f"No shared humans [{label}] {m1.source_id} vs {m2.source_id} ({_pair_diag(m1, m2, agree, conflict)})"
 
 
 def _matches_any_profile(r: MatchRecord, prof_recs: list[MatchRecord]) -> bool:
     hr = _hset(r)
     for pm in prof_recs:
-        if pm.mode == r.mode and abs(pm.ts - r.ts) <= 120 and (hr & _hset(pm)):
+        if pm.mode == r.mode and abs(pm.ts - r.ts) <= 120 and _same_match_meta(pm, r) and (hr & _hset(pm)):
             agree, conflict = _pair_counts(pm, r)
             if agree > 0 and conflict == 0:
                 return True
@@ -755,7 +812,29 @@ def _resolve_vbr_pair(
         overlaps["vbr_seat_conflict"] += 1
         return vm if v_ok else prev
     raise AssertionError(
-        f"Winner mismatch [vbr<->vbr] {prev.source_id} (rank={prev.vbr_rank}) vs {vm.source_id} (rank={vm.vbr_rank})"
+        f"Winner mismatch [vbr<->vbr] {prev.source_id} vs {vm.source_id} ({_pair_diag(prev, vm, agree, conflict)})"
+    )
+
+
+def _check_authoritative_pair(
+    auth: MatchRecord,
+    other: MatchRecord,
+    label: str,
+    overlaps: Counter,
+    allow_low_trust_set0: bool = False,
+) -> bool:
+    """Validate `other` against authoritative `auth`. Returns True if `other` had a resolved conflict."""
+    agree, conflict = _pair_counts(auth, other)
+    if conflict == 0 and agree > 0:
+        return False
+    if agree > conflict > 0:
+        overlaps[f"{label}_seat_conflict"] += 1
+        return True
+    if allow_low_trust_set0 and agree == 0 and conflict > 0 and other.vbr_rank[0] < 3:
+        overlaps[f"{label}_set0_conflict"] += 1
+        return True
+    raise AssertionError(
+        f"Winner mismatch [{label}] {auth.source_id} vs {other.source_id} ({_pair_diag(auth, other, agree, conflict)})"
     )
 
 
@@ -784,9 +863,13 @@ def verify_and_deduplicate(
                 dedup_vbr[dedup_vbr.index(prev)] = chosen
 
     sess_by_seed = {m.seed: m for m in sess_recs if m.seed is not None}
+    prefer_sess_seeds: set[int] = set()
     for seed, vm in vbr_by_seed.items():
         if seed in sess_by_seed:
-            check_pair_agreement(vm, sess_by_seed[seed], "vbr<->vbtsess")
+            sm = sess_by_seed[seed]
+            had_conflict = _check_authoritative_pair(sm, vm, "vbr<->vbtsess", overlaps, allow_low_trust_set0=True)
+            if had_conflict and (vm.vbr_rank[0] < 3 or not _matches_any_profile(vm, prof_recs)):
+                prefer_sess_seeds.add(seed)
             overlaps["vbr_vbtsess"] += 1
 
     matched_vbr_ids: set[str] = set()
@@ -794,26 +877,42 @@ def verify_and_deduplicate(
     for pm in prof_recs:
         hp = _hset(pm)
         v_cands = [
-            (abs(pm.ts - vm.ts), vm)
+            vm
             for vm in dedup_vbr
-            if vm.mode == pm.mode and abs(pm.ts - vm.ts) <= 120 and len(hp & _hset(vm)) >= 1
+            if vm.source_id not in matched_vbr_ids
+            and vm.mode == pm.mode
+            and abs(pm.ts - vm.ts) <= 120
+            and _same_match_meta(pm, vm)
+            and len(hp & _hset(vm)) >= 1
         ]
         if v_cands:
-            v_cands.sort(key=lambda x: x[0])
-            _, vm = v_cands[0]
-            check_pair_agreement(pm, vm, "profiles<->vbr")
+            def _v_key(vm: MatchRecord) -> tuple[int, int, float]:
+                ag, cf = _pair_counts(pm, vm)
+                return (0 if (cf == 0 and ag > 0) else 1, -len(hp & _hset(vm)), abs(pm.ts - vm.ts))
+
+            v_cands.sort(key=_v_key)
+            vm = v_cands[0]
+            _check_authoritative_pair(pm, vm, "profiles<->vbr", overlaps, allow_low_trust_set0=True)
             matched_vbr_ids.add(vm.source_id)
             overlaps["profiles_vbr"] += 1
 
         s_cands = [
-            (abs(pm.ts - sm.ts), sm)
+            sm
             for sm in sess_recs
-            if sm.mode == pm.mode and abs(pm.ts - sm.ts) <= 180 and len(hp & _hset(sm)) >= 2
+            if sm.source_id not in matched_sess_ids
+            and sm.mode == pm.mode
+            and abs(pm.ts - sm.ts) <= 180
+            and _same_match_meta(pm, sm)
+            and len(hp & _hset(sm)) >= 2
         ]
         if s_cands:
-            s_cands.sort(key=lambda x: x[0])
-            _, sm = s_cands[0]
-            check_pair_agreement(pm, sm, "profiles<->vbtsess")
+            def _s_key(sm: MatchRecord) -> tuple[int, int, float]:
+                ag, cf = _pair_counts(pm, sm)
+                return (0 if (cf == 0 and ag > 0) else 1, -len(hp & _hset(sm)), abs(pm.ts - sm.ts))
+
+            s_cands.sort(key=_s_key)
+            sm = s_cands[0]
+            _check_authoritative_pair(pm, sm, "profiles<->vbtsess", overlaps)
             matched_sess_ids.add(sm.source_id)
             overlaps["profiles_vbtsess"] += 1
 
@@ -835,7 +934,7 @@ def verify_and_deduplicate(
             seen_seeds.add(vm.seed)
             if vm.seed in sess_by_seed and sess_by_seed[vm.seed].source_id not in matched_sess_ids:
                 sm = sess_by_seed[vm.seed]
-                if len(_hset(sm)) > len(_hset(vm)):
+                if vm.seed in prefer_sess_seeds or len(_hset(sm)) > len(_hset(vm)):
                     chosen = sm
         merged.append(chosen)
 
