@@ -52,9 +52,12 @@ def _parse_local_vbtsess_file(p: pathlib.Path, pst_size: int, pst_mtime_ns: int,
         wb = hdr["layout"]["blocks"]["world"]
         w_off = wb["offset"]
         fmap = {fld["n"]: fld["o"] for fld in wb["fields"]}
+        sp = int(meta.get("set_points", 15))
         first_world: list[int] | None = None
         kept_evs: list[dict] = []
         keep = KEPT_VBT_EVENTS
+        re_cum = 0
+        ci = 0
 
         while True:
             ch = f.read(56)
@@ -63,28 +66,42 @@ def _parse_local_vbtsess_file(p: pathlib.Path, pst_size: int, pst_mtime_ns: int,
             magic, _, _, _, _, fraw, fcomp, eraw, ecomp = struct.unpack("<4sIqIIIIII", ch[:40])
             if magic != b"CHNK":
                 break
-            if first_world is None and fcomp > 0:
+            if ci <= 5 and fcomp > 0:
                 fpay = f.read(fcomp)
                 if len(fpay) < fcomp:
                     break
                 raw = dctx.decompress(fpay, max_output_size=fraw)
-                first_world = [
-                    struct.unpack_from("<i", raw, w_off + fmap["@score_p"])[0],
-                    struct.unpack_from("<i", raw, w_off + fmap["@score_n"])[0],
-                    struct.unpack_from("<i", raw, w_off + fmap["@sets_p"])[0],
-                    struct.unpack_from("<i", raw, w_off + fmap["@sets_n"])[0],
-                ]
+                scp, scn, stp, stn, sn = (
+                    struct.unpack_from("<i", raw, w_off + fmap[k])[0]
+                    for k in ("@score_p", "@score_n", "@sets_p", "@sets_n", "_set_number")
+                )
+                if first_world is None:
+                    first_world = [scp, scn, stp, stn]
+                elif first_world == [0, 0, 0, 0]:
+                    # Mid-match joins often write chunk 0 before scoreboard state replicates.
+                    if (sn > 1 and re_cum < sp * (sn - 1)) or (sn == 1 and (scp + scn) > re_cum + 1) or stp > 0 or stn > 0:
+                        first_world = [
+                            max(scp, 1 if stp == stn == 0 else 0),
+                            scn,
+                            stp,
+                            max(stn, sn - 1 if stp == stn == 0 and sn > 1 else 0),
+                        ]
             else:
                 f.seek(fcomp, 1)
             epay = f.read(ecomp)
             if len(epay) < ecomp:
                 break
             if ecomp > 0:
-                for ev in json.loads(dctx.decompress(epay, max_output_size=eraw)):
+                evs = json.loads(dctx.decompress(epay, max_output_size=eraw))
+                if ci <= 5:
+                    re_cum += sum(1 for ev in evs if ev.get("type") == "rally_end")
+                for ev in evs:
                     if ev.get("type") in keep:
                         kept_evs.append(ev)
+            ci += 1
 
     return {
+        "v": 2,
         "size": pst_size,
         "mtime_ns": pst_mtime_ns,
         "skip": None,
@@ -118,7 +135,12 @@ def _load_local_vbtsess_entries(
         seen_rel.add(rel)
         pst = p.stat()
         ent = cache.get(rel)
-        if ent is None or ent.get("size") != pst.st_size or ent.get("mtime_ns") != pst.st_mtime_ns:
+        if (
+            ent is None
+            or (not ent.get("skip") and ent.get("v") != 2)
+            or ent.get("size") != pst.st_size
+            or ent.get("mtime_ns") != pst.st_mtime_ns
+        ):
             ent = _parse_local_vbtsess_file(p, pst.st_size, pst.st_mtime_ns, dctx)
             cache[rel] = ent
             dirty = True

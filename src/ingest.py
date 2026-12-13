@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
-import io
 import json
 import os
 import pathlib
-import struct
 import zipfile
-import zlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
 import r2_sync
+from vbr_reader import (  # noqa: F401
+    GodotVarReader,
+    read_vbr_file_meta_slots_events,
+    read_vbr_meta_slots_events,
+)
 
 try:
     import zstandard as zstd
@@ -50,208 +52,7 @@ class MatchRecord:
     seed: int | None = None
     raw_names_a: set[str] = field(default_factory=set)
     raw_names_b: set[str] = field(default_factory=set)
-
-
-class GodotVarReader:
-    def __init__(self, buf: bytes | bytearray, pos: int = 0) -> None:
-        self.buf = buf
-        self.pos = pos
-
-    def u32(self) -> int:
-        (v,) = struct.unpack_from("<I", self.buf, self.pos)
-        self.pos += 4
-        return v
-
-    def i32(self) -> int:
-        (v,) = struct.unpack_from("<i", self.buf, self.pos)
-        self.pos += 4
-        return v
-
-    def i64(self) -> int:
-        (v,) = struct.unpack_from("<q", self.buf, self.pos)
-        self.pos += 8
-        return v
-
-    def f32(self) -> float:
-        (v,) = struct.unpack_from("<f", self.buf, self.pos)
-        self.pos += 4
-        return v
-
-    def f64(self) -> float:
-        (v,) = struct.unpack_from("<d", self.buf, self.pos)
-        self.pos += 8
-        return v
-
-    def read_var(self) -> Any:
-        blen = self.u32()
-        end = self.pos + blen
-        val = self._read_val()
-        self.pos = end
-        return val
-
-    def _read_val(self) -> Any:
-        hdr = self.u32()
-        t = hdr & 0xFFFF
-        flags = hdr >> 16
-        if t == 0:
-            return None
-        if t == 1:
-            return bool(self.u32())
-        if t == 2:
-            return self.i64() if (flags & 1) else self.i32()
-        if t == 3:
-            return self.f64() if (flags & 1) else self.f32()
-        if t == 4:
-            n = self.u32()
-            s = self.buf[self.pos : self.pos + n].decode("utf-8", errors="replace")
-            self.pos += (n + 3) & ~3
-            return s
-        if t == 5:
-            return (self.f32(), self.f32())
-        if t == 9:
-            return (self.f32(), self.f32(), self.f32())
-        if t == 20:
-            return (self.f32(), self.f32(), self.f32(), self.f32())
-        if t == 27:
-            n = self.u32() & 0x7FFFFFFF
-            return {self._read_val(): self._read_val() for _ in range(n)}
-        if t == 28:
-            n = self.u32() & 0x7FFFFFFF
-            return [self._read_val() for _ in range(n)]
-        raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
-
-    def skip_val(self) -> None:
-        hdr = self.u32()
-        t = hdr & 0xFFFF
-        flags = hdr >> 16
-        if t == 0:
-            return
-        if t == 1:
-            self.pos += 4
-        elif t == 2 or t == 3:
-            self.pos += 8 if (flags & 1) else 4
-        elif t == 4:
-            n = self.u32()
-            self.pos += (n + 3) & ~3
-        elif t == 5:
-            self.pos += 8
-        elif t == 9:
-            self.pos += 12
-        elif t == 20:
-            self.pos += 16
-        elif t == 27:
-            n = self.u32() & 0x7FFFFFFF
-            for _ in range(n):
-                self.skip_val()
-                self.skip_val()
-        elif t == 28:
-            n = self.u32() & 0x7FFFFFFF
-            for _ in range(n):
-                self.skip_val()
-        else:
-            raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
-
-    def read_events_filtered(self, keep_kinds: set[str]) -> list[dict]:
-        blen = self.u32()
-        end = self.pos + blen
-        hdr = self.u32()
-        if (hdr & 0xFFFF) != 28:
-            self.pos -= 4
-            val = self._read_val()
-            self.pos = end
-            return val
-        n = self.u32() & 0x7FFFFFFF
-        kept: list[dict] = []
-        skip_val = self.skip_val
-        read_val = self._read_val
-        for _ in range(n):
-            ehdr = self.u32()
-            if (ehdr & 0xFFFF) != 27:
-                self.pos -= 4
-                skip_val()
-                continue
-            m = self.u32() & 0x7FFFFFFF
-            ev: dict[Any, Any] = {}
-            discard = False
-            for _ in range(m):
-                if discard:
-                    skip_val()
-                    skip_val()
-                    continue
-                k = read_val()
-                if k == "k":
-                    v = read_val()
-                    if v not in keep_kinds:
-                        discard = True
-                    else:
-                        ev[k] = v
-                else:
-                    ev[k] = read_val()
-            if not discard and ev.get("k") in keep_kinds:
-                kept.append(ev)
-        self.pos = end
-        return kept
-
-
-def _update_vbr_target(out: bytearray, target: int | None) -> int | None:
-    if target is None and len(out) >= 12:
-        (m_len,) = struct.unpack_from("<I", out, 8)
-        p1 = 12 + m_len
-        if len(out) >= p1 + 4:
-            (s_len,) = struct.unpack_from("<I", out, p1)
-            p2 = p1 + 4 + s_len
-            if len(out) >= p2 + 4:
-                (e_len,) = struct.unpack_from("<I", out, p2)
-                return p2 + 4 + e_len
-    return target
-
-
-def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None) -> tuple[dict, list[dict], list[dict]]:
-    if out[:4] != b"VBRP":
-        raise ValueError("Bad VBRP magic")
-    r = GodotVarReader(out, 8)
-    meta = r.read_var()
-    slots = r.read_var()
-    events = r.read_events_filtered(keep_event_kinds) if keep_event_kinds is not None else r.read_var()
-    return meta, slots, events
-
-
-def _read_vbr_stream(
-    f: Any,
-    keep_event_kinds: set[str] | None = None,
-) -> tuple[dict, list[dict], list[dict]]:
-    hdr = f.read(16)
-    if len(hdr) < 16 or hdr[:4] != b"GCPF":
-        raise ValueError("Bad GCPF magic")
-    cmode, bsize, total = struct.unpack_from("<III", hdr, 4)
-    if cmode != 3:
-        raise ValueError(f"Unexpected compression mode {cmode}")
-    # Godot FileAccessCompressed allocates (total / bsize) + 1 blocks (including an empty tail block when total % bsize == 0).
-    bc = (total // bsize) + 1
-    csizes = struct.unpack(f"<{bc}I", f.read(4 * bc))
-    out = bytearray()
-    target: int | None = None
-    for cs in csizes:
-        out.extend(zlib.decompress(f.read(cs), 16 + zlib.MAX_WBITS))
-        target = _update_vbr_target(out, target)
-        if target is not None and len(out) >= target:
-            break
-    return _parse_vbr_out(out, keep_event_kinds)
-
-
-def read_vbr_meta_slots_events(
-    raw: bytes,
-    keep_event_kinds: set[str] | None = None,
-) -> tuple[dict, list[dict], list[dict]]:
-    return _read_vbr_stream(io.BytesIO(raw), keep_event_kinds)
-
-
-def read_vbr_file_meta_slots_events(
-    path: pathlib.Path,
-    keep_event_kinds: set[str] | None = None,
-) -> tuple[dict, list[dict], list[dict]]:
-    with open(path, "rb") as f:
-        return _read_vbr_stream(f, keep_event_kinds)
+    vbr_rank: tuple[int, int] = (0, 0)
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -621,21 +422,22 @@ def extract_box_matches(
     return {"matches": matches, "skipped": dict(skipped)}
 
 
-def infer_vbr_start_set(pt_events: list[tuple[float, dict]]) -> int:
+def infer_vbr_start_set(pt_events: list[tuple[float, dict]], duration: float = 0.0) -> int:
     """Infer the active set when a .vbr replay's t=0 slots were captured."""
     if not pt_events:
         return 1
     first_t, p0 = pt_events[0]
-    if first_t >= VBR_PRUNE_CHUNK_S:
-        return 1
     s0 = int(p0.get("set", 1) or 1)
-    if len(pt_events) >= 2 and first_t < 2.0:
+    if first_t >= VBR_PRUNE_CHUNK_S:
+        # Ring-buffer pruning only hits long replays (~18m / >=900s); unpruned slow starts stay at p0["set"].
+        return 1 if (duration <= 0.0 or duration >= 900.0) else s0
+    if len(pt_events) >= 2:
         p1 = pt_events[1][1]
         s1 = int(p1.get("set", s0) or s0)
         if s1 > s0:
             if (int(p1.get("h", 0) or 0) + int(p1.get("a", 0) or 0)) > 1:
                 return s1
-            if (s1 - s0) >= 2:
+            if first_t < 2.0 and (s1 - s0) >= 2:
                 return s1 - 1
     return s0
 
@@ -662,7 +464,21 @@ def match_from_vbr_parsed(
         if isinstance(e, dict) and e.get("k") == "point" and isinstance(e.get("d"), dict)
     ]
     pts = [d for _, d in pt_events]
-    set0 = infer_vbr_start_set(pt_events)
+    dur = float(meta.get("duration") or 0.0)
+    set0 = infer_vbr_start_set(pt_events, dur)
+    first_t = pt_events[0][0] if pt_events else 0.0
+    pruned = bool(pt_events) and first_t >= VBR_PRUNE_CHUNK_S and (dur <= 0.0 or dur >= 900.0)
+    p0 = pt_events[0][1] if pt_events else {}
+    p0_tot = int(p0.get("h", 0) or 0) + int(p0.get("a", 0) or 0)
+    p0_set = int(p0.get("set", 1) or 1)
+    if pt_events and not pruned and set0 == 1 and p0_set == 1 and p0_tot <= 2:
+        vbr_trust = 3
+    elif pt_events and not pruned:
+        vbr_trust = 2
+    elif pt_events and p0_set == 1:
+        vbr_trust = 1
+    else:
+        vbr_trust = 0
     tot = hs + aws
     win_final = 1 if hs > aws else -1
     win_tid = win_final * ((-1) ** (tot - 1))
@@ -770,6 +586,7 @@ def match_from_vbr_parsed(
             seed=meta.get("match_seed"),
             raw_names_a=names_a,
             raw_names_b=names_b,
+            vbr_rank=(vbr_trust, len(events)),
         ),
         "kept",
     )
@@ -882,15 +699,64 @@ def _hset(m: MatchRecord) -> frozenset[str]:
     return frozenset(p for p in (m.team_a + m.team_b) if p != CPU_KEY)
 
 
-def check_pair_agreement(m1: MatchRecord, m2: MatchRecord, label: str) -> None:
+def _pair_counts(m1: MatchRecord, m2: MatchRecord) -> tuple[int, int]:
     a1 = frozenset(p for p in m1.team_a if p != CPU_KEY)
     b1 = frozenset(p for p in m1.team_b if p != CPU_KEY)
     a2 = frozenset(p for p in m2.team_a if p != CPU_KEY)
     b2 = frozenset(p for p in m2.team_b if p != CPU_KEY)
     w1, l1 = (a1, b1) if m1.winner == "A" else (b1, a1)
     w2, l2 = (a2, b2) if m2.winner == "A" else (b2, a2)
-    assert not (w1 & l2) and not (l1 & w2), f"Winner mismatch [{label}] {m1.source_id} vs {m2.source_id}"
-    assert (w1 & w2) or (l1 & l2), f"No shared humans [{label}] {m1.source_id} vs {m2.source_id}"
+    return len(w1 & w2) + len(l1 & l2), len(w1 & l2) + len(l1 & w2)
+
+
+def check_pair_agreement(m1: MatchRecord, m2: MatchRecord, label: str) -> None:
+    agree, conflict = _pair_counts(m1, m2)
+    assert conflict == 0, f"Winner mismatch [{label}] {m1.source_id} vs {m2.source_id}"
+    assert agree > 0, f"No shared humans [{label}] {m1.source_id} vs {m2.source_id}"
+
+
+def _matches_any_profile(r: MatchRecord, prof_recs: list[MatchRecord]) -> bool:
+    hr = _hset(r)
+    for pm in prof_recs:
+        if pm.mode == r.mode and abs(pm.ts - r.ts) <= 120 and (hr & _hset(pm)):
+            agree, conflict = _pair_counts(pm, r)
+            if agree > 0 and conflict == 0:
+                return True
+    return False
+
+
+def _resolve_vbr_pair(
+    prev: MatchRecord,
+    vm: MatchRecord,
+    prof_recs: list[MatchRecord],
+    overlaps: Counter,
+) -> MatchRecord:
+    agree, conflict = _pair_counts(prev, vm)
+    p_ok = _matches_any_profile(prev, prof_recs)
+    v_ok = _matches_any_profile(vm, prof_recs)
+    pick_vm = (int(v_ok), vm.vbr_rank[0], len(_hset(vm)), vm.vbr_rank[1]) > (
+        int(p_ok), prev.vbr_rank[0], len(_hset(prev)), prev.vbr_rank[1]
+    )
+    chosen = vm if pick_vm else prev
+    if conflict == 0 and agree > 0:
+        overlaps["vbr_dup_seed"] += 1
+        return chosen
+    if agree > conflict > 0:
+        overlaps["vbr_seat_conflict"] += 1
+        return chosen
+    if agree == 0 and conflict > 0:
+        if p_ok != v_ok:
+            overlaps["vbr_set0_conflict"] += 1
+            return vm if v_ok else prev
+        if prev.vbr_rank[0] != vm.vbr_rank[0] and min(prev.vbr_rank[0], vm.vbr_rank[0]) < 3:
+            overlaps["vbr_set0_conflict"] += 1
+            return vm if vm.vbr_rank[0] > prev.vbr_rank[0] else prev
+    elif agree > 0 and p_ok != v_ok:
+        overlaps["vbr_seat_conflict"] += 1
+        return vm if v_ok else prev
+    raise AssertionError(
+        f"Winner mismatch [vbr<->vbr] {prev.source_id} (rank={prev.vbr_rank}) vs {vm.source_id} (rank={vm.vbr_rank})"
+    )
 
 
 def verify_and_deduplicate(
@@ -900,7 +766,7 @@ def verify_and_deduplicate(
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     overlaps = Counter()
 
-    # Collapse duplicate VBR copies across submissions/local by seed (keeping richest human roster)
+    # Collapse duplicate VBR copies across submissions/local by seed (keeping authoritative/richest copy)
     vbr_by_seed: dict[int, MatchRecord] = {}
     dedup_vbr: list[MatchRecord] = []
     for vm in vbr_recs:
@@ -912,11 +778,10 @@ def verify_and_deduplicate(
             vbr_by_seed[vm.seed] = vm
             dedup_vbr.append(vm)
         else:
-            check_pair_agreement(prev, vm, "vbr<->vbr")
-            overlaps["vbr_dup_seed"] += 1
-            if len(_hset(vm)) > len(_hset(prev)):
-                vbr_by_seed[vm.seed] = vm
-                dedup_vbr[dedup_vbr.index(prev)] = vm
+            chosen = _resolve_vbr_pair(prev, vm, prof_recs, overlaps)
+            if chosen is not prev:
+                vbr_by_seed[vm.seed] = chosen
+                dedup_vbr[dedup_vbr.index(prev)] = chosen
 
     sess_by_seed = {m.seed: m for m in sess_recs if m.seed is not None}
     for seed, vm in vbr_by_seed.items():
