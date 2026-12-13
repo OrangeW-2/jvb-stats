@@ -237,9 +237,10 @@
     }
     .s-sb-match:hover { border-color: var(--accent); background: var(--surface-hover); }
     .s-sb-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+    .s-sb-strip .s-pill-home, .s-sb-strip .s-pill-away { max-width: 41%; }
     .s-pill-home, .s-pill-away {
       font-family: var(--font-display); font-weight: 700; font-size: 0.78rem; padding: 4px 11px;
-      border-radius: 9999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 41%;
+      border-radius: 9999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .s-pill-home { background: var(--home-bg); color: var(--home-ink); }
     .s-pill-away { background: var(--away-bg); color: var(--away-ink); }
@@ -432,6 +433,7 @@
     .pc-match-stat { font-size: 0.78rem; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .pc-match-mid { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .pc-match-mid .s-pill-home, .pc-match-mid .s-pill-away { min-width: 52px; text-align: center; }
     .ranked-tag {
       display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 9999px;
       background: var(--brand-yellow); color: var(--brand-yellow-ink);

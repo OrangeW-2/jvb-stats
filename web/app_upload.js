@@ -845,7 +845,9 @@
   });
   zipSubmit.addEventListener("click", () => runUploadZip(zipInput.files && zipInput.files[0]));
 
-  document.getElementById("open-upload").addEventListener("click", () => uploadModal.classList.remove("hidden"));
+  document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
+    btn.addEventListener("click", () => uploadModal.classList.remove("hidden"));
+  });
   document.getElementById("close-upload").addEventListener("click", () => uploadModal.classList.add("hidden"));
   uploadModal.addEventListener("click", e => { if (e.target === uploadModal) uploadModal.classList.add("hidden"); });
   document.addEventListener("keydown", e => {

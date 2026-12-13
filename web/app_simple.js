@@ -629,9 +629,9 @@
     const sharedInfo = computeMatchupsFor(pA.idx).find(x => x.idx === pB.idx);
 
     const bannerHtml = `<div class="s-h2h-banner">
-      <button type="button" class="s-h2h-pill s-pill-home" style="max-width:none;" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
+      <button type="button" class="s-h2h-pill s-pill-home" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
       <span class="s-pill-score">vs</span>
-      <button type="button" class="s-h2h-pill s-pill-away" style="max-width:none;" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
+      <button type="button" class="s-h2h-pill s-pill-away" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
     </div>`;
     const sideHtml = (pl, pbp, isB) => `<div class="s-h2h-side">
       <div class="between"><h3><span class="dot" style="background:${isB ? "var(--role-spiker)" : "var(--role-libero)"};"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">open card</button></div>

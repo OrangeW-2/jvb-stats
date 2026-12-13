@@ -133,8 +133,11 @@
       border-radius: var(--radius-sm); padding: 10px 14px; font-size: var(--text-sm); color: var(--ink); line-height: 1.45;
     }
     .disclaimer-icon { color: var(--warn); flex-shrink: 0; margin-top: 2px; }
-    .disclaimer-banner a { color: var(--link); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
-    .disclaimer-banner a:hover { opacity: 0.85; }
+    .disclaimer-banner a, .disclaimer-banner .disclaimer-link {
+      color: var(--link); font-weight: 700; text-decoration: underline; text-underline-offset: 2px;
+      background: none; border: none; padding: 0; font: inherit; font-weight: 700; cursor: pointer;
+    }
+    .disclaimer-banner a:hover, .disclaimer-banner .disclaimer-link:hover { opacity: 0.85; }
     .workspace-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
     .search-shell { position: relative; flex: 1 1 320px; max-width: 540px; min-width: 240px; }
     .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-muted); pointer-events: none; }
@@ -336,7 +339,7 @@ __APP_SIMPLE_CSS__
         <line x1="12" y1="8" x2="12" y2="12"></line>
         <line x1="12" y1="16" x2="12.01" y2="16"></line>
       </svg>
-      <p>All matches are imported from OrangeW's (me) games, therefore the data is EXTREMELY skewed. You can help by submitting data by following the instructions on the <a href="https://github.com/OrangeW-2/jvb-stats" target="_blank" rel="noopener noreferrer">GitHub page</a>!</p>
+      <p>Most matches are imported from OrangeW's games, so the data is skewed toward those lobbies. Help make the stats more complete by submitting your matches with the <button type="button" class="disclaimer-link" data-open-upload>upload data</button> button in the top right!</p>
     </div>
     <div class="workspace-bar">
       <div id="main-search-wrap" class="search-shell">
