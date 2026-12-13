@@ -174,7 +174,7 @@
     const insEl = document.getElementById("match-inspector");
     insEl.innerHTML = gm ? `
       <div class="between" style="margin-bottom:6px;">
-        <b>Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})</b>
+        <b class="row" style="gap:6px;">Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})${gm.ranked ? `<span class="ranked-tag">ranked</span>` : ""}</b>
         <span class="tabnum ${gm.won ? "pos" : "neg"}" style="font-weight:700;">
           ${gm.won ? "WIN" : "LOSS"} ${esc(gm.setsStr)} · Elo ${gm.elo.toFixed(1)} (${gm.delta >= 0 ? "+" : ""}${gm.delta.toFixed(1)})
         </span>
@@ -191,7 +191,7 @@
       <tr class="clickable ${g.gno - 1 === selIdx ? "is-selected" : ""}" data-gi="${g.gno - 1}">
         <td class="left muted">${g.gno}</td>
         <td class="left">${esc(g.ts.slice(5))}</td>
-        <td class="left">${esc(g.mode)} ${esc(g.stage)}</td>
+        <td class="left">${esc(g.mode)} ${esc(g.stage)}${g.ranked ? ` <span class="ranked-tag">ranked</span>` : ""}</td>
         <td class="right"><b class="${g.won ? "pos" : "neg"}">${g.won ? "W" : "L"}</b></td>
         <td class="right">${esc(g.setsStr)}</td>
         <td class="right">${g.elo.toFixed(1)}</td>

@@ -375,10 +375,23 @@ __APP_SIMPLE_CSS__
         <div id="s-home-upsell"></div>
       </section>
       <section id="simple-player" class="simple-panel hidden">
-        <div class="panel"><div class="s-player-head-row"><div id="s-player-head" style="flex:1 1 280px;"></div><div class="s-player-controls"><select id="s-player-select" aria-label="Select player card"></select><button id="s-player-cmp-btn" type="button" class="btn btn-sm btn-yellow">compare</button><button id="s-player-adv-link" type="button" class="btn btn-sm btn-primary">full profile</button></div></div></div>
-        <div id="s-player-kpis" class="s-kpi-grid"></div>
-        <div class="grid-2"><div class="panel"><h3>what they're best at</h3><div id="s-player-skills" class="s-skill-list"></div></div><div class="panel"><h3>highlight stats</h3><div id="s-player-highlights"></div></div></div>
-        <div class="panel"><div class="between"><h3>recent matches</h3><span class="muted">Click any match for rosters and standouts</span></div><div id="s-player-matches"></div></div>
+        <div id="pc-hero" class="pc-hero"></div>
+        <div class="pc-subnav">
+          <div class="pc-subnav-left">
+            <select id="s-player-select" aria-label="Select player card"></select>
+          </div>
+          <div id="pc-subtabs" class="seg-control pc-subtabs" role="tablist" aria-label="Player card sections">
+            <button type="button" class="seg-btn is-active" data-pc-tab="matches" aria-selected="true">matches</button>
+            <button type="button" class="seg-btn" data-pc-tab="roles" aria-selected="false">roles</button>
+            <button type="button" class="seg-btn" data-pc-tab="duos" aria-selected="false">duos</button>
+            <button type="button" class="seg-btn" data-pc-tab="awards" aria-selected="false">awards <span id="pc-awards-badge" class="pc-tab-count"></span></button>
+          </div>
+          <div class="pc-subnav-actions">
+            <button id="s-player-cmp-btn" type="button" class="btn btn-sm btn-yellow">compare</button>
+            <button id="s-player-adv-link" type="button" class="btn btn-sm btn-primary">full profile</button>
+          </div>
+        </div>
+        <div id="pc-body"></div>
         <div id="s-player-upsell"></div>
       </section>
       <section id="simple-roles" class="simple-panel hidden">
@@ -949,6 +962,7 @@ __APP_EXTRA_JS__
 __APP_VIEWS_JS__
 __APP_UPLOAD_JS__
 __APP_SIMPLE_JS__
+__APP_PLAYER_CARD_JS__
   </script>
 </body>
 </html>

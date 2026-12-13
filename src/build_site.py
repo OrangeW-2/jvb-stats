@@ -826,8 +826,9 @@ def build_site(
     mmr_key_to_idx = {r["key"]: i for i, r in enumerate(mmr_objs)}
     mmr_key_to_idx[CPU_KEY] = -1
 
+    official_ranks = em.extract_official_ranks(blobs, sid_latest, name_to_sid)
     mmr_players = [
-        [r["name"], r["sid4"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["bt_se"]]
+        [r["name"], r["sid4"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["bt_se"], official_ranks.get(r["key"])]
         for r in mmr_objs
     ]
     compact_matches = [
@@ -840,6 +841,7 @@ def build_site(
             1 if m.winner == "A" else 0,
             [mmr_key_to_idx[k] for k in m.team_a],
             [mmr_key_to_idx[k] for k in m.team_b],
+            1 if m.kind == "ranked" else 0,
         ]
         for m in matches
     ]
@@ -954,7 +956,8 @@ def build_site(
     tpl = (web_dir / "template.html").read_text(encoding="utf-8")
     asset_files = (
         ("__APP_SIMPLE_CSS__", "app_simple.css"), ("__APP_CORE_JS__", "app_core.js"), ("__APP_ROLES_JS__", "app_roles.js"),
-        ("__APP_EXTRA_JS__", "app_extra.js"), ("__APP_VIEWS_JS__", "app_views.js"), ("__APP_UPLOAD_JS__", "app_upload.js"), ("__APP_SIMPLE_JS__", "app_simple.js"),
+        ("__APP_EXTRA_JS__", "app_extra.js"), ("__APP_VIEWS_JS__", "app_views.js"), ("__APP_UPLOAD_JS__", "app_upload.js"),
+        ("__APP_SIMPLE_JS__", "app_simple.js"), ("__APP_PLAYER_CARD_JS__", "app_player_card.js"),
     )
     site_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026").replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
     out_html = tpl

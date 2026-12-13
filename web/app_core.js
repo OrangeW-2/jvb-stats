@@ -22,10 +22,12 @@
   const ARCH_NAMES = ["Elite Both", "Pure Efficiency", "Effective Anchor", "Developing", "Box-Only (<100R)"];
   const ARCH_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 
-  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se]
+  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se, official_rk]
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => ({
     idx: i, rank: i + 1, name: r[0], id: r[1], bt_mmr: r[2], elo_mmr: r[3],
-    gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null, win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
+    gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
+    official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
+    win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
     peak_elo: r[3], low_elo: r[3], cur_streak: 0, longest_win: 0, timeline: []
   }));
 
@@ -38,7 +40,8 @@
     const addE = (i, d) => { if (i < 0) cpuElo += d; else eloByIdx[i] += d; };
 
     SITE_DATA.matches.forEach((m, mi) => {
-      const [ts, mode, stage, sa, sb, wA, tA, tB] = m;
+      const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = m;
+      const ranked = !!isRanked;
       const rA = tA.reduce((s, x) => s + getE(x), 0) / tA.length;
       const rB = tB.reduce((s, x) => s + getE(x), 0) / tB.length;
       const eA = 1.0 / (1.0 + Math.pow(10.0, (rB - rA) / 400.0));
@@ -55,7 +58,7 @@
           const eloNow = eloByIdx[pi];
           const gno = pl.timeline.length + 1;
           pl.timeline.push({
-            gno, matchIdx: mi, ts, mode, stage, won, setsStr, elo: eloNow, delta,
+            gno, matchIdx: mi, ts, mode, stage, won, setsStr, elo: eloNow, delta, ranked,
             mates: team.filter(x => x !== pi),
             opps: oppTeam.slice()
           });

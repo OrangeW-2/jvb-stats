@@ -312,3 +312,69 @@ def compute_match_grade_sheets(
         rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows
     return sheets
+
+
+OFFICIAL_RANK_TIERS = ("novice", "rookie", "amateur", "semi-pro", "pro", "all-star")
+NATIONAL_RANK_STEP = 18
+
+
+def _parse_rank_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"Unexpected rank step type: {val!r}")
+    iv = int(round(val))
+    if abs(val - iv) > 1e-6 or iv < -1 or iv > NATIONAL_RANK_STEP:
+        raise ValueError(f"Out-of-range rank step: {val!r}")
+    return iv
+
+
+def _parse_rank_label(label: Any) -> int:
+    s = str(label or "").strip().lower()
+    if not s or s == "unranked":
+        return -1
+    if s == "national":
+        return NATIONAL_RANK_STEP
+    parts = s.rsplit(" ", 1)
+    if len(parts) == 2 and parts[0] in OFFICIAL_RANK_TIERS and parts[1] in ("1", "2", "3"):
+        return OFFICIAL_RANK_TIERS.index(parts[0]) * 3 + (3 - int(parts[1]))
+    raise ValueError(f"Unknown official rank label: {label!r}")
+
+
+def extract_official_ranks(
+    profile_blobs: list[tuple[str, dict]],
+    sid_latest_name: dict[str, str],
+    name_to_sid: dict[str, str],
+) -> dict[str, int]:
+    """Extract each player's latest official in-game rank step (0..18) from profiles.json ranked matches."""
+    import ingest as ing
+
+    latest: dict[str, tuple[float, int, int]] = {}
+    for _, data in profile_blobs:
+        for pr in ing._iter_profile_dicts(data):
+            for hist_key in ("match_history", "favorite_matches"):
+                for m in pr.get(hist_key) or []:
+                    if not isinstance(m, dict) or m.get("kind") != "ranked":
+                        continue
+                    if m.get("mode") not in ("4v4", "5v5"):
+                        continue
+                    ts = float(m.get("ts") or 0.0)
+                    my_name = str(m.get("my_name") or "").strip()
+                    top_rk = m.get("rk")
+                    top_to = _parse_rank_label(top_rk.get("to")) if isinstance(top_rk, dict) and top_rk.get("to") else -1
+                    for pl in m.get("players") or []:
+                        if not isinstance(pl, dict):
+                            continue
+                        key, _, _ = ing._resolve_profile_player(pl, sid_latest_name, name_to_sid)
+                        if key == ing.CPU_KEY:
+                            continue
+                        rk = _parse_rank_int(pl.get("rk"))
+                        if rk is not None and rk >= 0:
+                            cand = (ts, 0, rk)
+                            if key not in latest or cand[:2] > latest[key][:2]:
+                                latest[key] = cand
+                        if my_name and (pl.get("name") == my_name or pl.get("ready_name") == my_name) and top_to >= 0:
+                            cand = (ts, 1, top_to)
+                            if key not in latest or cand[:2] > latest[key][:2]:
+                                latest[key] = cand
+    return {k: v[2] for k, v in latest.items()}

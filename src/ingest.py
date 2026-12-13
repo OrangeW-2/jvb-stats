@@ -53,6 +53,7 @@ class MatchRecord:
     raw_names_a: set[str] = field(default_factory=set)
     raw_names_b: set[str] = field(default_factory=set)
     vbr_rank: tuple[int, int] = (0, 0)
+    kind: str = ""
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -329,6 +330,7 @@ def load_profile_matches(
                 sets_b=sets_b,
                 raw_names_a=names_a,
                 raw_names_b=names_b,
+                kind=str(m.get("kind") or ""),
             )
         )
         stats["kept"] += 1

@@ -202,7 +202,12 @@
     simpleRoleSearch: "",
     simpleMatchLimit: 10,
     simpleCmpA: initCmpA,
-    simpleCmpB: initCmpB
+    simpleCmpB: initCmpB,
+    pcTab: "matches",
+    pcOvScope: "all",
+    pcModeFilter: "all",
+    pcPage: 1,
+    pcExpandedGame: -1
   });
 
   function getSimpleSkills(mmrIdx) {
@@ -500,7 +505,7 @@
     const recentIdxs = [];
     for (let mi = totalMatches - 1; mi >= Math.max(0, totalMatches - 6); mi--) recentIdxs.push(mi);
     mEl.innerHTML = recentIdxs.map(mi => {
-      const [ts, mode, stage, sa, sb, wA, tA, tB] = SITE_DATA.matches[mi];
+      const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = SITE_DATA.matches[mi];
       const winTeam = wA ? tA : tB, loseTeam = wA ? tB : tA;
       const wScore = wA ? sa : sb, lScore = wA ? sb : sa;
       const grades = MATCH_GRADES[String(mi)];
@@ -513,7 +518,7 @@
           <span class="s-pill-away">${esc(teamPillLabel(loseTeam, -1))}</span>
         </div>
         <div class="s-sb-meta tabnum">
-          <span>${esc(mode)} · ${esc(stage)} · ${esc(ts.slice(5))}</span>
+          <span class="row" style="gap:6px;">${isRanked ? `<span class="ranked-tag">ranked</span>` : ""}${esc(mode)} · ${esc(stage)} · ${esc(ts.slice(5))}</span>
           <span>${mvp ? `standout: ${esc(mvp[0])}` : "click for rosters"}</span>
         </div>
       </button>`;
@@ -521,169 +526,22 @@
     mEl.querySelectorAll("[data-match-i]").forEach(btn => btn.addEventListener("click", () => {
       const mi = Number(btn.dataset.matchI), tIdx = Number(btn.dataset.targetMmr);
       if (tIdx >= 0 && mmrPlayers[tIdx]) {
+        state.pcTab = "matches";
+        state.pcModeFilter = "all";
         openSimplePlayer(tIdx);
-        const tlIdx = mmrPlayers[tIdx].timeline.findIndex(g => g.matchIdx === mi);
-        if (tlIdx >= 0) { state.profSelectedGame = tlIdx; renderSimplePlayer(); }
+        const tl = mmrPlayers[tIdx].timeline;
+        const tlIdx = tl.findIndex(g => g.matchIdx === mi);
+        if (tlIdx >= 0) {
+          state.profSelectedGame = tlIdx;
+          state.pcExpandedGame = tlIdx;
+          state.pcPage = Math.floor((tl.length - 1 - tlIdx) / 10) + 1;
+          renderSimplePlayer();
+        }
       }
     }));
 
     const upEl = document.getElementById("s-home-upsell");
     upEl.innerHTML = upsellHtml("Want scatter charts, formula sliders, and full play-by-play data?", "switch to advanced", "scatter");
-    bindUpsellButtons(upEl);
-  }
-
-  // PLAYER CARD TAB
-  function populateSimplePlayerSelect() {
-    const sel = document.getElementById("s-player-select");
-    if (!sel) return;
-    if (!sel.options.length) {
-      [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr)
-        .forEach(p => sel.add(new Option(`${p.name} (${p.gp} games · ${Math.round(p.bt_mmr)} rating)`, p.idx)));
-    }
-    sel.value = String(state.profileIdx);
-  }
-
-  function renderMatchStandoutsHtml(matchIdx) {
-    const rows = MATCH_GRADES[String(matchIdx)];
-    if (!rows || !rows.length) return "";
-    const humans = rows.filter(r => r[1] >= 0);
-    const pool = humans.length ? humans : rows;
-    const topImpact = [...pool].sort((a, b) => b[4] - a[4])[0];
-    const bestSpk = [...pool].filter(r => r[5] !== null).sort((a, b) => b[5] - a[5])[0];
-    const bestSet = [...pool].filter(r => r[7] !== null).sort((a, b) => b[7] - a[7])[0];
-    const bestLib = [...pool].filter(r => r[9] !== null).sort((a, b) => b[9] - a[9])[0];
-    const pick = [
-      topImpact ? { lbl: "Match standout", r: topImpact, txt: `${topImpact[4] >= 0 ? "+" : ""}${fmt(topImpact[4], 1)} team pts` } : null,
-      bestSpk ? { lbl: "Top spiker", r: bestSpk, txt: `${bestSpk[6]} swings` } : null,
-      bestSet ? { lbl: "Top setter", r: bestSet, txt: `${bestSet[8]} sets` } : null,
-      bestLib ? { lbl: "Top libero", r: bestLib, txt: `${bestLib[10]} passes` } : null
-    ].filter(Boolean);
-    if (!pick.length) return "";
-    return `<div class="s-standout-grid">${pick.map(x => `
-      <div><span class="muted">${esc(x.lbl)}:</span> ${x.r[1] >= 0
-        ? `<button type="button" class="quick-link" data-open-mmr="${x.r[1]}">${esc(x.r[0])}</button>`
-        : `<b>${esc(x.r[0])}</b>`} <span class="muted">(${esc(x.txt)})</span></div>`).join("")}</div>`;
-  }
-
-  function renderSimplePlayer() {
-    populateSimplePlayerSelect();
-    const pl = mmrPlayers[state.profileIdx];
-    if (!pl) return;
-    const pbp = pbpByMmrIdx.get(pl.idx) || null;
-    const key = pKey(pl.name, pl.id);
-    const skills = getSimpleSkills(pl.idx);
-    const partialPbp = isPartialPbp(pl, pbp);
-    const badges = partialPbp ? [] : getTop3RoleBadges(key);
-    const tl = pl.timeline;
-    const last10 = tl.slice(-10);
-    const l10W = last10.filter(g => g.won).length;
-
-    document.getElementById("s-player-head").innerHTML = `<div class="s-player-head-flex">
-      <div class="s-avatar">${esc(playerInitials(pl.name))}</div>
-      <div style="min-width:0;">
-        <h2>${esc(pl.name)} <span class="muted" style="font-weight:500;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</h2>
-        <p class="muted prose" style="margin-top:3px;">${esc(buildPlayerTakeaway(pl, pbp, skills))}</p>
-      </div>
-    </div>`;
-
-    const vpmRank = pbp && pbp.qualified ? [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1 : 0;
-    const vpmVal = pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)}${pbp.vpm_se != null ? ` ±${fmt(pbp.vpm_se, 1)}` : ""}` : "";
-    const vpmSub = pbp && pbp.qualified ? (partialPbp ? `Partial PBP: ${pbp.pbp_s} of ${pl.gp} games · ${pbp.rallies.toLocaleString()} rallies` : `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`) : "";
-    const kpiCards = [
-      pbp && pbp.qualified
-        ? { lbl: "volleyball plus-minus", val: vpmVal, cls: pbp.vpm >= 0 ? "pos" : "neg", sub: vpmSub, tip: "Expected team point margin per 100 rallies above average from play-by-play recorded sessions only." }
-        : { lbl: "peak rating", val: Math.round(pl.peak_elo).toLocaleString(), cls: "", sub: `Low: ${Math.round(pl.low_elo).toLocaleString()} · ${pl.gp} online games`, tip: "Highest match-by-match rating reached." },
-      { lbl: "skill rating (mmr)", val: Math.round(pl.bt_mmr).toLocaleString(), cls: "", sub: `Rank #${pl.rank} of ${mmrPlayers.length} players`, tip: "Bradley-Terry rating adjusted for teammate and opponent strength." },
-      { lbl: "match record", val: `${Math.round(pl.win_pct)}%`, cls: "", sub: `${pl.w}W - ${pl.l}L (${pl.gp} games)`, tip: "Online match wins, losses, and win percentage." },
-      { lbl: "recent form", val: `${l10W}-${last10.length - l10W} last ${last10.length || 0}`, cls: "", sub: `Streak: ${fmtStreak(pl.cur_streak)} · Best: ${pl.longest_win}W`, tip: "Win-loss record over the last 10 recorded matches." }
-    ];
-    document.getElementById("s-player-kpis").innerHTML = kpiCards.map(c => `<div class="s-kpi-card" title="${esc(c.tip)}"><span class="s-kpi-lbl muted">${esc(c.lbl)}</span><div class="s-kpi-val tabnum ${c.cls}">${esc(c.val)}</div><span class="s-kpi-sub">${esc(c.sub)}</span></div>`).join("");
-
-    const skEl = document.getElementById("s-player-skills");
-    const boxHtml = renderBoxProfileHtml(pbp);
-    if (skills.length) {
-      const roleHtml = skills.map(s => {
-        if (partialPbp) {
-          return `<div class="s-skill-item" title="${esc(s.tip)}">
-            <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())}</span><span class="s-skill-meta">${esc(s.primaryStat)} · <b style="color:var(--ink);">Partial PBP (${pbp.pbp_s} of ${pl.gp} games)</b></span></div>
-            <div class="muted">${esc(s.detail)}</div>
-          </div>`;
-        }
-        const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
-        return `<div class="s-skill-item" title="${esc(s.tip)}">
-          <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
-          <div class="s-bar-track"><div class="s-bar-fill" style="width:${s.pct}%;background:${s.color};"></div></div>
-          <div class="muted">${esc(s.detail)}</div>
-        </div>`;
-      }).join("");
-      skEl.innerHTML = partialPbp
-        ? `${boxHtml}${roleHtml}<p class="muted" style="margin-top:8px;">Play-by-play role stats above cover ${pbp.pbp_s} recorded games (${pbp.rallies.toLocaleString()} rallies) out of ${pl.gp} total matches.</p>`
-        : `${roleHtml}${pbp && pbp.box_r && pbp.box_m >= 3 ? `<p class="muted" style="margin-top:8px;">Box averages (${pbp.box_m} games, /100R): ${fmt(pbp.box_r.pts, 1)} pts · ${fmt(pbp.box_r.spk, 1)} spk · ${fmt(pbp.box_r.blk, 1)} blk · ${fmt(pbp.box_r.dig, 1)} dig · ${fmt(pbp.box_r.rcv, 1)} rcv · ${fmt(pbp.box_r.set, 1)} set · ${fmt(pbp.box_r.ast, 1)} ast · ${fmt(pbp.box_r.ace, 1)} ace.</p>` : ""}`;
-    } else {
-      const mPct = sPct(pl.bt_mmr, sMmrVals);
-      skEl.innerHTML = `${boxHtml}
-        <div class="s-skill-item">
-          <div class="s-skill-top"><span class="s-skill-lbl">Overall rating rank</span><span class="s-skill-meta">${Math.round(pl.bt_mmr).toLocaleString()} · <b style="color:var(--ink);">${sTier(mPct)}</b> (${sOrd(mPct)} pct)</span></div>
-          <div class="s-bar-track"><div class="s-bar-fill" style="width:${mPct}%;background:${sBarColor(mPct)};"></div></div>
-        </div>
-        <div class="s-skill-item">
-          <div class="s-skill-top"><span class="s-skill-lbl">Win rate</span><span class="s-skill-meta">${Math.round(pl.win_pct)}% across ${pl.gp} online matches</span></div>
-          <div class="s-bar-track"><div class="s-bar-fill" style="width:${Math.min(100, Math.round(pl.win_pct))}%;background:${pl.win_pct >= 50 ? "var(--pos)" : "var(--warn)"};"></div></div>
-        </div>
-        <p class="muted">Play-by-play role breakdowns appear once live court telemetry is recorded for this player (peak rating ${Math.round(pl.peak_elo).toLocaleString()}).</p>`;
-    }
-
-    const mu = computeMatchupsFor(pl.idx);
-    const bestMate = [...mu].filter(x => x.withTot >= 2).sort((a, b) => (b.ww / b.withTot - a.ww / a.withTot) || b.withTot - a.withTot)[0];
-    const freqMate = [...mu].filter(x => x.withTot >= 1).sort((a, b) => b.withTot - a.withTot)[0];
-    const toughOpp = [...mu].filter(x => x.vsTot >= 2).sort((a, b) => (a.vw / a.vsTot - b.vw / b.vsTot) || b.vsTot - a.vsTot)[0];
-    const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
-    const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
-    const br = pbp && pbp.box_r && pbp.box_m >= 3 ? pbp.box_r : null;
-    const kvItems = [
-      br ? { lbl: "Box scoring / 100R", val: `${fmt(br.pts, 1)} pts · ${fmt(br.spk, 1)} spk (${pbp.box_m}g)`, cls: "" } : null,
-      pbp && pbp.box_m >= 5 && pbp.box_margin != null ? { lbl: "Box-score point margin", val: `${fmt(pbp.box_margin, 2, true)} / 100R (${pbp.box_m}g)`, cls: pbp.box_margin >= 0 ? "pos" : "neg" } : null,
-      br && partialPbp ? { lbl: "Box defense / 100R", val: `${fmt(br.dig, 1)} dig · ${fmt(br.rcv, 1)} rcv · ${fmt(br.blk, 1)} blk`, cls: "" } : null,
-      pbp && pbp.qualified ? { lbl: partialPbp ? "Rally RAPM (partial PBP)" : "Rally Adjusted Plus-Minus", val: fmt(pbp.rapm, 1, true), cls: pbp.rapm >= 0 ? "pos" : "neg" } : null,
-      pbp && pbp.qualified && !partialPbp ? { lbl: "Expected Points Added", val: `${fmt(pbp.epa_100r, 2, true)} / 100R`, cls: pbp.epa_100r >= 0 ? "pos" : "neg" } : null,
-      { lbl: "Best win streak", val: `${pl.longest_win} wins`, cls: pl.longest_win >= 5 ? "pos" : "" },
-      { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), cls: "" },
-      lb && !partialPbp ? { lbl: "Libero clean pass rate", val: `${fmt(lb.clean, 1)}% (${lb.fc_n.toLocaleString()} passes)`, cls: lb.clean >= 94 ? "pos" : "" } : null,
-      sp && !partialPbp ? { lbl: "Spiker kill rate", val: `${fmt(sp.kill_pct, 1)}% (${sp.att.toLocaleString()} swings)`, cls: "" } : null,
-      bestMate ? { lbl: "Best duo partner", val: `${bestMate.name} (${bestMate.ww}-${bestMate.wl})`, mmrIdx: bestMate.idx } : null,
-      freqMate && (!bestMate || freqMate.idx !== bestMate.idx) ? { lbl: "Most frequent teammate", val: `${freqMate.name} (${freqMate.ww}-${freqMate.wl})`, mmrIdx: freqMate.idx } : null,
-      toughOpp ? { lbl: "Toughest opponent", val: `${toughOpp.name} (${toughOpp.vw}-${toughOpp.vl})`, mmrIdx: toughOpp.idx } : null
-    ].filter(Boolean).slice(0, 8);
-
-    const hlEl = document.getElementById("s-player-highlights");
-    hlEl.innerHTML = `<div class="s-hl-grid">${kvItems.map(it => `<div class="s-hl-tile"><span class="muted">${esc(it.lbl)}</span><span class="s-hl-val tabnum ${it.cls || ""}">${it.mmrIdx !== undefined ? `<button type="button" class="quick-link" data-open-mmr="${it.mmrIdx}" style="font-size:0.95rem;font-weight:700;text-align:left;">${esc(it.val)}</button>` : esc(it.val)}</span></div>`).join("")}</div>`;
-    syncPlayerNameLinks(hlEl);
-
-    const selIdx = Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
-    const rev = [...tl].reverse();
-    const mEl = document.getElementById("s-player-matches");
-    if (!tl.length) {
-      mEl.innerHTML = `<p class="muted">No matches recorded.</p>`;
-    } else {
-      mEl.innerHTML = `<div class="s-match-list">${rev.slice(0, state.simpleMatchLimit).map(g => {
-        const gi = g.gno - 1, isSel = gi === selIdx, dNum = Math.round(g.delta);
-        const linkList = idxs => idxs.map(x => x < 0 ? `<span class="muted">[CPU]</span>` : `<button type="button" class="quick-link" data-open-mmr="${x}">${esc(mmrPlayers[x].name)}</button>`).join(", ") || "-";
-        return `<div class="s-match-row ${isSel ? "is-selected" : ""}" data-sgi="${gi}">
-          <div class="s-match-top">
-            <span class="s-match-left"><span class="${g.won ? "s-pill-home" : "s-pill-away"}">${g.won ? "win" : "loss"}</span><span class="s-pill-score">${esc(g.setsStr)}</span><span class="muted">${esc(g.mode)} · ${esc(g.stage)}</span></span>
-            <span><b class="${dNum >= 0 ? "pos" : "neg"}">${dNum >= 0 ? "+" : ""}${dNum}</b> rating <span class="muted">· ${esc(g.ts.slice(5))}</span></span>
-          </div>
-          ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${renderMatchStandoutsHtml(g.matchIdx)}</div>` : ""}
-        </div>`;
-      }).join("")}</div>${rev.length > 10 ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm" id="s-m-more-btn">${state.simpleMatchLimit < rev.length ? `show all ${rev.length} matches` : "show recent 10"}</button></div>` : ""}`;
-      mEl.querySelectorAll("[data-sgi]").forEach(row => row.addEventListener("click", () => { state.profSelectedGame = Number(row.dataset.sgi); renderSimplePlayer(); }));
-      syncPlayerNameLinks(mEl);
-      const mMore = document.getElementById("s-m-more-btn");
-      if (mMore) mMore.addEventListener("click", () => { state.simpleMatchLimit = state.simpleMatchLimit > 10 ? 10 : rev.length; renderSimplePlayer(); });
-    }
-
-    const upEl = document.getElementById("s-player-upsell");
-    upEl.innerHTML = upsellHtml(`Want ${pl.name}'s full rating chart, matchup table, and match-by-match stats?`, "switch to advanced", "profile");
     bindUpsellButtons(upEl);
   }
 
@@ -851,7 +709,9 @@
     state.profileIdx = mmrIdx;
     const pl = mmrPlayers[mmrIdx];
     state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
-    state.simpleMatchLimit = 10;
+    state.pcExpandedGame = -1;
+    state.pcPage = 1;
+    state.pcModeFilter = "all";
     const pbp = pbpByMmrIdx.get(mmrIdx);
     if (pbp) { state.pinned = pbp; state.pinnedMmr = null; }
     else { state.pinned = null; state.pinnedMmr = pl; }
@@ -965,13 +825,3 @@
   document.getElementById("s-cmp-swap").addEventListener("click", () => { const tmp = state.simpleCmpA; state.simpleCmpA = state.simpleCmpB; state.simpleCmpB = tmp; renderSimpleCompare(); });
 
   if (!hasPbp) ["home", "roles"].forEach(t => document.querySelector(`[data-simple-tab="${t}"]`).classList.add("hidden"));
-
-  (function initViewMode() {
-    let urlMode = null;
-    try { urlMode = new URLSearchParams(window.location.search).get("mode"); } catch (_) {}
-    const qMode = urlMode ? urlMode.trim().toLowerCase() : null;
-    let savedMode = null;
-    try { savedMode = localStorage.getItem(VIEW_MODE_KEY); } catch (_) {}
-    const initial = (qMode === "simple" || qMode === "advanced") ? qMode : (savedMode === "simple" || savedMode === "advanced" ? savedMode : "simple");
-    setViewMode(initial, { persist: false, syncUrl: false, fromInit: true });
-  })();
