@@ -4,11 +4,7 @@ EPA, Rally RAPM, VPM, V-WAR) and build a standalone, player-agnostic HTML site.
 
 from __future__ import annotations
 
-import argparse
-import datetime as dt
-import json
-import math
-import os, pathlib, re, sys
+import argparse, datetime as dt, inspect, json, math, os, pathlib, re, sys
 from collections import Counter, defaultdict
 
 for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -20,6 +16,10 @@ from scipy.stats import pearsonr, spearmanr
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import GroupKFold, LeaveOneOut
+
+_LR_USES_ALPHA = "alpha" in inspect.signature(LogisticRegression.__init__).parameters
+def _make_lr(c: float, **kw) -> LogisticRegression:
+    return LogisticRegression(alpha=1.0 / c, **kw) if _LR_USES_ALPHA else LogisticRegression(C=c, **kw)
 
 SITE_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SITE_DIR))
@@ -550,10 +550,10 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
 
     for tr_i, va_i in gkf.split(X_dense, y_bin, groups):
         tr_r = [rallies[i] for i in tr_i]
-        oof_srv[va_i] = LogisticRegression(C=1e6).fit(srv_cov[tr_i, None], y_bin[tr_i]).decision_function(srv_cov[va_i, None])
+        oof_srv[va_i] = _make_lr(1e6).fit(srv_cov[tr_i, None], y_bin[tr_i]).decision_function(srv_cov[va_i, None])
 
-        lr_bt = LogisticRegression(C=2.0, fit_intercept=False).fit(X_dense[tr_i], y_bin[tr_i])
-        bt_cal = LogisticRegression(C=1e6).fit(np.column_stack([X_dense[tr_i] @ lr_bt.coef_[0], srv_cov[tr_i]]), y_bin[tr_i])
+        lr_bt = _make_lr(2.0, fit_intercept=False).fit(X_dense[tr_i], y_bin[tr_i])
+        bt_cal = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ lr_bt.coef_[0], srv_cov[tr_i]]), y_bin[tr_i])
         oof_bt[va_i] = bt_cal.decision_function(np.column_stack([X_dense[va_i] @ lr_bt.coef_[0], srv_cov[va_i]]))
 
         # Fold EPA (role-centered OOF)
@@ -584,11 +584,11 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             nr = fe_ral[pk]
             if nr:
                 e_vec[ip] = (fe_tot[pk] / nr) * (nr / (nr + 200.0))
-        ec = LogisticRegression(C=1e6).fit(np.column_stack([X_dense[tr_i] @ e_vec, srv_cov[tr_i]]), y_bin[tr_i])
+        ec = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ e_vec, srv_cov[tr_i]]), y_bin[tr_i])
         oof_epa[va_i] = ec.decision_function(np.column_stack([X_dense[va_i] @ e_vec, srv_cov[va_i]]))
 
         rc = Ridge(alpha=RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-8).fit(X_r[tr_i], y_pm[tr_i]).coef_[:n_p]
-        rcal = LogisticRegression(C=1e6).fit(np.column_stack([X_dense[tr_i] @ rc, srv_cov[tr_i]]), y_bin[tr_i])
+        rcal = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ rc, srv_cov[tr_i]]), y_bin[tr_i])
         oof_rapm[va_i] = rcal.decision_function(np.column_stack([X_dense[va_i] @ rc, srv_cov[va_i]]))
 
     def eval_lg(lg):
@@ -619,8 +619,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         acc = p_full[pk]
         if acc["r"]:
             epa_shr_vec[ip] = (100.0 * acc["tot"] / acc["r"]) * (acc["r"] / (acc["r"] + m_shr))
-    cal_e = LogisticRegression(C=1e6).fit(np.column_stack([X_dense @ epa_shr_vec, srv_cov]), y_bin)
-    cal_r = LogisticRegression(C=1e6).fit(np.column_stack([X_dense @ (100.0 * w_rapm), srv_cov]), y_bin)
+    cal_e = _make_lr(1e6).fit(np.column_stack([X_dense @ epa_shr_vec, srv_cov]), y_bin)
+    cal_r = _make_lr(1e6).fit(np.column_stack([X_dense @ (100.0 * w_rapm), srv_cov]), y_bin)
     k_epa = float(cal_e.coef_[0][0] / cal_r.coef_[0][0]) if abs(cal_r.coef_[0][0]) > 1e-9 else 10.0
 
     # 5. Split-half reliability across qualified players

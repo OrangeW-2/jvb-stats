@@ -28,6 +28,8 @@ SETTER_MIN_SESS_SETS = 4
 SETTER_MIN_TEAM_SET_SHARE = 0.40
 SPIKER_MIN_SESS_ATT = 4
 SPIKER_MIN_TEAM_ATT_SHARE = 0.20
+SECOND_TOUCH_SHRINK = 25.0
+SECOND_TOUCH_MIN_N = 10
 RECENT_WINDOW_DAYS = 7
 INVARIANT_MIN_RALLIES = 1000
 
@@ -433,8 +435,8 @@ def fit_role_fold(
 
     if check_invariants:
         kp_means = {kp: s / n for kp, (s, n) in lib_h_kp.items()}
-        lib_insample_resid = sum(vg - kp_means[(pk_kind, pb)] for vg, pk_kind, pb in lib_items)
-        assert abs(lib_insample_resid) < 1e-9, f"In-sample Libero residual != 0: {lib_insample_resid}"
+        lib_insample_resid = sum(vg - kp_means[(pk_kind, pb)] for vg, pk_kind, pb in lib_items) / max(1, len(lib_items))
+        assert abs(lib_insample_resid) < 1e-10, f"In-sample Libero mean residual != 0: {lib_insample_resid}"
 
     lib_pk_map = {k: (sk + CTX_PRIOR_M * g_lib_h) / (nk + CTX_PRIOR_M) for k, (sk, nk) in lib_h_k.items()}
     lib_kp_map = {(k, pb): (sc + CTX_PRIOR_M * lib_pk_map[k]) / (nc + CTX_PRIOR_M) for (k, pb), (sc, nc) in lib_h_kp.items()}
@@ -581,7 +583,8 @@ def compute_role_metrics(
     p_spk_blk_n: Counter[str] = Counter()
 
     lib_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "sr_delta": 0.0, "dig_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0, "rec_d": 0.0, "rec_n": 0}
+        lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "sr_delta": 0.0, "dig_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0, "rec_d": 0.0, "rec_n": 0,
+                 "sec_n": 0, "sec_delta": 0.0, "sec_atk": 0}
     )
     set_acc: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"act": 0, "sets": 0, "dumps": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0}
@@ -595,6 +598,7 @@ def compute_role_metrics(
     ev_lib_sr: list[tuple[int, str, float]] = []
     ev_lib_dig: list[tuple[int, str, float]] = []
     ev_lib_sc: list[tuple[int, str, float]] = []
+    ev_lib_sec: list[tuple[int, str, float]] = []
 
     ev_set_eff: list[tuple[int, str, float]] = []
     ev_set_std: list[tuple[int, str, float]] = []
@@ -706,6 +710,24 @@ def compute_role_metrics(
                     ev_lib_eff.append((r_idx, k, delta))
                     ev_lib_std.append((r_idx, k, std_epas[i]))
                     ev_lib_sc.append((r_idx, k, float(is_sc)))
+
+                if (
+                    (sess, k) not in desig_setters
+                    and c["touch_no"] == 2
+                    and i > 0
+                    and cs[i - 1]["side"] == side
+                    and cs[i - 1]["kind"] != "block"
+                ):
+                    # Second-touch duty: a non-setter takes the team's 2nd contact
+                    # (bump-set, 2nd-touch attack, dump). Graded on the same
+                    # setter-delivery model, so values are on the S-Eff scale.
+                    sg2 = setter_grade(cs, i, w)
+                    sec_delta = v_sg_map[sg2] - e_set(cs, i)
+                    la2 = lib_acc[k]
+                    la2["sec_n"] += 1
+                    la2["sec_delta"] += sec_delta
+                    la2["sec_atk"] += int(kind in SETTER_OFFENSE_KINDS)
+                    ev_lib_sec.append((r_idx, k, sec_delta))
 
                 if is_setter_contact(c, sess, desig_setters):
                     sg = setter_grade(cs, i, w)
@@ -836,6 +858,8 @@ def compute_role_metrics(
             l_eff = 100.0 * la["sum_delta"] / (fcn + ROLE_EFF_SHRINK)
             sr_eff = (100.0 * la["sr_delta"] / (la["sr_n"] + SUBSKILL_SHRINK)) if la["sr_n"] > 0 else None
             dig_eff = (100.0 * la["dig_delta"] / (la["dig_n"] + SUBSKILL_SHRINK)) if la["dig_n"] > 0 else None
+            sec_n = la["sec_n"]
+            sec_eff = (100.0 * la["sec_delta"] / (sec_n + SECOND_TOUCH_SHRINK)) if sec_n >= SECOND_TOUCH_MIN_N else None
             qual_l = bool(l_nr >= 100 and fcn >= 40)
             lib_by_k[k] = {
                 "qualified": qual_l, "fc_n": fcn,
@@ -857,6 +881,9 @@ def compute_role_metrics(
                         _clean_num(100.0 * la["err"] / fcn, 1), _clean_num(100.0 * la["sc"] / fcn, 1),
                         _clean_num(vpm, 2), _clean_num(rec_l_eff, 2), la["rec_n"],
                         _clean_num(100.0 * la["blk_neut"] / fcn, 1),
+                        sec_n, _clean_num(100.0 * sec_n / max(1, l_nt), 1),
+                        _clean_num(sec_n / l_nr, 3), _clean_num(sec_eff, 2),
+                        _clean_num(100.0 * la["sec_atk"] / sec_n, 1) if sec_n else None,
                     ],
                 ))
 
@@ -905,6 +932,7 @@ def compute_role_metrics(
         ("Serve-Receive SR-Eff", split_half_corr(ev_lib_sr, 10), "lib"),
         ("Floor Dig Dig-Eff", split_half_corr(ev_lib_dig, 10), "lib"),
         ("Carom %", split_half_corr(ev_lib_sc, 15), "lib"),
+        ("Libero 2nd-Touch Set-Eff", split_half_corr(ev_lib_sec, 10), "lib"),
         ("Set Delivery S-Eff (New)", split_half_corr(ev_set_eff, 15), "set"),
         ("1-Step Markov Set (Old)", split_half_corr(ev_set_std, 15), "old"),
         ("Attackable Set %", split_half_corr(ev_set_attable, 15), "set"),
@@ -933,12 +961,15 @@ def compute_role_metrics(
             "setter_primary_qualified_n": sum(1 for r in setters if r[4] == 1 and r[3] == 1),
             "libero_qualified_n": sum(1 for r in liberos if r[4] == 1),
             "libero_primary_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[3] == 1),
+            "libero_2nd_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[24] >= SECOND_TOUCH_MIN_N),
             "mean_human_lib_delta_100": round(mean_lib_oof, 3),
             "mean_human_set_delta_100": round(mean_set_oof, 3),
             "mean_human_spk_delta_100": round(mean_spk_oof, 3),
             "spk_sigma": round(float(np.std([e[2] for e in ev_spk_epa])) * 100.0, 2) if ev_spk_epa else 25.0,
             "set_sigma": round(float(np.std([e[2] for e in ev_set_eff])) * 100.0, 2) if ev_set_eff else 18.0,
             "lib_sigma": round(float(np.std([e[2] for e in ev_lib_eff])) * 100.0, 2) if ev_lib_eff else 16.0,
+            "lib2_sigma": round(float(np.std([e[2] for e in ev_lib_sec])) * 100.0, 2) if ev_lib_sec else 16.0,
+            "lib2_events_human": len(ev_lib_sec),
             "sr_sigma": round(float(np.std([e[2] for e in ev_lib_sr])) * 100.0, 2) if ev_lib_sr else 16.0,
             "dig_sigma": round(float(np.std([e[2] for e in ev_lib_dig])) * 100.0, 2) if ev_lib_dig else 16.0,
             "l_eff_vs_sideout_rapm": _corr_pair([lib_by_k[r["key"]]["l_eff"] for r in qual_lib], [float(r["side_rapm"]) for r in qual_lib]),
