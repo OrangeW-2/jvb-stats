@@ -48,6 +48,7 @@ jobs:
       - name: Build site
         run: |
           mkdir -p _site
+          cp favicon.svg _site/favicon.svg
           python src/build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html
 
       - name: Verify built output
