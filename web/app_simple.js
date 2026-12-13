@@ -6,7 +6,7 @@
   const ROLE_ORDER = ["spiker", "setter", "libero", "srv", "blk"];
   const ROLE_CFG = {
     spiker: {
-      label: "Spiker", advTab: "spiker", color: "var(--role-spiker)", src: roleSpikers,
+      label: "Spiker", short: "S", advTab: "spiker", color: "var(--role-spiker)", ink: "var(--role-spiker)", src: roleSpikers,
       eff: r => (100 * r.sum_epa) / (r.att + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Spikers (min 100 rallies, 40 swings) ranked by Expected Points Added per 100 attacks.",
@@ -24,7 +24,7 @@
       ]
     },
     setter: {
-      label: "Setter", advTab: "setter", color: "var(--role-setter)", src: roleSetters,
+      label: "Setter", short: "ST", advTab: "setter", color: "var(--role-setter)", ink: "var(--role-setter)", src: roleSetters,
       eff: r => (100 * r.sum_delta) / (r.act + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Setters (min 100 rallies, 40 actions) ranked by set-outcome Expected Points Added per 100 sets.",
@@ -42,7 +42,7 @@
       ]
     },
     libero: {
-      label: "Libero", advTab: "libero", color: "var(--role-libero)", src: roleLiberos,
+      label: "Libero", short: "L", advTab: "libero", color: "var(--role-libero)", ink: "var(--role-libero-ink)", src: roleLiberos,
       eff: r => (100 * r.sum_delta) / (r.fc_n + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Liberos ranked by first-contact pass quality on serve-receives and floor digs.",
@@ -60,7 +60,7 @@
       ]
     },
     srv: {
-      label: "Server", advTab: "specialists", color: "var(--role-server)", src: specServers,
+      label: "Server", short: "SV", advTab: "specialists", color: "var(--role-server)", ink: "var(--role-server)", src: specServers,
       eff: r => (100 * r.sum_d) / (r.n + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Servers ranked by scoring pressure created from the service line.",
@@ -78,7 +78,7 @@
       ]
     },
     blk: {
-      label: "Blocker", advTab: "specialists", color: "var(--role-blocker)", src: specBlockers,
+      label: "Blocker", short: "B", advTab: "specialists", color: "var(--role-blocker)", ink: "var(--role-blocker)", src: specBlockers,
       eff: r => (100 * r.sum_d) / (r.n + 40),
       gridCols: "minmax(180px,1.6fr) repeat(4, minmax(76px,0.75fr))",
       desc: "Qualified Blockers ranked by net block impact shutting down attacks or keeping balls playable.",
@@ -147,9 +147,33 @@
     return `${n}${r === 1 ? "st" : (r === 2 ? "nd" : (r === 3 ? "rd" : "th"))}`;
   }
 
+  const VB_WATERMARK_SVG = `<svg class="vb-watermark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ffffff" stroke-width="1.6" /><path stroke="#ffffff" stroke-width="1.4" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" /></svg>`;
+
+  function playerInitials(name) {
+    const clean = String(name || "").replace(/[^A-Za-z0-9 ]+/g, " ").trim();
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    const s = parts[0] || String(name || "?");
+    const caps = s.match(/[A-Z]/g);
+    if (caps && caps.length >= 2) return (caps[0] + caps[1]).toUpperCase();
+    return s.slice(0, 2).toUpperCase();
+  }
+
+  function rankBadgeHtml(rk) {
+    return `<span class="s-rank-badge ${rk === 1 ? "is-r1" : (rk <= 3 ? "is-top" : "")}">${rk}</span>`;
+  }
+
+  function teamPillLabel(teamIdxs, preferIdx) {
+    const humans = teamIdxs.filter(x => x >= 0 && mmrPlayers[x]);
+    if (!humans.length) return "[CPU]";
+    const leadIdx = (preferIdx >= 0 && humans.includes(preferIdx)) ? preferIdx : humans[0];
+    const extra = teamIdxs.length - 1;
+    return extra > 0 ? `${mmrPlayers[leadIdx].name} + ${extra}` : mmrPlayers[leadIdx].name;
+  }
+
   function getTop3RoleBadges(key) {
     return ["spiker", "setter", "libero"]
-      .map(role => ({ role, label: ROLE_CFG[role].label, rk: ROLE_STORE[role].rankByKey.get(key), color: ROLE_CFG[role].color }))
+      .map(role => ({ role, label: ROLE_CFG[role].label, rk: ROLE_STORE[role].rankByKey.get(key), color: ROLE_CFG[role].color, ink: ROLE_CFG[role].ink }))
       .filter(x => x.rk && x.rk <= 3)
       .sort((a, b) => a.rk - b.rk);
   }
@@ -157,7 +181,7 @@
   function roleTagsHtml(badges) {
     if (!badges || !badges.length) return "";
     return `<span class="s-role-tags">${badges.map(b =>
-      `<span class="s-role-tag" style="color:${b.color};"><span class="s-role-dot" style="background:${b.color};"></span>#${b.rk} ${esc(b.label)}</span>`
+      `<span class="s-role-tag" style="color:${b.ink};"><span class="s-role-dot" style="background:${b.color};"></span>#${b.rk} ${esc(b.label)}</span>`
     ).join("")}</span>`;
   }
 
@@ -191,8 +215,8 @@
       if (!rec) return null;
       const pct = sPct(cfg.eff(rec), st.vals);
       return {
-        key: k, label: cfg.label, advTab: cfg.advTab, pct, tier: sTier(pct), qualified: rec.qualified,
-        rk: st.rankByKey.get(key) || null, poolN: st.sorted.length, color: cfg.color,
+        key: k, label: cfg.label, short: cfg.short, advTab: cfg.advTab, pct, tier: sTier(pct), qualified: rec.qualified,
+        rk: st.rankByKey.get(key) || null, poolN: st.sorted.length, color: cfg.color, ink: cfg.ink,
         primaryStat: cfg.primaryStat(rec), detail: cfg.detail(rec), tip: cfg.tip
       };
     }).filter(Boolean).sort((a, b) => (b.qualified - a.qualified) || (b.pct - a.pct));
@@ -226,13 +250,13 @@
       });
     }
     rows.push({
-      lbl: `Defense (${pbp.box_m}g box)`, color: "var(--role-libero)", pct: sPct(br.dig, sBoxDigVals),
+      lbl: `Defense (${pbp.box_m}g box)`, color: "var(--role-libero)", ink: "var(--role-libero-ink)", pct: sPct(br.dig, sBoxDigVals),
       meta: `${fmt(br.dig, 1)} dig / 100R`,
       detail: `${fmt(br.rcv, 1)} rcv · ${fmt(br.blk, 1)} blk per 100 rallies`
     });
     const summary = `Box averages (${pbp.box_m} games, /100R): ${fmt(br.pts, 1)} pts · ${fmt(br.spk, 1)} spk · ${fmt(br.blk, 1)} blk · ${fmt(br.dig, 1)} dig · ${fmt(br.rcv, 1)} rcv · ${fmt(br.set, 1)} set · ${fmt(br.ast, 1)} ast · ${fmt(br.ace, 1)} ace`;
     return rows.map(r => `<div class="s-skill-item">
-      <div class="s-skill-top"><span class="s-skill-lbl" style="color:${r.color};">${esc(r.lbl)}</span><span class="s-skill-meta">${esc(r.meta)} · <b style="color:var(--ink);">${sOrd(r.pct)} pct</b></span></div>
+      <div class="s-skill-top"><span class="s-skill-lbl" style="color:${r.ink || r.color};">${esc(r.lbl)}</span><span class="s-skill-meta">${esc(r.meta)} · <b style="color:var(--ink);">${sOrd(r.pct)} pct</b></span></div>
       <div class="s-bar-track"><div class="s-bar-fill" style="width:${r.pct}%;background:${r.color};"></div></div>
       <div class="muted">${esc(r.detail)}</div>
     </div>`).join("") + `<p class="muted" style="margin:6px 0 10px;">${esc(summary)}</p>`;
@@ -304,30 +328,30 @@
 
     const kpiCards = [
       topPlayer ? {
-        lbl: "#1 Overall player", cls: "", color: "",
+        hero: true, badge: "#1", lbl: "overall player", color: "", ink: "",
         val: topPlayer.name,
-        sub: `Volleyball Plus-Minus ${fmt(topPlayer.vpm, 1, true)} · ${Math.round(topPlayer.mmr_gp ? (100 * topPlayer.mmr_w / topPlayer.mmr_gp) : 0)}% win rate`,
+        sub: `${fmt(topPlayer.vpm, 1, true)} VPM · ${Math.round(topPlayer.mmr_gp ? (100 * topPlayer.mmr_w / topPlayer.mmr_gp) : 0)}% win rate`,
         tip: "Highest Volleyball Plus-Minus across qualified players",
         mmrIdx: topPlayer.mmr_idx, advTab: "scatter"
       } : null,
       bSpk ? {
-        lbl: "#1 Spiker", cls: "role-spiker", color: ROLE_CFG.spiker.color,
+        badge: ROLE_CFG.spiker.short, lbl: "#1 spiker", color: ROLE_CFG.spiker.color, ink: ROLE_CFG.spiker.ink,
         val: bSpk.name,
         sub: `${fmt(bSpk.kill_pct, 1)}% kills · ${fmt(bSpk.true_hit, 3)} hit · ${bSpk.att.toLocaleString()} swings`,
         tip: "Top qualified Spiker by attacking Expected Points Added",
         mmrIdx: bSpk.mmr_idx, advTab: "spiker"
       } : null,
       bSet ? {
-        lbl: "#1 Setter", cls: "role-setter", color: ROLE_CFG.setter.color,
+        badge: ROLE_CFG.setter.short, lbl: "#1 setter", color: ROLE_CFG.setter.color, ink: ROLE_CFG.setter.ink,
         val: bSet.name,
-        sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.tm_hit, 3)} team hit · ${bSet.act.toLocaleString()} sets`,
+        sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.tm_hit, 3)} team hit`,
         tip: "Top qualified Setter by setting pass-to-attack quality",
         mmrIdx: bSet.mmr_idx, advTab: "setter"
       } : null,
       bLib ? {
-        lbl: "#1 Libero", cls: "role-libero", color: ROLE_CFG.libero.color,
+        badge: ROLE_CFG.libero.short, lbl: "#1 libero", color: ROLE_CFG.libero.color, ink: ROLE_CFG.libero.ink,
         val: bLib.name,
-        sub: `${fmt(bLib.clean, 1)}% clean · ${fmt(bLib.in_sys, 1)}% in-system · ${bLib.fc_n.toLocaleString()} passes`,
+        sub: `${fmt(bLib.clean, 1)}% clean · ${fmt(bLib.in_sys, 1)}% in-system`,
         tip: "Top qualified Libero on serve-receives and floor digs",
         mmrIdx: bLib.mmr_idx, advTab: "libero"
       } : null
@@ -335,10 +359,14 @@
 
     const kpiEl = document.getElementById("s-home-kpis");
     kpiEl.innerHTML = kpiCards.map((c, i) => `
-      <div class="ledger-item is-clickable ${c.cls}" data-hkpi="${i}" title="${esc(c.tip)}">
-        <span class="muted" style="${c.color ? `color:${c.color};font-weight:600;` : ""}">${esc(c.lbl)}</span>
-        <span class="kpi-val">${esc(c.val)}</span>
-        <span class="ledger-sub">${esc(c.sub)}</span>
+      <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}" data-hkpi="${i}" title="${esc(c.tip)}">
+        ${c.hero ? VB_WATERMARK_SVG : ""}
+        <div class="s-kpi-head">
+          <span class="role-badge ${c.hero ? "is-hero" : ""}" style="${c.hero ? "" : `background:${c.color};`}">${esc(c.badge)}</span>
+          <span class="s-kpi-lbl" style="${c.ink ? `color:${c.ink};` : ""}">${esc(c.lbl)}</span>
+        </div>
+        <div class="s-kpi-val">${esc(c.val)}</div>
+        <div class="s-kpi-sub">${esc(c.sub)}</div>
       </div>`).join("");
     kpiEl.querySelectorAll("[data-hkpi]").forEach(el => {
       const c = kpiCards[Number(el.dataset.hkpi)];
@@ -359,19 +387,18 @@
       noteEl.textContent = `Ranked by Volleyball Plus-Minus across ${qualSortedVpm.length} regular players · Role #1 to #3 badges color-coded`;
       lbList.classList.add("has-grid-head");
       const headHtml = `<div class="s-lb-head">
-        <span>Player</span>
-        <span title="Team-equivalent expected scoring margin per 100 rallies above average">Volleyball Plus-Minus</span>
-        <span title="On/off team scoring margin per 100 rallies adjusted for teammates and opponents">Rally Adjusted Plus-Minus</span>
-        <span title="Per-touch play-by-play scoring value per 100 rallies">Expected Points Added</span>
+        <span>player</span>
+        <span title="Team-equivalent expected scoring margin per 100 rallies above average">vpm</span>
+        <span title="On/off team scoring margin per 100 rallies adjusted for teammates and opponents">rapm</span>
+        <span title="Per-touch play-by-play scoring value per 100 rallies">epa / 100r</span>
       </div>`;
       const rowsHtml = qualSortedVpm.slice(0, state.simpleLbLimit).map((p, idx) => {
         const m = p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null;
         const badges = getTop3RoleBadges(pKey(p.name, p.id));
-        const accentCls = badges.length ? `is-role-${badges[0].role}` : "";
-        const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}% wins) · Rating ${Math.round(m.bt_mmr).toLocaleString()}` : `${p.rallies.toLocaleString()} rallies`;
-        return `<button type="button" class="s-row s-lb-row ${accentCls}" data-midx="${p.mmr_idx}" title="Open ${esc(p.name)}'s Player Card">
+        const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}% wins) · ${Math.round(m.bt_mmr).toLocaleString()} mmr` : `${p.rallies.toLocaleString()} rallies`;
+        return `<button type="button" class="s-row s-lb-row" data-midx="${p.mmr_idx}" title="Open ${esc(p.name)}'s Player Card">
           <div class="s-row-left">
-            <span class="s-rank">#${idx + 1}</span>
+            ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
               <div class="s-row-title-line"><span class="s-row-title">${esc(p.name)}</span>${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${esc(recStr)}</span>
@@ -381,15 +408,15 @@
           <span class="s-lb-col ${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</span>
           <span class="s-lb-col ${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</span>
           <div class="s-lb-metrics-mob">
-            <span>Volleyball Plus-Minus <b class="${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</b></span>
-            <span>Rally Adjusted Plus-Minus <b class="${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</b></span>
-            <span>Expected Points Added <b class="${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</b></span>
+            <span>VPM <b class="${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</b></span>
+            <span>RAPM <b class="${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</b></span>
+            <span>EPA <b class="${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</b></span>
           </div>
         </button>`;
       }).join("");
       lbList.innerHTML = headHtml + rowsHtml;
       moreWrap.innerHTML = qualSortedVpm.length > 15
-        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < qualSortedVpm.length ? `Show top 50 of ${qualSortedVpm.length}` : "Show top 15"}</button>`
+        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < qualSortedVpm.length ? `show top 50 of ${qualSortedVpm.length}` : "show top 15"}</button>`
         : "";
       lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => {
         const midx = Number(btn.dataset.midx);
@@ -403,9 +430,9 @@
         const pct = sPct(m.bt_mmr, sMmrVals);
         const badges = getTop3RoleBadges(pKey(m.name, m.id));
         const streakTxt = Math.abs(m.cur_streak) >= 2 ? ` · ${fmtStreak(m.cur_streak)} streak` : "";
-        return `<button type="button" class="s-row ${badges.length ? `is-role-${badges[0].role}` : ""}" data-midx="${m.idx}" title="Open ${esc(m.name)}'s Player Card">
+        return `<button type="button" class="s-row" data-midx="${m.idx}" title="Open ${esc(m.name)}'s Player Card">
           <div class="s-row-left">
-            <span class="s-rank">#${idx + 1}</span>
+            ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
               <div class="s-row-title-line"><span class="s-row-title">${esc(m.name)}</span>${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${m.w}-${m.l} (${Math.round(m.win_pct)}% win rate)${streakTxt}</span>
@@ -418,7 +445,7 @@
         </button>`;
       }).join("");
       moreWrap.innerHTML = mmrPlayers.length > 15
-        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < mmrPlayers.length ? `Show top 50 of ${mmrPlayers.length}` : "Show top 15"}</button>`
+        ? `<button type="button" class="btn btn-sm" id="s-lb-more-btn">${state.simpleLbLimit < mmrPlayers.length ? `show top 50 of ${mmrPlayers.length}` : "show top 15"}</button>`
         : "";
       lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => openSimplePlayer(Number(btn.dataset.midx))));
     }
@@ -432,28 +459,30 @@
     skEl.innerHTML = podiumKeys.map(k => {
       const cfg = ROLE_CFG[k];
       const rows = ROLE_STORE[k].sorted.slice(0, 3);
-      return `<div class="s-podium-group" style="border-left-color:${cfg.color};">
+      return `<div class="s-podium-group">
         <div class="s-podium-hdr">
-          <span class="s-podium-role" style="color:${cfg.color};">${esc(cfg.label)}</span>
-          <button type="button" class="quick-link" data-role-jump="${k}">All ${cfg.label.toLowerCase()}s</button>
+          <span class="s-podium-role-wrap"><span class="role-badge role-badge-sm" style="background:${cfg.color};">${esc(cfg.short)}</span><span class="s-podium-role" style="color:${cfg.ink};">${esc(cfg.label)}</span></span>
+          <button type="button" class="quick-link" data-role-jump="${k}">all ${cfg.label.toLowerCase()}s</button>
         </div>
         ${rows.map((r, i) => `
           <button type="button" class="s-podium-row" data-pod-role="${k}" data-pod-i="${i}" title="${r.mmr_idx >= 0 ? `Open ${esc(r.name)}'s Player Card` : `View ${esc(cfg.label)} leaderboard`}">
             <span class="s-row-left" style="gap:8px;">
-              <span class="s-rank" style="min-width:22px;color:${cfg.color};">#${i + 1}</span>
+              <span style="min-width:18px;font-weight:800;color:${cfg.ink};font-variant-numeric:tabular-nums;">${i + 1}.</span>
               <span class="s-row-title" style="font-size:var(--text-sm);">${esc(r.name)}</span>
             </span>
             <span class="muted tabnum" style="flex-shrink:0;">${esc(cfg.podiumStat(r))}</span>
           </button>`).join("")}
       </div>`;
-    }).join("") + (specQuick.length ? `<div class="s-row-list" style="margin-top:2px;">${specQuick.map(x => `
-      <button type="button" class="s-row" data-role-jump="${x.key}">
+    }).join("") + (specQuick.length ? `<div class="s-podium-group">${specQuick.map(x => {
+      const c = ROLE_CFG[x.key];
+      return `<button type="button" class="s-podium-row" data-role-jump="${x.key}">
         <span class="s-row-left" style="gap:8px;">
-          <span class="s-role-dot" style="background:${ROLE_CFG[x.key].color};"></span>
-          <span class="s-row-title" style="font-size:var(--text-sm);color:${ROLE_CFG[x.key].color};">#1 ${esc(ROLE_CFG[x.key].label)}</span>
+          <span class="role-badge role-badge-sm" style="background:${c.color};">${esc(c.short)}</span>
+          <span class="s-row-title" style="font-size:var(--text-sm);color:${c.ink};">#1 ${esc(c.label.toLowerCase())}</span>
         </span>
-        <span class="muted tabnum">${esc(x.top.name)} · ${esc(ROLE_CFG[x.key].podiumStat(x.top))}</span>
-      </button>`).join("")}</div>` : "");
+        <span class="muted tabnum">${esc(x.top.name)} · ${esc(c.podiumStat(x.top))}</span>
+      </button>`;
+    }).join("")}</div>` : "");
 
     skEl.querySelectorAll("[data-role-jump]").forEach(btn => btn.addEventListener("click", () => {
       state.simpleRole = btn.dataset.roleJump; state.simpleRoleLimit = 15; switchSimpleTab("roles");
@@ -465,23 +494,28 @@
       else { state.simpleRole = k; state.simpleRoleLimit = 15; switchSimpleTab("roles"); }
     }));
 
-    // Recent Matches feed
+    // Recent Matches feed (In-Game Scoreboard Motif)
     const mEl = document.getElementById("s-recent-matches");
     const totalMatches = SITE_DATA.matches.length;
     const recentIdxs = [];
     for (let mi = totalMatches - 1; mi >= Math.max(0, totalMatches - 6); mi--) recentIdxs.push(mi);
     mEl.innerHTML = recentIdxs.map(mi => {
       const [ts, mode, stage, sa, sb, wA, tA, tB] = SITE_DATA.matches[mi];
-      const winTeam = wA ? tA : tB;
+      const winTeam = wA ? tA : tB, loseTeam = wA ? tB : tA;
+      const wScore = wA ? sa : sb, lScore = wA ? sb : sa;
       const grades = MATCH_GRADES[String(mi)];
       const mvp = grades ? [...grades].filter(r => r[1] >= 0).sort((a, b) => b[4] - a[4])[0] : null;
       const targetIdx = mvp ? mvp[1] : winTeam.find(x => x >= 0);
-      return `<button type="button" class="s-row" data-match-i="${mi}" data-target-mmr="${targetIdx ?? -1}">
-        <div class="s-row-main">
-          <span class="s-row-title">${esc(mode)} on ${esc(stage)} · ${wA ? sa : sb}-${wA ? sb : sa}</span>
-          <span class="s-row-sub">${mvp ? `Match standout: ${esc(mvp[0])}` : `Winners: ${esc(formatPlayerList(winTeam))}`}</span>
+      return `<button type="button" class="s-sb-match" data-match-i="${mi}" data-target-mmr="${targetIdx ?? -1}">
+        <div class="s-sb-strip">
+          <span class="s-pill-home">${esc(teamPillLabel(winTeam, mvp ? mvp[1] : -1))}</span>
+          <span class="s-pill-score">${wScore} - ${lScore}</span>
+          <span class="s-pill-away">${esc(teamPillLabel(loseTeam, -1))}</span>
         </div>
-        <div class="s-row-right"><span class="muted">${esc(ts.slice(5))}</span></div>
+        <div class="s-sb-meta tabnum">
+          <span>${esc(mode)} · ${esc(stage)} · ${esc(ts.slice(5))}</span>
+          <span>${mvp ? `standout: ${esc(mvp[0])}` : "click for rosters"}</span>
+        </div>
       </button>`;
     }).join("");
     mEl.querySelectorAll("[data-match-i]").forEach(btn => btn.addEventListener("click", () => {
@@ -494,7 +528,7 @@
     }));
 
     const upEl = document.getElementById("s-home-upsell");
-    upEl.innerHTML = upsellHtml("Want scatter charts, formula sliders, and full play-by-play data?", "Switch to Advanced", "scatter");
+    upEl.innerHTML = upsellHtml("Want scatter charts, formula sliders, and full play-by-play data?", "switch to advanced", "scatter");
     bindUpsellButtons(upEl);
   }
 
@@ -544,31 +578,26 @@
     const last10 = tl.slice(-10);
     const l10W = last10.filter(g => g.won).length;
 
-    document.getElementById("s-player-head").innerHTML = `
-      <div>
-        <h2>${esc(pl.name)} <span class="muted" style="font-weight:400;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</h2>
-        <p class="muted prose" style="margin-top:4px;">${esc(buildPlayerTakeaway(pl, pbp, skills))}</p>
-      </div>`;
+    document.getElementById("s-player-head").innerHTML = `<div class="s-player-head-flex">
+      <div class="s-avatar">${esc(playerInitials(pl.name))}</div>
+      <div style="min-width:0;">
+        <h2>${esc(pl.name)} <span class="muted" style="font-weight:500;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</h2>
+        <p class="muted prose" style="margin-top:3px;">${esc(buildPlayerTakeaway(pl, pbp, skills))}</p>
+      </div>
+    </div>`;
 
     const vpmRank = pbp && pbp.qualified ? [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1 : 0;
     const vpmVal = pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)}${pbp.vpm_se != null ? ` ±${fmt(pbp.vpm_se, 1)}` : ""}` : "";
-    const vpmSub = pbp && pbp.qualified
-      ? (partialPbp
-        ? `Partial PBP: ${pbp.pbp_s} of ${pl.gp} games · ${pbp.rallies.toLocaleString()} rallies`
-        : `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`)
-      : "";
+    const vpmSub = pbp && pbp.qualified ? (partialPbp ? `Partial PBP: ${pbp.pbp_s} of ${pl.gp} games · ${pbp.rallies.toLocaleString()} rallies` : `Rank #${vpmRank} of ${qualPlayers.length} · ${pbp.rallies.toLocaleString()} rallies`) : "";
     const kpiCards = [
-      { lbl: "Skill rating", val: Math.round(pl.bt_mmr).toLocaleString(), sub: `Rank #${pl.rank} of ${mmrPlayers.length} players`, tip: "Bradley-Terry rating adjusted for teammate and opponent strength." },
-      { lbl: "Match record", val: `${pl.w}-${pl.l}`, sub: `${Math.round(pl.win_pct)}% win rate across ${pl.gp} games`, tip: "Online match wins, losses, and win percentage." },
-      { lbl: "Recent form", val: `${l10W}-${last10.length - l10W} last ${last10.length || 0}`, sub: `Streak: ${fmtStreak(pl.cur_streak)} · Best: ${pl.longest_win}W`, tip: "Win-loss record over the last 10 recorded matches." },
       pbp && pbp.qualified
-        ? { lbl: "Volleyball Plus-Minus", val: vpmVal, sub: vpmSub, tip: "Expected team point margin per 100 rallies above average from play-by-play recorded sessions only." }
-        : { lbl: "Peak rating", val: Math.round(pl.peak_elo).toLocaleString(), sub: `Low: ${Math.round(pl.low_elo).toLocaleString()} · ${pl.gp} online games`, tip: "Highest match-by-match rating reached." }
+        ? { lbl: "volleyball plus-minus", val: vpmVal, cls: pbp.vpm >= 0 ? "pos" : "neg", sub: vpmSub, tip: "Expected team point margin per 100 rallies above average from play-by-play recorded sessions only." }
+        : { lbl: "peak rating", val: Math.round(pl.peak_elo).toLocaleString(), cls: "", sub: `Low: ${Math.round(pl.low_elo).toLocaleString()} · ${pl.gp} online games`, tip: "Highest match-by-match rating reached." },
+      { lbl: "skill rating (mmr)", val: Math.round(pl.bt_mmr).toLocaleString(), cls: "", sub: `Rank #${pl.rank} of ${mmrPlayers.length} players`, tip: "Bradley-Terry rating adjusted for teammate and opponent strength." },
+      { lbl: "match record", val: `${Math.round(pl.win_pct)}%`, cls: "", sub: `${pl.w}W - ${pl.l}L (${pl.gp} games)`, tip: "Online match wins, losses, and win percentage." },
+      { lbl: "recent form", val: `${l10W}-${last10.length - l10W} last ${last10.length || 0}`, cls: "", sub: `Streak: ${fmtStreak(pl.cur_streak)} · Best: ${pl.longest_win}W`, tip: "Win-loss record over the last 10 recorded matches." }
     ];
-    document.getElementById("s-player-kpis").innerHTML = kpiCards.map(c => `
-      <div class="ledger-item" title="${esc(c.tip)}">
-        <span class="muted">${esc(c.lbl)}</span><span class="kpi-val">${esc(c.val)}</span><span class="ledger-sub">${esc(c.sub)}</span>
-      </div>`).join("");
+    document.getElementById("s-player-kpis").innerHTML = kpiCards.map(c => `<div class="s-kpi-card" title="${esc(c.tip)}"><span class="s-kpi-lbl muted">${esc(c.lbl)}</span><div class="s-kpi-val tabnum ${c.cls}">${esc(c.val)}</div><span class="s-kpi-sub">${esc(c.sub)}</span></div>`).join("");
 
     const skEl = document.getElementById("s-player-skills");
     const boxHtml = renderBoxProfileHtml(pbp);
@@ -576,13 +605,13 @@
       const roleHtml = skills.map(s => {
         if (partialPbp) {
           return `<div class="s-skill-item" title="${esc(s.tip)}">
-            <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.color};">${esc(s.label)}</span><span class="s-skill-meta">${esc(s.primaryStat)} · <b style="color:var(--ink);">Partial PBP (${pbp.pbp_s} of ${pl.gp} games)</b></span></div>
+            <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())}</span><span class="s-skill-meta">${esc(s.primaryStat)} · <b style="color:var(--ink);">Partial PBP (${pbp.pbp_s} of ${pl.gp} games)</b></span></div>
             <div class="muted">${esc(s.detail)}</div>
           </div>`;
         }
-        const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.color : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
+        const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
         return `<div class="s-skill-item" title="${esc(s.tip)}">
-          <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.color};">${esc(s.label)}</span><span class="s-skill-meta">${esc(s.primaryStat)} · ${rkTxt} (${sOrd(s.pct)} pct)</span></div>
+          <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
           <div class="s-bar-track"><div class="s-bar-fill" style="width:${s.pct}%;background:${s.color};"></div></div>
           <div class="muted">${esc(s.detail)}</div>
         </div>`;
@@ -627,13 +656,7 @@
     ].filter(Boolean).slice(0, 8);
 
     const hlEl = document.getElementById("s-player-highlights");
-    hlEl.innerHTML = `<div class="kv-grid">${kvItems.map(it => `
-      <div class="kv-row">
-        <span class="muted">${esc(it.lbl)}</span>
-        <span class="kv-val ${it.cls || ""}">${it.mmrIdx !== undefined
-          ? `<button type="button" class="quick-link" data-open-mmr="${it.mmrIdx}" style="font-size:var(--text-body);font-weight:600;text-align:left;">${esc(it.val)}</button>`
-          : esc(it.val)}</span>
-      </div>`).join("")}</div>`;
+    hlEl.innerHTML = `<div class="s-hl-grid">${kvItems.map(it => `<div class="s-hl-tile"><span class="muted">${esc(it.lbl)}</span><span class="s-hl-val tabnum ${it.cls || ""}">${it.mmrIdx !== undefined ? `<button type="button" class="quick-link" data-open-mmr="${it.mmrIdx}" style="font-size:0.95rem;font-weight:700;text-align:left;">${esc(it.val)}</button>` : esc(it.val)}</span></div>`).join("")}</div>`;
     syncPlayerNameLinks(hlEl);
 
     const selIdx = Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
@@ -647,12 +670,12 @@
         const linkList = idxs => idxs.map(x => x < 0 ? `<span class="muted">[CPU]</span>` : `<button type="button" class="quick-link" data-open-mmr="${x}">${esc(mmrPlayers[x].name)}</button>`).join(", ") || "-";
         return `<div class="s-match-row ${isSel ? "is-selected" : ""}" data-sgi="${gi}">
           <div class="s-match-top">
-            <span><b class="${g.won ? "pos" : "neg"}">${g.won ? "Win" : "Loss"}</b> · <b>${esc(g.setsStr)}</b> <span class="muted">(${esc(g.mode)} on ${esc(g.stage)})</span></span>
+            <span class="s-match-left"><span class="${g.won ? "s-pill-home" : "s-pill-away"}">${g.won ? "win" : "loss"}</span><span class="s-pill-score">${esc(g.setsStr)}</span><span class="muted">${esc(g.mode)} · ${esc(g.stage)}</span></span>
             <span><b class="${dNum >= 0 ? "pos" : "neg"}">${dNum >= 0 ? "+" : ""}${dNum}</b> rating <span class="muted">· ${esc(g.ts.slice(5))}</span></span>
           </div>
           ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${renderMatchStandoutsHtml(g.matchIdx)}</div>` : ""}
         </div>`;
-      }).join("")}</div>${rev.length > 10 ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm" id="s-m-more-btn">${state.simpleMatchLimit < rev.length ? `Show all ${rev.length} matches` : "Show recent 10"}</button></div>` : ""}`;
+      }).join("")}</div>${rev.length > 10 ? `<div style="margin-top:10px;"><button type="button" class="btn btn-sm" id="s-m-more-btn">${state.simpleMatchLimit < rev.length ? `show all ${rev.length} matches` : "show recent 10"}</button></div>` : ""}`;
       mEl.querySelectorAll("[data-sgi]").forEach(row => row.addEventListener("click", () => { state.profSelectedGame = Number(row.dataset.sgi); renderSimplePlayer(); }));
       syncPlayerNameLinks(mEl);
       const mMore = document.getElementById("s-m-more-btn");
@@ -660,7 +683,7 @@
     }
 
     const upEl = document.getElementById("s-player-upsell");
-    upEl.innerHTML = upsellHtml(`Want ${pl.name}'s full rating chart, matchup table, and match-by-match stats?`, "Switch to Advanced", "profile");
+    upEl.innerHTML = upsellHtml(`Want ${pl.name}'s full rating chart, matchup table, and match-by-match stats?`, "switch to advanced", "profile");
     bindUpsellButtons(upEl);
   }
 
@@ -673,7 +696,6 @@
       const on = btn.dataset.srole === roleKey;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", String(on));
-      btn.style.color = on ? ROLE_CFG[btn.dataset.srole].color : "";
     });
     document.getElementById("s-role-desc").textContent = cfg.desc;
 
@@ -690,18 +712,15 @@
       listEl.innerHTML = `<p class="muted" style="padding:12px 4px;">No ${cfg.label.toLowerCase()}s match that filter.</p>`;
     } else {
       listEl.classList.add("has-grid-head");
-      const headHtml = `<div class="s-role-head"><span>${esc(cfg.label)}</span>${cfg.cols.map(c => `<span title="${esc(c.tip)}">${esc(c.lbl)}</span>`).join("")}</div>`;
-      const rowsHtml = shown.map(({ r, rk, eff }) => {
-        const top3 = rk <= 3, rkColor = top3 ? cfg.color : "var(--ink-muted)";
-        return `<button type="button" class="s-row s-role-row ${top3 ? `is-role-${roleKey}` : ""}" data-rrk="${rk}" title="${r.mmr_idx >= 0 ? `Open ${esc(r.name)}'s Player Card` : `Open full ${esc(cfg.label)} view in Advanced`}">
+      const headHtml = `<div class="s-role-head"><span>${esc(cfg.label.toLowerCase())}</span>${cfg.cols.map(c => `<span title="${esc(c.tip)}">${esc(c.lbl.toLowerCase())}</span>`).join("")}</div>`;
+      const rowsHtml = shown.map(({ r, rk, eff }) => `<button type="button" class="s-row s-role-row" data-rrk="${rk}" title="${r.mmr_idx >= 0 ? `Open ${esc(r.name)}'s Player Card` : `Open full ${esc(cfg.label)} view in Advanced`}">
           <div class="s-row-left">
-            <span class="s-rank" style="color:${rkColor};">#${rk}</span>
+            ${rankBadgeHtml(rk)}
             <div class="s-row-main"><span class="s-row-title">${esc(r.name)}</span><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
           </div>
-          ${cfg.cols.map(c => `<span class="s-role-col ${c.main ? "is-main" : ""}" style="${c.main && top3 ? `color:${cfg.color};` : ""}">${esc(c.val(r, eff))}</span>`).join("")}
-          <div class="s-role-mob">${cfg.cols.map(c => `<span>${esc(c.lbl)} <b style="color:${c.main && top3 ? cfg.color : "var(--ink)"};">${esc(c.val(r, eff))}</b></span>`).join("")}</div>
-        </button>`;
-      }).join("");
+          ${cfg.cols.map(c => `<span class="s-role-col ${c.main ? "is-main" : ""}" style="${c.main ? `color:${cfg.ink};` : ""}">${esc(c.val(r, eff))}</span>`).join("")}
+          <div class="s-role-mob">${cfg.cols.map(c => `<span>${esc(c.lbl)} <b style="color:${c.main ? cfg.ink : "var(--ink)"};">${esc(c.val(r, eff))}</b></span>`).join("")}</div>
+        </button>`).join("");
       listEl.innerHTML = headHtml + rowsHtml;
       listEl.querySelectorAll("[data-rrk]").forEach(btn => btn.addEventListener("click", () => {
         const item = shown.find(x => x.rk === Number(btn.dataset.rrk));
@@ -710,14 +729,12 @@
     }
 
     const moreEl = document.getElementById("s-role-more-wrap");
-    moreEl.innerHTML = filtered.length > 15
-      ? `<button type="button" class="btn btn-sm" id="s-role-more-btn">${state.simpleRoleLimit < filtered.length ? `Show all ${filtered.length}` : "Show top 15"}</button>`
-      : "";
+    moreEl.innerHTML = filtered.length > 15 ? `<button type="button" class="btn btn-sm" id="s-role-more-btn">${state.simpleRoleLimit < filtered.length ? `show all ${filtered.length}` : "show top 15"}</button>` : "";
     const moreBtn = document.getElementById("s-role-more-btn");
     if (moreBtn) moreBtn.addEventListener("click", () => { state.simpleRoleLimit = state.simpleRoleLimit > 15 ? 15 : filtered.length; renderSimpleRoles(); });
 
     const upEl = document.getElementById("s-roles-upsell");
-    upEl.innerHTML = upsellHtml(`Want error bars, sample-size sliders, and full ${cfg.label} charts?`, "Switch to Advanced", cfg.advTab);
+    upEl.innerHTML = upsellHtml(`Want error bars, sample-size sliders, and full ${cfg.label} charts?`, "switch to advanced", cfg.advTab);
     bindUpsellButtons(upEl);
   }
 
@@ -753,17 +770,22 @@
     const skB = new Map(getSimpleSkills(pB.idx).map(s => [s.key, s]));
     const sharedInfo = computeMatchupsFor(pA.idx).find(x => x.idx === pB.idx);
 
-    const sideHtml = (pl, pbp, isB) => `<div class="s-h2h-side ${isB ? "is-b" : ""}">
-      <div class="between"><h3><span class="dot" style="background:var(${isB ? "--chart-2" : "--chart-1"});"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">Open card</button></div>
-      <div class="tabnum" style="font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} rating <span class="muted" style="font-weight:500;">(#${pl.rank})</span></div>
-      <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
+    const bannerHtml = `<div class="s-h2h-banner">
+      <button type="button" class="s-h2h-pill s-pill-home" style="max-width:none;" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
+      <span class="s-pill-score">vs</span>
+      <button type="button" class="s-h2h-pill s-pill-away" style="max-width:none;" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
+    </div>`;
+    const sideHtml = (pl, pbp, isB) => `<div class="s-h2h-side">
+      <div class="between"><h3><span class="dot" style="background:${isB ? "var(--role-spiker)" : "var(--role-libero)"};"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">open card</button></div>
+      <div class="tabnum" style="font-family:var(--font-display);font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} mmr <span class="muted" style="font-weight:600;">(#${pl.rank})</span></div>
+      <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)} VPM` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
     </div>`;
 
     const h2hLine = sharedInfo && sharedInfo.shared > 0
       ? `Played <b>${sharedInfo.shared}</b> shared games: ${esc(pA.name)} is <b>${sharedInfo.vw}-${sharedInfo.vl}</b> against ${esc(pB.name)}, and <b>${sharedInfo.ww}-${sharedInfo.wl}</b> as teammates.`
       : `No shared online matches recorded between ${esc(pA.name)} and ${esc(pB.name)} yet.`;
     const sumEl = document.getElementById("s-cmp-summary");
-    sumEl.innerHTML = `<div class="s-h2h-pair">${sideHtml(pA, pbpA, false)}${sideHtml(pB, pbpB, true)}</div><div class="band muted">${h2hLine}</div>`;
+    sumEl.innerHTML = `${bannerHtml}<div class="s-h2h-pair">${sideHtml(pA, pbpA, false)}${sideHtml(pB, pbpB, true)}</div><div class="band muted">${h2hLine}</div>`;
     syncPlayerNameLinks(sumEl);
 
     const hasQual = (pbpA && pbpA.qualified) || (pbpB && pbpB.qualified);
@@ -775,14 +797,14 @@
       bTxt: pbpB && pbpB.qualified ? fmt(pbpB[key], d, true) : "-"
     };
     const rows = [
-      pbpRow("Volleyball Plus-Minus", "vpm", sQualVpmVals, 1),
-      pbpRow("Rally Adjusted Plus-Minus", "rapm", sQualRapmVals, 1),
-      pbpRow("Expected Points Added", "epa_100r", sQualEpaVals, 2),
-      { lbl: "Skill rating", aPct: sPct(pA.bt_mmr, sMmrVals), bPct: sPct(pB.bt_mmr, sMmrVals), aTxt: Math.round(pA.bt_mmr).toLocaleString(), bTxt: Math.round(pB.bt_mmr).toLocaleString() },
-      { lbl: "Win rate", aPct: Math.min(99, Math.max(1, Math.round(pA.win_pct))), bPct: Math.min(99, Math.max(1, Math.round(pB.win_pct))), aTxt: `${Math.round(pA.win_pct)}%`, bTxt: `${Math.round(pB.win_pct)}%` },
+      pbpRow("overall impact (vpm)", "vpm", sQualVpmVals, 1),
+      pbpRow("rally adjusted +/-", "rapm", sQualRapmVals, 1),
+      pbpRow("expected points added", "epa_100r", sQualEpaVals, 2),
+      { lbl: "skill rating (mmr)", aPct: sPct(pA.bt_mmr, sMmrVals), bPct: sPct(pB.bt_mmr, sMmrVals), aTxt: Math.round(pA.bt_mmr).toLocaleString(), bTxt: Math.round(pB.bt_mmr).toLocaleString() },
+      { lbl: "win rate", aPct: Math.min(99, Math.max(1, Math.round(pA.win_pct))), bPct: Math.min(99, Math.max(1, Math.round(pB.win_pct))), aTxt: `${Math.round(pA.win_pct)}%`, bTxt: `${Math.round(pB.win_pct)}%` },
       ...ROLE_ORDER.map(k => {
         const a = skA.get(k), b = skB.get(k);
-        return (a || b) ? { lbl: ROLE_CFG[k].label, aPct: a ? a.pct : null, bPct: b ? b.pct : null, aTxt: a ? a.primaryStat : "-", bTxt: b ? b.primaryStat : "-" } : null;
+        return (a || b) ? { lbl: ROLE_CFG[k].label.toLowerCase(), aPct: a ? a.pct : null, bPct: b ? b.pct : null, aTxt: a ? a.primaryStat : "-", bTxt: b ? b.primaryStat : "-" } : null;
       })
     ].filter(Boolean);
 
@@ -791,19 +813,19 @@
       const bWin = r.bPct !== null && (r.aPct === null || r.bPct > r.aPct);
       return `<div class="s-cmp-item">
         <div class="between tabnum">
-          <span style="color:var(--chart-1);font-weight:${aWin ? 700 : 500};">${esc(r.aTxt)}</span>
-          <span style="font-weight:600;color:var(--ink);">${esc(r.lbl)}</span>
-          <span style="color:var(--chart-2);font-weight:${bWin ? 700 : 500};">${esc(r.bTxt)}</span>
+          <span style="color:var(--pos);font-weight:${aWin ? 800 : 600};">${esc(r.aTxt)}</span>
+          <span style="font-family:var(--font-display);font-weight:700;color:var(--ink-muted);font-size:0.82rem;">${esc(r.lbl)}</span>
+          <span style="color:var(--neg);font-weight:${bWin ? 800 : 600};">${esc(r.bTxt)}</span>
         </div>
         <div class="s-cmp-bars">
-          <div class="s-cmp-track is-a"><div class="s-cmp-fill" style="width:${r.aPct ?? 0}%;background:var(--chart-1);"></div></div>
-          <div class="s-cmp-track"><div class="s-cmp-fill" style="width:${r.bPct ?? 0}%;background:var(--chart-2);"></div></div>
+          <div class="s-cmp-track is-a"><div class="s-cmp-fill" style="width:${r.aPct ?? 0}%;background:var(--role-libero);"></div></div>
+          <div class="s-cmp-track"><div class="s-cmp-fill" style="width:${r.bPct ?? 0}%;background:var(--role-spiker);"></div></div>
         </div>
       </div>`;
     }).join("")}</div>`;
 
     const upEl = document.getElementById("s-cmp-upsell");
-    upEl.innerHTML = upsellHtml("Want the full radar chart, advanced efficiency table, and all metrics side by side?", "Switch to Advanced", "compare");
+    upEl.innerHTML = upsellHtml("Want the full radar chart, advanced efficiency table, and all metrics side by side?", "switch to advanced", "compare");
     bindUpsellButtons(upEl);
   }
 

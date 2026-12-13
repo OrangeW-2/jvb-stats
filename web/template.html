@@ -8,40 +8,49 @@
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root, [data-theme="light"] {
-      --bg: #f3f6fa; --surface: #ffffff; --surface-subtle: #edf2f7; --surface-hover: #e5ecf4;
-      --ink: #0c1b2e; --ink-muted: #4b5e75; --line: #d4dde8; --line-subtle: #e5ebf2;
-      --accent: #0f5bd8; --accent-hover: #0b49b0; --accent-soft: rgba(15, 91, 216, 0.10); --accent-ink: #ffffff;
-      --pos: #0d8a5f; --neg: #cf3737; --warn: #b4690e; --warn-soft: rgba(180, 105, 14, 0.08); --warn-border: rgba(180, 105, 14, 0.28);
-      --chart-1: #0f5bd8; --chart-2: #d96b1f; --chart-3: #0d8a5f; --chart-4: #64748b; --chart-5: #be123c;
-      --link: #0f5bd8; --placeholder: #6b7f96; --header-bg: rgba(255, 255, 255, 0.92);
-      --shadow-float: 0 12px 32px rgba(12, 27, 46, 0.12);
-      --font-display: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --topbar-bg: #45d05e; --topbar-border: #35b84d; --topbar-ink: #ffffff;
+      --topbar-muted: rgba(255, 255, 255, 0.90); --topbar-pill-bg: rgba(255, 255, 255, 0.94); --topbar-pill-ink: #111827;
+      --bg: #f2f6fb; --surface: #ffffff; --surface-subtle: #eef3f9; --surface-hover: #f5f8fc;
+      --ink: #111827; --ink-muted: #526277; --line: #dce5f0; --line-subtle: #e8eef6;
+      --brand-yellow: #ffd426; --brand-yellow-hover: #f5c614; --brand-yellow-ink: #111827;
+      --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: rgba(37, 99, 235, 0.12); --accent-ink: #ffffff;
+      --pos: #15803d; --neg: #b91c1c; --warn: #b4690e; --warn-soft: rgba(255, 212, 38, 0.16); --warn-border: rgba(180, 105, 14, 0.28);
+      --home-bg: #bbf7d0; --home-ink: #14532d; --away-bg: #fecaca; --away-ink: #7f1d1d; --score-bg: #e2e8f0; --score-ink: #0f172a;
+      --chart-1: #2563eb; --chart-2: #f97316; --chart-3: #22c55e; --chart-4: #64748b; --chart-5: #ec4899;
+      --link: #2563eb; --placeholder: #6b7f96;
+      --card-shadow: 0 4px 16px rgba(15, 23, 42, 0.06); --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.14); --watermark-opacity: 0.20;
+      --font-display: "Fredoka", ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, sans-serif;
+      --font-sans: "Nunito", ui-rounded, "Segoe UI", system-ui, -apple-system, sans-serif;
       --text-heading: 1.125rem; --text-body: 0.9375rem; --text-sm: 0.8125rem;
-      --radius: 10px; --radius-sm: 7px; --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --radius: 20px; --radius-sm: 14px; --ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
     [data-theme="dark"] {
-      --bg: #0a121f; --surface: #111c2d; --surface-subtle: #16243a; --surface-hover: #1c2d47;
-      --ink: #eef3fa; --ink-muted: #93a7bf; --line: #23344d; --line-subtle: #1a283d;
-      --accent: #4d9aff; --accent-hover: #6aadff; --accent-soft: rgba(77, 154, 255, 0.14); --accent-ink: #061224;
-      --pos: #34d399; --neg: #f87171; --warn: #fbbf24; --warn-soft: rgba(251, 191, 36, 0.10); --warn-border: rgba(251, 191, 36, 0.30);
-      --chart-1: #4d9aff; --chart-2: #f59e3d; --chart-3: #34d399; --chart-4: #8fa3bc; --chart-5: #fb7185;
-      --link: #6aadff; --placeholder: #6c829e; --header-bg: rgba(17, 28, 45, 0.92);
-      --shadow-float: 0 14px 36px rgba(2, 6, 14, 0.55);
+      --topbar-bg: #12141a; --topbar-border: #ffd426; --topbar-ink: #ffffff;
+      --topbar-muted: #a1a9ba; --topbar-pill-bg: #22252e; --topbar-pill-ink: #f8fafc;
+      --bg: #181a21; --surface: #22252e; --surface-subtle: #16181f; --surface-hover: #292d38;
+      --ink: #f8fafc; --ink-muted: #9aa4b8; --line: #2f3442; --line-subtle: #272c38;
+      --brand-yellow: #ffd426; --brand-yellow-hover: #ffe055; --brand-yellow-ink: #111827;
+      --accent: #3b82f6; --accent-hover: #60a5fa; --accent-soft: rgba(59, 130, 246, 0.18); --accent-ink: #ffffff;
+      --pos: #4ade80; --neg: #f87171; --warn: #ffd426; --warn-soft: rgba(255, 212, 38, 0.10); --warn-border: rgba(255, 212, 38, 0.30);
+      --home-bg: rgba(74, 222, 128, 0.22); --home-ink: #86efac; --away-bg: rgba(248, 113, 113, 0.22); --away-ink: #fca5a5; --score-bg: #16181f; --score-ink: #f8fafc;
+      --chart-1: #60a5fa; --chart-2: #fb923c; --chart-3: #4ade80; --chart-4: #94a3b8; --chart-5: #f472b6;
+      --link: #60a5fa; --placeholder: #6c778e;
+      --card-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55); --watermark-opacity: 0.12;
     }
     *, *::before, *::after { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0; background: var(--bg); color: var(--ink);
       font-family: var(--font-sans); font-size: var(--text-body); line-height: 1.5; -webkit-font-smoothing: antialiased;
+      transition: background-color 180ms var(--ease), color 180ms var(--ease);
     }
     h1, h2, h3, p { margin: 0; }
-    h1 { font-family: var(--font-display); font-size: 1.25rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1.2; white-space: nowrap; }
-    h2 { font-family: var(--font-display); font-size: var(--text-heading); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
-    h3 { font-family: var(--font-sans); font-size: var(--text-body); font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; }
+    h1 { font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1; white-space: nowrap; }
+    h2 { font-family: var(--font-display); font-size: var(--text-heading); font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; }
+    h3 { font-family: var(--font-display); font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
     p.prose, .muted-prose { max-width: 65ch; }
     .muted { color: var(--ink-muted); font-size: var(--text-sm); }
     .tabnum { font-variant-numeric: tabular-nums; }
@@ -51,43 +60,68 @@
     .hidden { display: none !important; }
     .rel { position: relative; }
 
-    /* Sticky Masthead */
+    /* Game-Style Sticky Masthead */
     .topbar {
-      position: sticky; top: 0; z-index: 50; background: var(--header-bg);
-      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--line);
+      position: sticky; top: 0; z-index: 50; background: var(--topbar-bg);
+      border-bottom: 3px solid var(--topbar-border);
+      transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
     }
+    [data-theme="dark"] .topbar { border-bottom-width: 2px; }
     .topbar-inner {
-      max-width: 1320px; margin: 0 auto; padding: 0 16px;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 56px;
+      max-width: 1320px; margin: 0 auto; padding: 6px 16px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; min-height: 60px;
     }
-    .brand { display: inline-flex; align-items: center; gap: 10px; padding: 10px 0; flex-shrink: 0; }
-    .brand-mark { flex-shrink: 0; display: block; filter: drop-shadow(0 1px 2px rgba(12, 27, 46, 0.14)); }
-    .brand-accent { color: var(--accent); }
+    .brand { display: inline-flex; align-items: center; gap: 9px; padding: 4px 0; flex-shrink: 0; }
+    .brand-mark { flex-shrink: 0; display: block; filter: drop-shadow(0 2px 0 #111827); }
+    .jvb-wordmark {
+      color: #ffffff;
+      text-shadow: -1.5px -1.5px 0 #111827, 1.5px -1.5px 0 #111827, -1.5px 1.5px 0 #111827, 1.5px 1.5px 0 #111827, 0 2.5px 0 #111827;
+    }
+    .brand-pill {
+      font-family: var(--font-display); font-weight: 700; font-size: 0.75rem; padding: 2px 10px;
+      border-radius: 9999px; background: var(--brand-yellow); color: var(--brand-yellow-ink); line-height: 1.35;
+    }
     .nav-tabs {
-      display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none;
-      max-width: 100%; order: 3; width: 100%; border-top: 1px solid var(--line-subtle); margin: 0 -16px; padding: 0 16px;
+      display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none;
+      max-width: 100%; order: 3; width: 100%; border-top: 1px solid rgba(255, 255, 255, 0.22); margin: 0; padding: 6px 0 2px;
     }
+    [data-theme="dark"] .nav-tabs { border-top-color: rgba(255, 255, 255, 0.08); }
     .nav-tabs::-webkit-scrollbar { display: none; }
     .tab-btn {
-      position: relative; appearance: none; background: transparent; border: none; border-bottom: 2px solid transparent;
-      color: var(--ink-muted); font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 500;
-      padding: 12px 11px 10px; cursor: pointer; white-space: nowrap; flex-shrink: 0;
-      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+      position: relative; appearance: none; background: transparent; border: none; border-radius: 9999px;
+      color: var(--topbar-muted); font-family: var(--font-display); font-size: 0.875rem; font-weight: 700;
+      padding: 7px 14px; cursor: pointer; white-space: nowrap; flex-shrink: 0; text-transform: lowercase;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease);
     }
-    .tab-btn:hover { color: var(--ink); }
-    .tab-btn[aria-selected="true"] { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
-    .nav-utils { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 8px 0; }
+    #nav-tabs-advanced { gap: 2px; }
+    #nav-tabs-advanced .tab-btn { padding: 6px 8px; font-size: 0.8rem; }
+    .tab-btn:hover { color: var(--topbar-ink); background: rgba(255, 255, 255, 0.14); }
+    .tab-btn[aria-selected="true"] {
+      background: var(--brand-yellow); color: var(--brand-yellow-ink);
+      box-shadow: 0 2px 8px rgba(17, 24, 39, 0.16);
+    }
+    .nav-utils { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 2px 0; }
+    .topbar .btn {
+      background: var(--topbar-pill-bg); color: var(--topbar-pill-ink); border-color: transparent;
+      font-family: var(--font-display); font-weight: 700;
+    }
+    .topbar .btn:hover { background: var(--surface); border-color: var(--brand-yellow); color: var(--ink); }
+    .topbar .mode-switch { background: var(--topbar-pill-bg); border-color: transparent; }
+    .topbar .mode-switch .seg-btn { color: var(--topbar-pill-ink); opacity: 0.72; }
+    .topbar .mode-switch .seg-btn.is-active { background: var(--accent); color: var(--accent-ink); opacity: 1; }
     @media (max-width: 639px) {
-      h1 { font-size: 1.0625rem; }
+      h1 { font-size: 1.05rem; }
       .brand { gap: 7px; }
       .nav-utils { gap: 4px; }
-      .nav-utils .btn-sm { padding: 5px 8px; }
+      .nav-utils .btn-sm { padding: 5px 9px; }
+      .tab-btn { padding: 6px 10px; font-size: 0.8125rem; }
       .search-meta-hide-sm { display: none !important; }
     }
     @media (min-width: 1024px) {
-      .topbar-inner { padding: 0 24px; flex-wrap: nowrap; min-height: 58px; }
-      .nav-tabs { order: 0; width: auto; border-top: none; margin: 0; padding: 0; flex: 1; justify-content: center; }
-      .tab-btn { padding: 18px 12px 16px; }
+      .topbar-inner { padding: 0 20px; flex-wrap: nowrap; min-height: 60px; gap: 8px 10px; }
+      .nav-tabs { order: 0; width: auto; border-top: none; margin: 0; padding: 0; flex: 1; min-width: 0; }
+      .nav-tabs .tab-btn:first-child { margin-left: auto; }
+      .nav-tabs .tab-btn:last-child { margin-right: auto; }
     }
 
     /* Main Workspace & Search */
@@ -95,41 +129,41 @@
     @media (min-width: 768px) { .wrap { padding: 20px 24px 28px; gap: 20px; } }
     .disclaimer-banner {
       display: flex; align-items: flex-start; gap: 10px;
-      background: var(--warn-soft); border: 1px solid var(--warn-border); border-left: 3px solid var(--warn);
-      border-radius: var(--radius-sm); padding: 10px 14px;
-      font-size: var(--text-sm); color: var(--ink); line-height: 1.45;
+      background: var(--warn-soft); border: 1px solid var(--warn-border); border-left: 4px solid var(--warn);
+      border-radius: var(--radius-sm); padding: 10px 14px; font-size: var(--text-sm); color: var(--ink); line-height: 1.45;
     }
     .disclaimer-icon { color: var(--warn); flex-shrink: 0; margin-top: 2px; }
-    .disclaimer-banner a { color: var(--link); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+    .disclaimer-banner a { color: var(--link); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
     .disclaimer-banner a:hover { opacity: 0.85; }
-    .workspace-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-    .search-shell { position: relative; flex: 1 1 320px; min-width: 240px; }
-    .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-muted); pointer-events: none; }
+    .workspace-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+    .search-shell { position: relative; flex: 1 1 320px; max-width: 540px; min-width: 240px; }
+    .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-muted); pointer-events: none; }
     input[type="text"].search-input {
-      width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius);
-      padding: 9px 150px 9px 38px; font-family: var(--font-sans); font-size: var(--text-sm); outline: none;
+      width: 100%; background: var(--surface); color: var(--ink); border: 1.5px solid var(--line); border-radius: 9999px;
+      padding: 9px 150px 9px 40px; font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 600; outline: none;
       transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
     }
-    @media (max-width: 639px) { input[type="text"].search-input { padding: 9px 72px 9px 38px; } }
+    @media (max-width: 639px) { input[type="text"].search-input { padding: 9px 72px 9px 40px; } }
     input[type="text"].search-input::placeholder { color: var(--placeholder); }
     input[type="text"].search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-    .search-meta { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 8px; pointer-events: none; }
+    .search-meta { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 8px; pointer-events: none; }
     .search-meta .clear-btn { pointer-events: auto; }
     .clear-btn {
-      background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 5px; color: var(--ink-muted);
-      font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 500; padding: 2px 8px; cursor: pointer;
+      background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9999px; color: var(--ink-muted);
+      font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600; padding: 2px 10px; cursor: pointer;
       transition: color 140ms var(--ease), border-color 140ms var(--ease);
     }
     .clear-btn:hover { color: var(--ink); border-color: var(--accent); }
     .kbd-hint {
       border: 1px solid var(--line); background: var(--surface-subtle); color: var(--ink-muted);
-      border-radius: 4px; padding: 1px 6px; font-size: var(--text-sm); font-weight: 600; line-height: 1.3;
+      border-radius: 9999px; padding: 1px 8px; font-size: 0.75rem; font-weight: 700; line-height: 1.4;
     }
 
     /* Layout Grids & Surfaces */
     .panel {
-      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-      padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0;
+      box-shadow: var(--card-shadow); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+      transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
     }
     @media (min-width: 768px) { .panel { padding: 18px 20px; } }
     .band { background: var(--surface-subtle); border-radius: var(--radius-sm); padding: 12px 14px; }
@@ -138,6 +172,7 @@
     .grid-2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
     .grid-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
     .grid-12 { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    .grid-2 > *, .grid-12 > *, .grid-4 > * { min-width: 0; }
     @media (min-width: 640px) { .grid-4 { grid-template-columns: repeat(4, 1fr); } }
     @media (min-width: 1024px) {
       .grid-2 { grid-template-columns: 1fr 1fr; }
@@ -146,71 +181,72 @@
       .col-7 { grid-column: span 7; } .col-8 { grid-column: span 8; }
     }
 
-    /* Hairline-Divided Ledgers & Key-Value Dossier */
+    /* Hairline-Divided Ledgers (Advanced) & Key-Value Dossier */
     .ledger {
       display: grid; grid-template-columns: repeat(2, 1fr);
-      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      box-shadow: var(--card-shadow); overflow: hidden;
     }
     .ledger-4 { grid-template-columns: repeat(2, 1fr); }
-    .ledger-5 { grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-sm); }
-    .ledger-6 { grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-sm); }
+    .ledger-5, .ledger-6 { grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-sm); box-shadow: none; }
     @media (min-width: 640px) {
       .ledger-4 { grid-template-columns: repeat(4, 1fr); }
-      .ledger-5 { grid-template-columns: repeat(3, 1fr); }
-      .ledger-6 { grid-template-columns: repeat(3, 1fr); }
+      .ledger-5, .ledger-6 { grid-template-columns: repeat(3, 1fr); }
     }
     @media (min-width: 1024px) {
       .ledger-5 { grid-template-columns: repeat(5, 1fr); }
       .ledger-6 { grid-template-columns: repeat(6, 1fr); }
     }
     .ledger-item {
-      padding: 12px 14px; border-right: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
+      padding: 13px 15px; border-right: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
       display: flex; flex-direction: column; gap: 2px; min-width: 0; transition: background-color 160ms var(--ease);
     }
     .ledger-item.is-clickable { cursor: pointer; }
-    .ledger-item.is-clickable:hover { background: var(--surface-subtle); }
+    .ledger-item.is-clickable:hover { background: var(--surface-hover); }
     .ledger-item.is-clickable:hover .kpi-val { color: var(--accent); }
     .kpi-val {
-      font-family: var(--font-display); font-size: var(--text-heading); font-weight: 700; line-height: 1.25;
+      font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; line-height: 1.25;
       color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 160ms var(--ease);
     }
     .ledger-sub { color: var(--ink-muted); font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .kv-grid { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line-subtle); }
     .kv-row { padding: 9px 8px 9px 0; border-bottom: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .kv-row:nth-child(even) { padding-left: 12px; padding-right: 0; border-left: 1px solid var(--line-subtle); }
-    .kv-val { font-size: var(--text-body); font-weight: 600; color: var(--ink); }
+    .kv-val { font-size: var(--text-body); font-weight: 700; color: var(--ink); }
 
-    /* Controls */
+    /* Pill Controls */
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-sm);
-      padding: 6px 12px; font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 500; line-height: 1.3;
-      cursor: pointer; white-space: nowrap;
+      background: var(--surface); color: var(--ink); border: 1.5px solid var(--line); border-radius: 9999px;
+      padding: 6px 14px; font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600; line-height: 1.3;
+      cursor: pointer; white-space: nowrap; text-transform: lowercase;
       transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
     }
     .btn:hover { background: var(--surface-subtle); border-color: var(--accent); }
-    .btn-sm { padding: 5px 10px; }
-    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+    .btn-sm { padding: 5px 12px; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
     .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-ink); }
+    .btn-yellow { background: var(--brand-yellow); color: var(--brand-yellow-ink); border-color: transparent; font-weight: 700; }
+    .btn-yellow:hover { background: var(--brand-yellow-hover); border-color: transparent; color: var(--brand-yellow-ink); }
     .btn-ghost { background: transparent; border-color: transparent; color: var(--ink-muted); }
     .btn-ghost:hover { background: var(--surface-subtle); border-color: transparent; color: var(--ink); }
 
     .seg-control {
       display: inline-flex; flex-wrap: wrap; background: var(--surface-subtle);
-      border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 2px; gap: 2px;
+      border: 1px solid var(--line-subtle); border-radius: 9999px; padding: 3px; gap: 2px;
     }
     .seg-btn {
-      appearance: none; background: transparent; color: var(--ink-muted); border: none; border-radius: 5px;
-      padding: 5px 10px; font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 500;
-      cursor: pointer; white-space: nowrap;
-      transition: background-color 150ms var(--ease), color 150ms var(--ease), box-shadow 150ms var(--ease);
+      appearance: none; background: transparent; color: var(--ink-muted); border: none; border-radius: 9999px;
+      padding: 5px 13px; font-family: var(--font-display); font-size: var(--text-sm); font-weight: 700;
+      cursor: pointer; white-space: nowrap; text-transform: lowercase;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
     }
     .seg-btn:hover { color: var(--ink); }
-    .seg-btn.is-active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(12, 27, 46, 0.08); }
+    .seg-btn.is-active { background: var(--accent); color: var(--accent-ink); }
 
     input[type="text"], select {
-      background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-sm);
-      padding: 6px 10px; font-family: var(--font-sans); font-size: var(--text-sm); outline: none;
+      background: var(--surface); color: var(--ink); border: 1.5px solid var(--line); border-radius: 9999px;
+      padding: 6px 12px; font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 600; outline: none;
       transition: border-color 150ms var(--ease);
     }
     input[type="text"]::placeholder { color: var(--placeholder); }
@@ -229,84 +265,17 @@
     }
     .switch input:checked { background: var(--accent); }
     .switch input:checked::after { transform: translateX(14px); }
-    .switch input:checked + span { color: var(--ink); font-weight: 500; }
+    .switch input:checked + span { color: var(--ink); font-weight: 700; }
     button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .quick-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--text-sm); }
     .quick-link {
       appearance: none; background: transparent; border: none; padding: 2px 0; color: var(--link);
-      font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 500; cursor: pointer;
+      font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 700; cursor: pointer;
       text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
       transition: text-decoration-color 150ms var(--ease), color 150ms var(--ease);
     }
     .quick-link:hover { text-decoration-color: var(--link); }
-
-    /* Dropdown, Charts & Tables */
-    .dropdown {
-      position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 45;
-      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-      box-shadow: var(--shadow-float); max-height: 320px; overflow-y: auto;
-    }
-    .dd-item {
-      width: 100%; text-align: left; background: transparent; color: var(--ink); border: none;
-      border-bottom: 1px solid var(--line-subtle); padding: 10px 14px; font-family: var(--font-sans);
-      font-size: var(--text-sm); cursor: pointer; display: flex; flex-wrap: wrap;
-      justify-content: space-between; align-items: center; gap: 6px 12px; transition: background-color 140ms var(--ease);
-    }
-    .dd-item:last-child { border-bottom: none; }
-    .dd-item:hover { background: var(--surface-subtle); }
-
-    svg.chart { width: 100%; height: auto; display: block; background: var(--surface-subtle); border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); }
-    svg text { user-select: none; font-family: var(--font-sans); }
-    .tbl-wrap { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: auto; max-height: 480px; }
-    table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-    th, td { padding: 8px 10px; border-bottom: 1px solid var(--line-subtle); white-space: nowrap; }
-    thead th {
-      position: sticky; top: 0; background: var(--surface-subtle); color: var(--ink-muted);
-      font-weight: 600; text-align: right; border-bottom: 1px solid var(--line); z-index: 5;
-    }
-    thead th.left, td.left { text-align: left; }
-    td.right { text-align: right; }
-    th.sort { cursor: pointer; transition: color 140ms var(--ease); }
-    th.sort:hover { color: var(--accent); }
-    tbody tr.clickable { cursor: pointer; transition: background-color 120ms var(--ease); }
-    tbody tr.clickable:hover { background: var(--surface-subtle); }
-    tbody tr.is-selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-    tbody tr.is-low-conf td { opacity: 0.42; color: var(--ink-muted); }
-    tbody tr.is-low-conf.is-selected td { opacity: 0.9; }
-    tbody tr:last-child td { border-bottom: none; }
-
-    /* Tooltip, Modal, Legend & Footer */
-    .tooltip {
-      position: fixed; z-index: 60; pointer-events: none; max-width: 270px; font-size: var(--text-sm);
-      background: var(--surface); color: var(--ink); border: 1px solid var(--line);
-      border-radius: var(--radius-sm); padding: 10px 12px; box-shadow: var(--shadow-float);
-    }
-    .modal-bg {
-      position: fixed; inset: 0; z-index: 70; background: rgba(10, 18, 31, 0.55);
-      backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 16px;
-    }
-    .modal-box {
-      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-      max-width: 880px; width: 100%; max-height: 85vh; display: flex; flex-direction: column; box-shadow: var(--shadow-float);
-    }
-    .glossary-grid { display: grid; grid-template-columns: 1fr; border-top: 1px solid var(--line-subtle); }
-    @media (min-width: 768px) { .glossary-grid { grid-template-columns: 1fr 1fr; } }
-    .glossary-item { padding: 12px 10px; border-bottom: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 4px; }
-    @media (min-width: 768px) {
-      .glossary-item:nth-child(odd) { padding-right: 16px; }
-      .glossary-item:nth-child(even) { padding-left: 16px; border-left: 1px solid var(--line-subtle); }
-    }
-    .bar-track { background: var(--surface-subtle); border-radius: 4px; height: 8px; overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 4px; transition: width 180ms var(--ease); }
-    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; flex-shrink: 0; }
-    .legend-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: var(--text-sm); color: var(--ink-muted); }
-    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
-    .site-footer {
-      border-top: 1px solid var(--line); padding-top: 14px; margin-top: 4px;
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px;
-      font-size: var(--text-sm); color: var(--ink-muted);
-    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -317,42 +286,44 @@ __APP_SIMPLE_CSS__
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <svg class="brand-mark" width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <svg class="brand-mark" width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <defs><clipPath id="brand-vb"><circle cx="16" cy="16" r="14" /></clipPath></defs>
           <g clip-path="url(#brand-vb)">
-            <circle cx="16" cy="16" r="14" fill="var(--accent)" />
-            <path fill="var(--chart-2)" d="M17.75 10.51Q18.09 6.52 16 2A14 14 0 0 1 29.31 11.67Q23.8 13.6 17.75 10.51ZM19.88 20.26Q23.16 22.55 28.12 23A14 14 0 0 1 13.09 29.69Q14.18 23.95 19.88 20.26ZM10.37 17.23Q6.75 18.93 3.88 23A14 14 0 0 1 5.6 6.63Q10.02 10.45 10.37 17.23Z" />
-            <path stroke="var(--surface)" stroke-width="1.75" stroke-linecap="round" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" />
+            <circle cx="16" cy="16" r="14" fill="#2563eb" />
+            <path fill="#ffd426" d="M17.75 10.51Q18.09 6.52 16 2A14 14 0 0 1 29.31 11.67Q23.8 13.6 17.75 10.51ZM19.88 20.26Q23.16 22.55 28.12 23A14 14 0 0 1 13.09 29.69Q14.18 23.95 19.88 20.26ZM10.37 17.23Q6.75 18.93 3.88 23A14 14 0 0 1 5.6 6.63Q10.02 10.45 10.37 17.23Z" />
+            <path stroke="#111827" stroke-width="1.9" stroke-linecap="round" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" />
           </g>
+          <circle cx="16" cy="16" r="14" stroke="#111827" stroke-width="2" />
         </svg>
-        <h1>Just Volleyball <span class="brand-accent">Stats</span></h1>
+        <h1 class="jvb-wordmark">just volleyball</h1>
+        <span class="brand-pill">stats</span>
       </div>
 
       <nav id="nav-tabs-simple" class="nav-tabs" role="tablist" aria-label="Simple dashboard sections">
-        <button class="tab-btn" role="tab" aria-selected="true" data-simple-tab="home">Home</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="player">Player Card</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="roles">Role Leaders</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="compare">Head-to-Head</button>
+        <button class="tab-btn" role="tab" aria-selected="true" data-simple-tab="home">home</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="player">player card</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="roles">role leaders</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-simple-tab="compare">head-to-head</button>
       </nav>
 
       <nav id="nav-tabs-advanced" class="nav-tabs hidden" role="tablist" aria-label="Dashboard sections">
-        <button class="tab-btn" role="tab" aria-selected="true" data-tab="scatter">Overview</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="spiker">Spiker</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="setter">Setter</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="libero">Libero</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="specialists">Serve &amp; Block</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="compare">Compare</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="profile">Players</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="engine">Methodology</button>
+        <button class="tab-btn" role="tab" aria-selected="true" data-tab="scatter">overview</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="spiker">spiker</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="setter">setter</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="libero">libero</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="specialists">serve &amp; block</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="compare">compare</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="profile">players</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="engine">methodology</button>
       </nav>
 
       <div class="nav-utils">
         <div id="mode-toggle" class="seg-control mode-switch" role="group" aria-label="View mode">
-          <button id="mode-btn-simple" type="button" class="seg-btn is-active" aria-pressed="true" title="Streamlined player summary view">Simple</button>
-          <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">Advanced</button>
+          <button id="mode-btn-simple" type="button" class="seg-btn is-active" aria-pressed="true" title="Streamlined player summary view">simple</button>
+          <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">advanced</button>
         </div>
-        <button id="open-upload" type="button" class="btn btn-sm" title="Upload match data">Upload Data</button>
-        <button id="open-glossary" type="button" class="btn btn-sm btn-ghost hidden" title="Open searchable metric glossary">Glossary</button>
+        <button id="open-upload" type="button" class="btn btn-sm" title="Upload match data">upload data</button>
+        <button id="open-glossary" type="button" class="btn btn-sm hidden" title="Open searchable metric glossary">glossary</button>
         <button id="theme-toggle" type="button" class="btn btn-sm" title="Switch color theme" aria-label="Switch color theme"></button>
       </div>
     </div>
@@ -369,61 +340,61 @@ __APP_SIMPLE_CSS__
     </div>
     <div class="workspace-bar">
       <div id="main-search-wrap" class="search-shell">
-        <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8"></circle>
           <path d="m21 21-4.3-4.3"></path>
         </svg>
-        <input id="main-player-search" class="search-input" type="text" aria-label="Search players" placeholder="Search any player by name or SteamID..." autocomplete="off" />
+        <input id="main-player-search" class="search-input" type="text" aria-label="Search players" placeholder="search any player by name or steamid..." autocomplete="off" />
         <div class="search-meta">
           <span id="main-search-status" class="muted tabnum search-meta-hide-sm"></span>
-          <button id="main-search-clear" type="button" class="clear-btn hidden">Clear</button>
+          <button id="main-search-clear" type="button" class="clear-btn hidden">clear</button>
           <kbd id="main-search-kbd" class="kbd-hint search-meta-hide-sm" aria-hidden="true">/</kbd>
         </div>
         <div id="main-search-results" class="dropdown hidden"></div>
       </div>
-      <p id="hdr-sub" class="muted tabnum"></p>
+      <p id="hdr-sub" class="muted tabnum" style="font-weight:600;"></p>
     </div>
 
     <!-- SIMPLE MODE WORKSPACE (NEW DEFAULT) -->
     <div id="simple-root" class="simple-root">
       <section id="simple-home" class="simple-panel">
-        <div id="s-home-kpis" class="ledger ledger-4"></div>
+        <div id="s-home-kpis" class="s-kpi-grid"></div>
         <div class="grid-12">
           <div class="panel col-7">
             <div class="between">
-              <h2>Top players</h2>
-              <div class="seg-control" role="group" aria-label="Leaderboard ranking"><button id="s-lb-impact-btn" type="button" class="seg-btn is-active" aria-pressed="true">Overall Impact</button><button id="s-lb-mmr-btn" type="button" class="seg-btn" aria-pressed="false">All Players</button></div>
+              <h2>top players</h2>
+              <div class="seg-control" role="group" aria-label="Leaderboard ranking"><button id="s-lb-impact-btn" type="button" class="seg-btn is-active" aria-pressed="true">overall impact</button><button id="s-lb-mmr-btn" type="button" class="seg-btn" aria-pressed="false">all players</button></div>
             </div>
             <span id="s-lb-note" class="muted"></span><div id="s-lb-list" class="s-row-list"></div><div id="s-lb-more-wrap"></div>
           </div>
           <div class="col-5" style="display:flex;flex-direction:column;gap:16px;">
-            <div class="panel"><h2>Top 3 by role</h2><div id="s-skill-leaders" class="s-podium-list"></div></div>
-            <div class="panel"><h2>Recent matches</h2><div id="s-recent-matches" class="s-row-list"></div></div>
+            <div class="panel"><h2>top 3 by role</h2><div id="s-skill-leaders" class="s-podium-list"></div></div>
+            <div class="panel"><h2>recent matches</h2><div id="s-recent-matches" class="s-sb-list"></div></div>
           </div>
         </div>
         <div id="s-home-upsell"></div>
       </section>
       <section id="simple-player" class="simple-panel hidden">
-        <div class="panel"><div class="s-player-head-row"><div id="s-player-head" style="flex:1 1 280px;"></div><div class="s-player-controls"><select id="s-player-select" aria-label="Select player card"></select><button id="s-player-cmp-btn" type="button" class="btn btn-sm">Compare</button><button id="s-player-adv-link" type="button" class="quick-link">Full profile</button></div></div></div>
-        <div id="s-player-kpis" class="ledger ledger-4"></div>
-        <div class="grid-2"><div class="panel"><h3>What they're best at</h3><div id="s-player-skills" class="s-skill-list"></div></div><div class="panel"><h3>Highlight stats</h3><div id="s-player-highlights"></div></div></div>
-        <div class="panel"><div class="between"><h3>Recent matches</h3><span class="muted">Click any match for rosters and standouts</span></div><div id="s-player-matches"></div></div>
+        <div class="panel"><div class="s-player-head-row"><div id="s-player-head" style="flex:1 1 280px;"></div><div class="s-player-controls"><select id="s-player-select" aria-label="Select player card"></select><button id="s-player-cmp-btn" type="button" class="btn btn-sm btn-yellow">compare</button><button id="s-player-adv-link" type="button" class="btn btn-sm btn-primary">full profile</button></div></div></div>
+        <div id="s-player-kpis" class="s-kpi-grid"></div>
+        <div class="grid-2"><div class="panel"><h3>what they're best at</h3><div id="s-player-skills" class="s-skill-list"></div></div><div class="panel"><h3>highlight stats</h3><div id="s-player-highlights"></div></div></div>
+        <div class="panel"><div class="between"><h3>recent matches</h3><span class="muted">Click any match for rosters and standouts</span></div><div id="s-player-matches"></div></div>
         <div id="s-player-upsell"></div>
       </section>
       <section id="simple-roles" class="simple-panel hidden">
         <div class="panel">
-          <div class="between"><h2>Role leaders</h2><div id="s-role-tabs" class="seg-control" role="group" aria-label="Role filter"><button type="button" class="seg-btn is-active" data-srole="spiker" aria-pressed="true">Spiker</button><button type="button" class="seg-btn" data-srole="setter" aria-pressed="false">Setter</button><button type="button" class="seg-btn" data-srole="libero" aria-pressed="false">Libero</button><button type="button" class="seg-btn" data-srole="srv" aria-pressed="false">Server</button><button type="button" class="seg-btn" data-srole="blk" aria-pressed="false">Blocker</button></div></div>
-          <div class="between"><span id="s-role-desc" class="muted prose"></span><div class="row"><span id="s-role-count" class="muted tabnum"></span><input id="s-role-search" type="text" placeholder="Filter by name..." aria-label="Filter role leaders" /></div></div>
+          <div class="between"><h2>role leaders</h2><div id="s-role-tabs" class="seg-control" role="group" aria-label="Role filter"><button type="button" class="seg-btn is-active" data-srole="spiker" aria-pressed="true">spiker</button><button type="button" class="seg-btn" data-srole="setter" aria-pressed="false">setter</button><button type="button" class="seg-btn" data-srole="libero" aria-pressed="false">libero</button><button type="button" class="seg-btn" data-srole="srv" aria-pressed="false">server</button><button type="button" class="seg-btn" data-srole="blk" aria-pressed="false">blocker</button></div></div>
+          <div class="between"><span id="s-role-desc" class="muted prose"></span><div class="row"><span id="s-role-count" class="muted tabnum"></span><input id="s-role-search" type="text" placeholder="filter by name..." aria-label="Filter role leaders" /></div></div>
           <div id="s-role-list" class="s-row-list"></div><div id="s-role-more-wrap"></div>
         </div>
         <div id="s-roles-upsell"></div>
       </section>
       <section id="simple-compare" class="simple-panel hidden">
         <div class="panel">
-          <div class="between"><h2>Head-to-head comparison</h2><div class="row"><select id="s-cmp-a" aria-label="First player"></select><button id="s-cmp-swap" type="button" class="btn btn-sm">Swap</button><select id="s-cmp-b" aria-label="Second player"></select></div></div>
+          <div class="between"><h2>head-to-head comparison</h2><div class="row"><select id="s-cmp-a" aria-label="First player"></select><button id="s-cmp-swap" type="button" class="btn btn-sm btn-yellow">swap</button><select id="s-cmp-b" aria-label="Second player"></select></div></div>
           <div id="s-cmp-quick" class="quick-links"></div><div id="s-cmp-summary" style="display:flex;flex-direction:column;gap:12px;"></div>
         </div>
-        <div class="panel"><h3>Skill &amp; rating breakdown</h3><div id="s-cmp-bars"></div></div>
+        <div class="panel"><h3>skill &amp; rating breakdown</h3><div id="s-cmp-bars"></div></div>
         <div id="s-cmp-upsell"></div>
       </section>
     </div>

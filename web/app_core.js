@@ -1,4 +1,4 @@
-  // Theme initialization & toggle (Court Chalk light default, Night Arena dark option)
+  // Theme initialization & toggle (Just Volleyball Light default, Dark option)
   const savedTheme = localStorage.getItem("jv_theme") || "light";
   document.documentElement.setAttribute("data-theme", savedTheme);
   const themeBtn = document.getElementById("theme-toggle");
@@ -7,7 +7,7 @@
   function syncThemeBtn() {
     const cur = document.documentElement.getAttribute("data-theme") || "light";
     const toDark = cur === "light";
-    themeBtn.innerHTML = `${toDark ? MOON_SVG : SUN_SVG}<span>${toDark ? "Dark" : "Light"}</span>`;
+    themeBtn.innerHTML = `${toDark ? MOON_SVG : SUN_SVG}<span>${toDark ? "dark" : "light"}</span>`;
     themeBtn.setAttribute("aria-label", toDark ? "Switch to dark theme" : "Switch to light theme");
   }
   syncThemeBtn();
