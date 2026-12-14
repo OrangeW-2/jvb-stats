@@ -415,11 +415,77 @@
     }
   ];
 
+  const SIMPLE_GLOSSARY_GROUPS = [
+    {
+      title: "Overall ratings & rankings",
+      items: [
+        ["MMR", "Skill Rating", "Overall win-loss rating across all verified matches, centered around 1500. Beating stronger teams raises it faster; losing to weaker teams drops it more."],
+        ["VPM", "Overall Impact", "Main all-around stat estimating extra points added to your team per 100 rallies compared to an average player (0.0 is average). Split into O-VPM (offense) and D-VPM (defense)."],
+        ["EPA", "Expected Points Added", "How much a player's touches improve their team's odds of winning a rally. Shown per 100 rallies (EPA / 100R) on leaderboards or as a single-game total in match recaps."],
+        ["RAPM", "Team Impact (+/-)", "Measures whether a team wins more rallies with this player on the court, adjusted for how strong their teammates and opponents are."],
+        ["Peak Elo", "Highest Match Rating", "Highest sequential match-by-match rating a player has reached. Unlike MMR, Elo updates one match at a time in chronological order."],
+        ["Percentiles", "0-99 Rank Scale", "Shows how a player compares to other qualified players (90th pct = top 10%). Skill bars and the role radar use percentiles so different stats share one scale."]
+      ]
+    },
+    {
+      title: "Spiking & setting",
+      items: [
+        ["Spiker Eff", "Attacking Efficiency", "Overall attacking value per 100 swings (spikes and tips). 0.0 is average; higher means more points generated per swing."],
+        ["Kill % / Hitting %", "Scoring & Efficiency", "Kill % is how often a swing scores a point. Hitting % (True Hit %) subtracts attack errors (outs, net faults, and stuff blocks) from kills to measure net efficiency."],
+        ["Tip % / Error %", "Shot Mix & Mistakes", "Tip % is the share of swings that are soft tips or dinks instead of full spikes. Error % is how often a swing loses the rally outright."],
+        ["Setter Eff", "Setting Efficiency", "Overall setting quality, blending how often sets lead to clean team attacks with how well teammates score off them."],
+        ["Attackable % / Team Hit", "Set Quality Splits", "Attackable % is the share of sets that give a teammate a clean swing (or a scoring 2nd-touch dump). Team Hit is how efficiently teammates hit off those sets."],
+        ["Assist %", "Set-to-Point Rate", "Share of a setter's sets that directly turn into a point for their team in box-score matches."]
+      ]
+    },
+    {
+      title: "Defense, serving & blocking",
+      items: [
+        ["Libero Eff", "Defensive Efficiency", "Overall first-contact and defense rating combining serve-receive, floor digs, saving tough balls, and emergency 2nd-touch play."],
+        ["Clean Pass % / In-System %", "Passing Quality", "Clean Pass % is how often a pass stays playable without an error. In-System % is how often a pass sets up a clean team attack."],
+        ["Coverage / Serve-Rcv / Floor Dig", "Defensive Sub-Skills", "Coverage tracks saving tough kills or aces that usually hit the floor untouched. Serve-Rcv grades passing opponent serves, and Floor Dig grades digging attacks and tips."],
+        ["Serve Eff / Opp In-Sys %", "Serving Pressure", "Serve Eff rates overall pressure from the service line (Ace % minus Fault % plus disrupting passes). Opp In-Sys % is how often opponents still get a clean attack (lower is better). Float % tracks float vs. jump serves."],
+        ["Block Eff / Stuff %", "Net Blocking", "Block Eff rates touched blocks at the net. Stuff % is blocks that score right away, and In-Play % is blocks deflected safely so your team can keep playing."]
+      ]
+    },
+    {
+      title: "Player card & match terms",
+      items: [
+        ["Qualified / Small Sample", "Leaderboard Minimums", "Players need at least 100 recorded rallies (plus a minimum touch count per role) to qualify for official rankings. Smaller samples still show on player cards."],
+        ["Primary / Hybrid / Spot", "Role Share", "Shows whether a player spends most of their rallies in that role (Primary) or splits time across multiple roles (Hybrid or Spot)."],
+        ["PBP / Box Stats", "Data Sources", "PBP (play-by-play) tracks every touch in recorded matches. Box stats are end-of-match totals (pts, spk, blk, dig, rcv, set, ast, ace) shown per 100 rallies (/100R)."],
+        ["Performance Trend", "Recent 10-Game Form", "Looks at a player's last 10 matches to show whether their recent win rate and rating change are climbing, steady, or cooling."],
+        ["Official Rank", "In-Game Ranked Tier", "In-game ranked ladder badge from Novice up through Rookie, Amateur, Semi-Pro, Pro, All-Star, and National."]
+      ]
+    }
+  ];
+
   const glossaryModal = document.getElementById("glossary-modal"), glossarySearch = document.getElementById("glossary-search");
+  const glossaryTitle = document.getElementById("glossary-title"), glossarySub = document.getElementById("glossary-sub");
+  let glossaryFullOverride = false;
+  const matchGlossaryItem = ([c, n, d], q) => !q || c.toLowerCase().includes(q) || n.toLowerCase().includes(q) || d.toLowerCase().includes(q);
   function renderGlossary(filter = "") {
     const q = filter.trim().toLowerCase();
-    const html = GLOSSARY_GROUPS.map(g => {
-      const hits = g.items.filter(([c, n, d]) => !q || c.toLowerCase().includes(q) || n.toLowerCase().includes(q) || d.toLowerCase().includes(q));
+    const isSimpleMode = state.viewMode === "simple";
+    const useSimple = isSimpleMode && !glossaryFullOverride;
+    const groups = useSimple ? SIMPLE_GLOSSARY_GROUPS : GLOSSARY_GROUPS;
+
+    glossaryTitle.textContent = useSimple ? "Quick stats guide" : "Metrics and acronyms glossary";
+    if (glossarySub) {
+      glossarySub.textContent = useSimple
+        ? "Plain-English guide to the ratings, roles, and stats shown in Simple mode."
+        : "Reference for every volleyball, impact, and validation term on this site.";
+    }
+    glossarySearch.placeholder = useSimple ? "Search stats (e.g. VPM, MMR, Kill %)..." : "Filter terms (e.g. RAPM, V_nt)...";
+
+    const cheatHtml = (useSimple && !q) ? `<div class="band glossary-cheat">
+      <div class="glossary-cheat-item"><b>+ / - numbers</b><span>0.0 is average. Positive (+) is above average; negative (-) is below.</span></div>
+      <div class="glossary-cheat-item"><b>Skill Rating (MMR)</b><span>Centered around 1500. Higher means a stronger win-loss record.</span></div>
+      <div class="glossary-cheat-item"><b>Percentiles (pct)</b><span>0 to 99 rank vs. qualified players. 90th pct = top 10%.</span></div>
+    </div>` : "";
+
+    const html = groups.map(g => {
+      const hits = g.items.filter(item => matchGlossaryItem(item, q));
       if (!hits.length) return "";
       return `<div><h3 style="margin-bottom:8px;">${esc(g.title)}</h3><div class="glossary-grid">${hits.map(([c, n, d]) => `
         <div class="glossary-item">
@@ -427,9 +493,25 @@
           <p class="prose" style="font-size:var(--text-sm);">${esc(d)}</p>
         </div>`).join("")}</div></div>`;
     }).join("");
-    document.getElementById("glossary-body").innerHTML = html || `<p class="muted">No glossary entries match "${esc(filter)}".</p>`;
+
+    let bodyHtml = cheatHtml + html;
+    if (!html) {
+      const advHasHit = useSimple && q && GLOSSARY_GROUPS.some(g => g.items.some(item => matchGlossaryItem(item, q)));
+      bodyHtml = advHasHit
+        ? `<div class="s-upsell"><span>No beginner guide entries match "${esc(filter)}", but it appears in the full glossary.</span><button type="button" class="btn btn-sm" id="glossary-mode-switch">show full glossary</button></div>`
+        : `<p class="muted">No glossary entries match "${esc(filter)}".</p>`;
+    } else if (isSimpleMode) {
+      bodyHtml += useSimple
+        ? `<div class="s-upsell"><span>Want formulas, Markov states, or Advanced mode acronyms?</span><button type="button" class="btn btn-sm" id="glossary-mode-switch">show full glossary</button></div>`
+        : `<div class="s-upsell"><span>Viewing the full Advanced glossary.</span><button type="button" class="btn btn-sm" id="glossary-mode-switch">back to simple guide</button></div>`;
+    }
+
+    const bodyEl = document.getElementById("glossary-body");
+    bodyEl.innerHTML = bodyHtml;
+    const sw = document.getElementById("glossary-mode-switch");
+    if (sw) sw.addEventListener("click", () => { glossaryFullOverride = !glossaryFullOverride; renderGlossary(glossarySearch.value); });
   }
-  const openGlossary = () => { glossaryModal.classList.remove("hidden"); renderGlossary(glossarySearch.value); glossarySearch.focus(); };
+  const openGlossary = () => { glossaryFullOverride = false; glossaryModal.classList.remove("hidden"); renderGlossary(glossarySearch.value); glossarySearch.focus(); };
   document.getElementById("open-glossary").addEventListener("click", openGlossary);
   document.getElementById("footer-glossary").addEventListener("click", openGlossary);
   document.getElementById("close-glossary").addEventListener("click", () => glossaryModal.classList.add("hidden"));

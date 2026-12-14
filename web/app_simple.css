@@ -53,6 +53,11 @@
       .glossary-item:nth-child(odd) { padding-right: 16px; }
       .glossary-item:nth-child(even) { padding-left: 16px; border-left: 1px solid var(--line-subtle); }
     }
+    .glossary-cheat { display: grid; grid-template-columns: 1fr; gap: 10px 16px; }
+    @media (min-width: 640px) { .glossary-cheat { grid-template-columns: repeat(3, 1fr); } }
+    .glossary-cheat-item { display: flex; flex-direction: column; gap: 2px; font-size: var(--text-sm); }
+    .glossary-cheat-item b { color: var(--ink); font-family: var(--font-display); }
+    .glossary-cheat-item span { color: var(--ink-muted); }
     .bar-track { background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9999px; height: 10px; overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 9999px; transition: width 180ms var(--ease); }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; flex-shrink: 0; }

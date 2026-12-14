@@ -800,6 +800,9 @@
     document.getElementById("hdr-sub").textContent = isSimple
       ? (m.has_pbp ? `${m.mmr_matches} matches · ${m.pbp_rallies.toLocaleString()} rallies` : `${m.mmr_matches} matches`)
       : [`${m.mmr_matches} matches`, `${m.mmr_players} players`, m.has_pbp ? `${m.pbp_rallies.toLocaleString()} rallies (${m.pbp_qualified} qualified)` : (m.box_matches ? `${m.box_matches} box matches` : "")].filter(Boolean).join(" · ");
+    document.getElementById("open-glossary").title = isSimple ? "Open beginner-friendly stats guide" : "Open searchable metric glossary";
+    document.getElementById("footer-glossary").textContent = isSimple ? "Open stats guide" : "Open metric glossary";
+    if (!glossaryModal.classList.contains("hidden")) { glossaryFullOverride = false; renderGlossary(glossarySearch.value); }
     renderSearchDropdown();
   }
 
