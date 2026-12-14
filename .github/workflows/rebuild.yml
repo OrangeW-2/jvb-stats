@@ -37,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: pip install --no-cache-dir numpy scipy scikit-learn zstandard boto3
 
-      - name: Pull submissions and baseline from R2
+      - name: Pull corpus and pending submissions from R2
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -49,12 +49,12 @@ jobs:
         run: |
           mkdir -p _site
           cp favicon.svg _site/favicon.svg
-          python src/build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html
+          python src/build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html --split
 
       - name: Verify built output
         run: python src/r2_sync.py verify --html _site/index.html
 
-      - name: Compact new R2 submissions
+      - name: Archive and compact R2 submissions into Silver SQLite
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

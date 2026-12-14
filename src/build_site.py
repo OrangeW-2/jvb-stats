@@ -12,10 +12,11 @@ for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import numpy as np
 from scipy import sparse
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from scipy.stats import pearsonr, spearmanr
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
-from sklearn.model_selection import GroupKFold, LeaveOneOut
+from sklearn.model_selection import GroupKFold
 
 _LR_USES_ALPHA = "alpha" in inspect.signature(LogisticRegression.__init__).parameters
 def _make_lr(c: float, **kw) -> LogisticRegression:
@@ -26,6 +27,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
 import extra_metrics as em  # noqa: E402
+import gold_export as ge  # noqa: E402
 
 CPU_KEY = ing.CPU_KEY
 ALLOWED_MODES = {"4v4", "5v5"}
@@ -97,31 +99,35 @@ def compute_elo(matches: list[ing.MatchRecord], k_factor: float = 32.0) -> dict[
 def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], lam: float = 0.5) -> tuple[dict[str, float], dict[str, float]]:
     idx = {p: i for i, p in enumerate(players)}
     n = len(players)
-    rows_x = []
+    m_rows, m_cols, m_vals = [], [], []
     y = np.zeros(len(matches), dtype=np.float64)
     for mi, m in enumerate(matches):
-        v = np.zeros(n, dtype=np.float64)
+        inv_a, inv_b = 1.0 / len(m.team_a), -1.0 / len(m.team_b)
         for p in m.team_a:
-            v[idx[p]] += 1.0 / len(m.team_a)
+            m_rows.append(mi); m_cols.append(idx[p]); m_vals.append(inv_a)
         for p in m.team_b:
-            v[idx[p]] -= 1.0 / len(m.team_b)
-        rows_x.append(v)
+            m_rows.append(mi); m_cols.append(idx[p]); m_vals.append(inv_b)
         y[mi] = 1.0 if m.winner == "A" else 0.0
 
-    X = np.vstack(rows_x)
+    X = sparse.csr_matrix((m_vals, (m_rows, m_cols)), shape=(len(matches), n), dtype=np.float64)
     theta = np.zeros(n, dtype=np.float64)
-    H = np.eye(n, dtype=np.float64)
+    diag_idx = np.diag_indices(n)
+    H = np.eye(n, dtype=np.float64) * lam
     for _ in range(50):
         logits = X @ theta
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
         grad = X.T @ (probs - y) + lam * theta
         w = probs * (1.0 - probs)
-        H = (X.T * w) @ X + lam * np.eye(n)
+        H = (X.T @ sparse.diags(w) @ X).toarray()
+        H[diag_idx] += lam
         if np.linalg.norm(grad, ord=np.inf) < 1e-9:
             break
-        theta -= np.linalg.solve(H, grad)
+        c, low = cho_factor(H, lower=True, check_finite=False)
+        theta -= cho_solve((c, low), grad, check_finite=False)
 
-    cov_diag = np.diag(np.linalg.inv(H))
+    c, low = cho_factor(H, lower=True, check_finite=False)
+    L_inv = solve_triangular(c, np.eye(n, dtype=np.float64), lower=low, check_finite=False)
+    cov_diag = np.sum(L_inv * L_inv, axis=0)
     scale = 400.0 / math.log(10.0)
     raw = {p: 1500.0 + scale * float(theta[idx[p]]) for p in players}
     se_map = {p: scale * math.sqrt(max(0.0, float(cov_diag[idx[p]]))) for p in players}
@@ -155,16 +161,19 @@ def compute_box_metrics(box_matches: list[dict]) -> dict:
             for s in BOX_STATS_8:
                 d[s] += p[s]
 
-    y = np.array([r[0] for r in rows])
-    X = np.vstack([r[1] for r in rows])
-    loo = LeaveOneOut()
+    y = np.array([r[0] for r in rows], dtype=np.float64)
+    X = np.vstack([r[1] for r in rows]).astype(np.float64, copy=False)
+    Xa = np.column_stack([X, np.ones(len(y), dtype=np.float64)])
+    XtX = Xa.T @ Xa
+    pen = np.diag([1.0] * X.shape[1] + [0.0])
+    ss_tot = float(np.sum((y - np.mean(y)) ** 2))
     best_rmse, best_alpha, best_r2 = 1e9, 0.1, 0.0
     for alpha in [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0]:
-        preds = np.empty(len(y))
-        for tr_i, te_i in loo.split(X):
-            preds[te_i] = Ridge(alpha=alpha, fit_intercept=True).fit(X[tr_i], y[tr_i]).predict(X[te_i])
+        B = np.linalg.solve(XtX + alpha * pen, Xa.T)
+        y_hat = Xa @ (B @ y)
+        h_diag = np.einsum("ij,ji->i", Xa, B)
+        preds = y - (y - y_hat) / (1.0 - h_diag)
         rmse = float(np.sqrt(np.mean((preds - y) ** 2)))
-        ss_tot = float(np.sum((y - np.mean(y)) ** 2))
         r2_v = float(1.0 - np.sum((preds - y) ** 2) / ss_tot) if ss_tot > 0 else 0.0
         if rmse < best_rmse:
             best_rmse, best_alpha, best_r2 = rmse, alpha, r2_v
@@ -539,8 +548,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     w_split = Ridge(alpha=SPLIT_RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-10).fit(X_sp, s_y).coef_
     w_srv_r, w_side_r = w_split[:n_p], w_split[n_p:]
 
-    # 4. 5-fold CV Benchmark & k_epa calibration
-    X_dense = X_r[:, :n_p].toarray()
+    # 4. 5-fold CV Benchmark & k_epa calibration (kept sparse for large rally/player counts)
+    X_p = X_r[:, :n_p].tocsr()
     gkf = GroupKFold(n_splits=n_folds)
     groups = np.array([r["session"] for r in rallies])
     oof_srv = np.zeros(len(rallies))
@@ -548,13 +557,13 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     oof_epa = np.zeros(len(rallies))
     oof_rapm = np.zeros(len(rallies))
 
-    for tr_i, va_i in gkf.split(X_dense, y_bin, groups):
+    for tr_i, va_i in gkf.split(X_p, y_bin, groups):
         tr_r = [rallies[i] for i in tr_i]
         oof_srv[va_i] = _make_lr(1e6).fit(srv_cov[tr_i, None], y_bin[tr_i]).decision_function(srv_cov[va_i, None])
 
-        lr_bt = _make_lr(2.0, fit_intercept=False).fit(X_dense[tr_i], y_bin[tr_i])
-        bt_cal = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ lr_bt.coef_[0], srv_cov[tr_i]]), y_bin[tr_i])
-        oof_bt[va_i] = bt_cal.decision_function(np.column_stack([X_dense[va_i] @ lr_bt.coef_[0], srv_cov[va_i]]))
+        lr_bt = _make_lr(2.0, fit_intercept=False).fit(X_p[tr_i], y_bin[tr_i])
+        bt_cal = _make_lr(1e6).fit(np.column_stack([X_p[tr_i] @ lr_bt.coef_[0], srv_cov[tr_i]]), y_bin[tr_i])
+        oof_bt[va_i] = bt_cal.decision_function(np.column_stack([X_p[va_i] @ lr_bt.coef_[0], srv_cov[va_i]]))
 
         # Fold EPA (role-centered OOF)
         v_s, _, lk = fit_markov_model(tr_r, nonterm_only=True)
@@ -584,12 +593,12 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             nr = fe_ral[pk]
             if nr:
                 e_vec[ip] = (fe_tot[pk] / nr) * (nr / (nr + 200.0))
-        ec = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ e_vec, srv_cov[tr_i]]), y_bin[tr_i])
-        oof_epa[va_i] = ec.decision_function(np.column_stack([X_dense[va_i] @ e_vec, srv_cov[va_i]]))
+        ec = _make_lr(1e6).fit(np.column_stack([X_p[tr_i] @ e_vec, srv_cov[tr_i]]), y_bin[tr_i])
+        oof_epa[va_i] = ec.decision_function(np.column_stack([X_p[va_i] @ e_vec, srv_cov[va_i]]))
 
         rc = Ridge(alpha=RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-8).fit(X_r[tr_i], y_pm[tr_i]).coef_[:n_p]
-        rcal = _make_lr(1e6).fit(np.column_stack([X_dense[tr_i] @ rc, srv_cov[tr_i]]), y_bin[tr_i])
-        oof_rapm[va_i] = rcal.decision_function(np.column_stack([X_dense[va_i] @ rc, srv_cov[va_i]]))
+        rcal = _make_lr(1e6).fit(np.column_stack([X_p[tr_i] @ rc, srv_cov[tr_i]]), y_bin[tr_i])
+        oof_rapm[va_i] = rcal.decision_function(np.column_stack([X_p[va_i] @ rc, srv_cov[va_i]]))
 
     def eval_lg(lg):
         pr = 1.0 / (1.0 + np.exp(-np.clip(lg, -20.0, 20.0)))
@@ -619,8 +628,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         acc = p_full[pk]
         if acc["r"]:
             epa_shr_vec[ip] = (100.0 * acc["tot"] / acc["r"]) * (acc["r"] / (acc["r"] + m_shr))
-    cal_e = _make_lr(1e6).fit(np.column_stack([X_dense @ epa_shr_vec, srv_cov]), y_bin)
-    cal_r = _make_lr(1e6).fit(np.column_stack([X_dense @ (100.0 * w_rapm), srv_cov]), y_bin)
+    cal_e = _make_lr(1e6).fit(np.column_stack([X_p @ epa_shr_vec, srv_cov]), y_bin)
+    cal_r = _make_lr(1e6).fit(np.column_stack([X_p @ (100.0 * w_rapm), srv_cov]), y_bin)
     k_epa = float(cal_e.coef_[0][0] / cal_r.coef_[0][0]) if abs(cal_r.coef_[0][0]) > 1e-9 else 10.0
 
     # 5. Split-half reliability across qualified players
@@ -772,6 +781,7 @@ def build_site(
     include_local: bool,
     out_path: pathlib.Path,
     pbp_archive_path: pathlib.Path = ROOT_DIR / "data" / "pbp_archive.json.gz",
+    split: bool = False,
 ) -> None:
     blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
@@ -953,38 +963,26 @@ def build_site(
     }
 
     check_finite(bundle)
-    web_dir = ROOT_DIR / "web"
-    tpl = (web_dir / "template.html").read_text(encoding="utf-8")
-    asset_files = (
-        ("__APP_SIMPLE_CSS__", "app_simple.css"), ("__APP_CORE_JS__", "app_core.js"), ("__APP_ROLES_JS__", "app_roles.js"),
-        ("__APP_EXTRA_JS__", "app_extra.js"), ("__APP_VIEWS_JS__", "app_views.js"), ("__APP_UPLOAD_JS__", "app_upload.js"),
-        ("__APP_SIMPLE_JS__", "app_simple.js"), ("__APP_PLAYER_CARD_JS__", "app_player_card.js"),
+    exp = ge.export_site(
+        bundle, ROOT_DIR / "web", out_path,
+        split=split, favicon_path=ROOT_DIR / "favicon.svg",
     )
-    site_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026").replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
-    out_html = tpl
-    for ph, text in [("__SITE_DATA_JSON__", site_json)] + [(ph, (web_dir / fn).read_text(encoding="utf-8")) for ph, fn in asset_files]:
-        if ph not in out_html:
-            raise RuntimeError(f"Missing {ph} placeholder in web/template.html")
-        out_html = out_html.replace(ph, text, 1)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(out_html, encoding="utf-8")
-    fav_src = ROOT_DIR / "favicon.svg"
-    if fav_src.exists() and out_path.parent.resolve() != ROOT_DIR.resolve():
-        shutil.copy2(fav_src, out_path.parent / "favicon.svg")
     rmeta = roles_res["meta"] if roles_res else None
     role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
-    print(f"Built {out_path} ({len(out_html.encode('utf-8')):,} bytes): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
+    split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
+    print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build standalone Just Volleyball analytics site.")
+    parser = argparse.ArgumentParser(description="Build Just Volleyball analytics site (standalone or Gold split).")
     parser.add_argument("--submissions", type=pathlib.Path, default=ROOT_DIR / "data" / "submissions", help="Folder of submitted .zip files")
     parser.add_argument("--local-root", type=pathlib.Path, default=ing.DEFAULT_LOCAL_ROOT, help="Local Godot userdata root")
     parser.add_argument("--no-local", action="store_true", help="Build strictly from submitted files without local userdata")
     parser.add_argument("--pbp-archive", type=pathlib.Path, default=ROOT_DIR / "data" / "pbp_archive.json.gz", help="Path to archived PBP rallies file")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT_DIR / "index.html", help="Output HTML path")
+    parser.add_argument("--split", action="store_true", help="Emit Gold split static JSON payloads alongside index.html")
     args = parser.parse_args()
-    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=args.pbp_archive)
+    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=args.pbp_archive, split=args.split)
 
 
 if __name__ == "__main__":

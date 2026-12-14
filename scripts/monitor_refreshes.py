@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -62,103 +63,88 @@ def _make_unique_keys(rows: list[list[Any]]) -> list[str]:
     return keys
 
 
-def _parse_site_data(html: str) -> dict[str, Any]:
-    match = re.search(r"const SITE_DATA = (\{.*?\});\s*\n", html, re.S)
-    if not match:
-        raise ValueError("Could not locate embedded SITE_DATA JSON payload in HTML")
-    data = json.loads(match.group(1))
-    if not isinstance(data, dict) or not isinstance(data.get("meta"), dict):
-        raise ValueError("Parsed SITE_DATA payload is missing expected meta object")
-    return data
+def _parse_site_data(html: str) -> dict[str, Any] | None:
+    match = re.search(r"const (?:INLINE_)?SITE_DATA = (\{.*?\});\s*\n", html, re.S)
+    if match:
+        data = json.loads(match.group(1))
+        if not isinstance(data, dict) or not isinstance(data.get("meta"), dict):
+            raise ValueError("Parsed SITE_DATA payload is missing expected meta object")
+        return data
+    if re.search(r"const (?:INLINE_)?SITE_DATA = null;\s*\n", html):
+        return None
+    raise ValueError("Could not locate embedded SITE_DATA JSON payload in HTML")
 
 
-def extract_snapshot(html: str, http_meta: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Extract a normalized snapshot of SITE_DATA from built site HTML."""
+def _fetch_split_site_data(source: str, html: str, timeout_s: int = 20) -> dict[str, Any]:
+    """Load data/summary.json and data/matches_index.json for Gold split-mode builds."""
+    ver_m = re.search(r'const DATA_VER = "([^"]*)";', html)
+    qs = f"?v={urllib.parse.quote(ver_m.group(1))}" if (ver_m and ver_m.group(1)) else ""
+    if re.match(r"^https?://", source, re.I):
+        base = source if source.endswith("/") or "." in source.rsplit("/", 1)[-1] else source + "/"
+        hdrs = {"User-Agent": "jvb-stats-refresh-monitor/1.0", "Cache-Control": "no-cache", "Pragma": "no-cache"}
+        def _get_json(rel: str) -> Any:
+            url = urllib.parse.urljoin(base, rel + qs)
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs, method="GET"), timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        summary, m_idx = _get_json("data/summary.json"), _get_json("data/matches_index.json")
+    else:
+        data_dir = pathlib.Path(source).parent / "data"
+        summary = json.loads((data_dir / "summary.json").read_text(encoding="utf-8"))
+        m_idx = json.loads((data_dir / "matches_index.json").read_text(encoding="utf-8"))
+    if not isinstance(summary, dict) or not isinstance(summary.get("meta"), dict):
+        raise ValueError(f"Split summary.json from {source} is missing expected meta object")
+    if not isinstance(m_idx, dict) or not isinstance(m_idx.get("matches"), list):
+        raise ValueError(f"Split matches_index.json from {source} is missing expected matches list")
+    summary["matches"] = m_idx["matches"]
+    return summary
+
+
+def extract_snapshot(html: str, http_meta: dict[str, Any] | None = None, source: str | None = None) -> dict[str, Any]:
+    """Extract a normalized snapshot of SITE_DATA from inline or Gold split-mode site HTML."""
     data = _parse_site_data(html)
+    if data is None:
+        src = source or (http_meta.get("url") or http_meta.get("source") if http_meta else None)
+        if not src:
+            raise ValueError("Gold split HTML requires source URL or file path to fetch data/summary.json")
+        data = _fetch_split_site_data(str(src), html)
     meta = dict(data["meta"])
 
     raw_mmr = data.get("mmr_players") or []
     mmr_keys = _make_unique_keys(raw_mmr)
-    mmr_players: list[dict[str, Any]] = []
-    for idx, (key, row) in enumerate(zip(mmr_keys, raw_mmr)):
-        mmr_players.append({
-            "key": key,
-            "name": str(row[0]),
-            "sid4": str(row[1]),
-            "rank": idx + 1,
-            "bt_mmr": float(row[2]),
-            "elo_mmr": float(row[3]),
-            "gp": int(row[4]),
-            "w": int(row[5]),
-            "l": int(row[6]),
-        })
-
-    def resolve_team(idxs: list[int]) -> list[str]:
-        return ["[CPU]" if i < 0 else mmr_keys[i] for i in idxs]
-
-    matches: list[list[Any]] = []
-    for m in data.get("matches") or []:
-        matches.append([
-            str(m[0]),
-            str(m[1]),
-            str(m[2]),
-            int(m[3]),
-            int(m[4]),
-            int(m[5]),
-            resolve_team(m[6]),
-            resolve_team(m[7]),
-        ])
+    mmr_players = [
+        {"key": k, "name": str(r[0]), "sid4": str(r[1]), "rank": i + 1, "bt_mmr": float(r[2]), "elo_mmr": float(r[3]), "gp": int(r[4]), "w": int(r[5]), "l": int(r[6])}
+        for i, (k, r) in enumerate(zip(mmr_keys, raw_mmr))
+    ]
+    resolve_team = lambda idxs: ["[CPU]" if i < 0 else mmr_keys[i] for i in idxs]
+    matches = [
+        [str(m[0]), str(m[1]), str(m[2]), int(m[3]), int(m[4]), int(m[5]), resolve_team(m[6]), resolve_team(m[7])]
+        for m in (data.get("matches") or [])
+    ]
 
     raw_pbp = data.get("pbp_players") or []
     pbp_keys = _make_unique_keys(raw_pbp)
-    qual_order = sorted(
-        (i for i, row in enumerate(raw_pbp) if int(row[3]) != 4),
-        key=lambda i: (-float(raw_pbp[i][4]), i),
-    )
+    qual_order = sorted((i for i, r in enumerate(raw_pbp) if int(r[3]) != 4), key=lambda i: (-float(raw_pbp[i][4]), i))
     pbp_rank_by_idx = {i: rank for rank, i in enumerate(qual_order, start=1)}
-    pbp_players: list[dict[str, Any]] = []
-    for i, (key, row) in enumerate(zip(pbp_keys, raw_pbp)):
-        pbp_players.append({
-            "key": key,
-            "name": str(row[0]),
-            "sid4": str(row[1]),
-            "qualified": int(row[3]) != 4,
-            "rank": pbp_rank_by_idx.get(i),
-            "vpm": float(row[4]),
-            "v_eff": float(row[7]),
-            "rapm": float(row[17]),
-            "v_war": float(row[20]),
-            "rallies": int(row[22]),
-            "touches": int(row[23]),
-        })
+    pbp_players = [
+        {"key": k, "name": str(r[0]), "sid4": str(r[1]), "qualified": int(r[3]) != 4, "rank": pbp_rank_by_idx.get(i),
+         "vpm": float(r[4]), "v_eff": float(r[7]), "rapm": float(r[17]), "v_war": float(r[20]), "rallies": int(r[22]), "touches": int(r[23])}
+        for i, (k, r) in enumerate(zip(pbp_keys, raw_pbp))
+    ]
 
     roles: dict[str, list[dict[str, Any]]] = {}
     for role_key, _lbl, _eff_lbl, (sec_name, sub_name), q_idx, r_idx, n_idx, sum_idx, prior_m in ROLE_SPECS:
         sec_obj = data.get(sec_name)
         raw_rows = (sec_obj.get(sub_name) if isinstance(sec_obj, dict) else None) or []
-        rkeys = _make_unique_keys(raw_rows)
-        out_rows: list[dict[str, Any]] = []
-        for key, row in zip(rkeys, raw_rows):
-            n_val = int(row[n_idx])
-            sum_val = float(row[sum_idx])
-            eff = round((100.0 * sum_val) / (n_val + prior_m), 2)
-            out_rows.append({
-                "key": key,
-                "name": str(row[0]),
-                "sid4": str(row[1]),
-                "qualified": int(row[q_idx]) == 1,
-                "rallies": int(row[r_idx]),
-                "n": n_val,
-                "eff": eff,
-            })
+        out_rows = [
+            {"key": k, "name": str(r[0]), "sid4": str(r[1]), "qualified": int(r[q_idx]) == 1,
+             "rallies": int(r[r_idx]), "n": int(r[n_idx]), "eff": round((100.0 * float(r[sum_idx])) / (int(r[n_idx]) + prior_m), 2)}
+            for k, r in zip(_make_unique_keys(raw_rows), raw_rows)
+        ]
         out_rows.sort(key=lambda r: (-int(r["qualified"]), -r["eff"], -r["n"], r["name"].lower()))
         q_rank = 0
         for item in out_rows:
-            if item["qualified"]:
-                q_rank += 1
-                item["rank"] = q_rank
-            else:
-                item["rank"] = None
+            q_rank += int(item["qualified"])
+            item["rank"] = q_rank if item["qualified"] else None
         roles[role_key] = out_rows
 
     html_hash = hashlib.sha256(html.encode("utf-8")).hexdigest()
@@ -166,11 +152,7 @@ def extract_snapshot(html: str, http_meta: dict[str, Any] | None = None) -> dict
         "schema_version": 1,
         "captured_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "http": dict(http_meta or {"html_sha256": html_hash}),
-        "meta": meta,
-        "mmr_players": mmr_players,
-        "matches": matches,
-        "pbp_players": pbp_players,
-        "roles": roles,
+        "meta": meta, "mmr_players": mmr_players, "matches": matches, "pbp_players": pbp_players, "roles": roles,
     }
 
 

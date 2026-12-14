@@ -10,6 +10,8 @@ from collections import Counter, defaultdict
 from typing import Any
 
 import numpy as np
+from scipy import sparse
+from scipy.linalg import cho_factor, solve_triangular
 
 import role_metrics as rm
 
@@ -22,14 +24,22 @@ FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
 
 def compute_rapm_se(X_r, y_pm: np.ndarray, reg, n_p: int, alpha: float) -> np.ndarray:
     """Compute approximate Ridge standard errors (in pts/100 rallies) for the first n_p players."""
-    X_sub = X_r.toarray() if hasattr(X_r, "toarray") else np.asarray(X_r, dtype=np.float64)
-    # Center columns to account for fit_intercept=True
-    Xc = X_sub - np.mean(X_sub, axis=0, keepdims=True)
-    resid = y_pm - reg.predict(X_sub)
-    df = max(1, len(y_pm) - min(n_p, len(y_pm) // 2))
+    n_obs, n_cols = X_r.shape
+    resid = y_pm - reg.predict(X_r)
+    df = max(1, n_obs - min(n_p, n_obs // 2))
     sigma2 = float(np.dot(resid, resid) / df)
-    A = Xc.T @ Xc + alpha * np.eye(Xc.shape[1], dtype=np.float64)
-    cov_diag = np.diag(np.linalg.inv(A))[:n_p]
+    if sparse.issparse(X_r):
+        mu = np.asarray(X_r.mean(axis=0)).ravel()
+        XtX = (X_r.T @ X_r).toarray()
+    else:
+        X_arr = np.asarray(X_r, dtype=np.float64)
+        mu = np.mean(X_arr, axis=0)
+        XtX = X_arr.T @ X_arr
+    A = XtX - n_obs * np.outer(mu, mu)
+    A[np.diag_indices(n_cols)] += alpha
+    c, low = cho_factor(A, lower=True, check_finite=False)
+    L_inv = solve_triangular(c, np.eye(n_cols, dtype=np.float64), lower=low, check_finite=False)
+    cov_diag = np.sum(L_inv * L_inv, axis=0)[:n_p]
     return 100.0 * np.sqrt(np.maximum(0.0, sigma2 * cov_diag))
 
 
@@ -387,6 +397,7 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
     """Collect recent player upload records (name, sid4, at) from corpus and submission bundles."""
     if not submissions_dir or not submissions_dir.exists():
         return []
+    import corpus_db
     import r2_sync
 
     uploads: dict[tuple[str, str], dict[str, str]] = {}
@@ -400,6 +411,11 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
         sid4 = str(raw.get("sid4") or (f"…{sid[-4:]}" if len(sid) >= 4 else "")).strip()
         if nm and nm.lower() != "community" and at:
             uploads[(sid4 or nm.lower(), at)] = {"name": nm, "sid4": sid4, "at": at}
+
+    db_path = corpus_db.find_corpus_db(submissions_dir)
+    if db_path is not None:
+        for u in corpus_db.iter_sqlite_recent_uploads(db_path, limit=limit * 4):
+            record(u)
 
     for _, doc in r2_sync.iter_json_gz_docs(submissions_dir):
         record(doc.get("manifest"))

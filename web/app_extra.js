@@ -1,6 +1,107 @@
-  // SERVE PRESSURE, BLOCKING, PROFILE DOSSIER, MATCH GRADE SHEETS & COMPARE ROLES
+  // GOLD SPLIT-BUCKET DATA CACHE & LAZY LOADERS
   const SPEC = SITE_DATA.specialists || null;
   const MATCH_GRADES = SITE_DATA.match_grades || {};
+  const RECENT_MATCHES = IS_SPLIT_DATA ? (SITE_DATA.recent_matches || []) : [];
+  const MATCH_CACHE = new Map();
+  if (IS_SPLIT_DATA) {
+    RECENT_MATCHES.forEach(([mi, m, grades]) => {
+      MATCH_CACHE.set(mi, m);
+      if (grades !== undefined) MATCH_GRADES[String(mi)] = grades;
+    });
+  }
+  const _pBucketCache = new Map();
+  const _mBucketCache = new Map();
+  const _dataQs = () => {
+    const v = (SITE_DATA.meta && SITE_DATA.meta.data_ver) || (typeof DATA_VER === "string" ? DATA_VER : "");
+    return v ? `?v=${encodeURIComponent(v)}` : "";
+  };
+
+  function getMatchByIdx(mi) {
+    return IS_SPLIT_DATA ? (MATCH_CACHE.get(mi) || null) : ((SITE_DATA.matches && SITE_DATA.matches[mi]) || null);
+  }
+
+  function ensurePlayerData(mmrIdx) {
+    if (!IS_SPLIT_DATA) return Promise.resolve(mmrPlayers[mmrIdx] || null);
+    if (mmrIdx < 0 || mmrIdx >= mmrPlayers.length) return Promise.resolve(null);
+    const target = mmrPlayers[mmrIdx];
+    if (target.timeline !== null) return Promise.resolve(target);
+    const nBuckets = (SITE_DATA.meta && SITE_DATA.meta.player_buckets) || 64;
+    const b = mmrIdx % nBuckets;
+    let p = _pBucketCache.get(b);
+    if (!p) {
+      const url = `data/players/b_${String(b).padStart(2, "0")}.json${_dataQs()}`;
+      p = fetch(url).then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        return res.json();
+      }).then(bucket => {
+        for (const [k, entry] of Object.entries(bucket)) {
+          const pi = Number(k);
+          const pl = mmrPlayers[pi];
+          if (!pl) continue;
+          pl.timeline = (entry.tl || []).map(row => ({
+            gno: row[0], matchIdx: row[1], ts: row[2], mode: row[3], stage: row[4],
+            won: !!row[5], setsStr: row[6], elo: row[7], delta: row[8],
+            ranked: !!row[9], mates: row[10], opps: row[11]
+          }));
+          const perfMap = new Map();
+          if (entry.perf) {
+            for (const [mk, pv] of Object.entries(entry.perf)) perfMap.set(Number(mk), pv);
+          }
+          pl._perf = perfMap;
+        }
+        for (let pi = b; pi < mmrPlayers.length; pi += nBuckets) {
+          if (mmrPlayers[pi].timeline === null) {
+            mmrPlayers[pi].timeline = [];
+            mmrPlayers[pi]._perf = new Map();
+          }
+        }
+        return bucket;
+      }).catch(err => {
+        _pBucketCache.delete(b);
+        throw err;
+      });
+      _pBucketCache.set(b, p);
+    }
+    return p.then(() => mmrPlayers[mmrIdx]);
+  }
+
+  function ensureMatchData(matchIdx) {
+    if (!IS_SPLIT_DATA) {
+      return Promise.resolve({ m: getMatchByIdx(matchIdx), grades: MATCH_GRADES[String(matchIdx)] ?? null });
+    }
+    if (MATCH_CACHE.has(matchIdx) && Object.prototype.hasOwnProperty.call(MATCH_GRADES, String(matchIdx))) {
+      return Promise.resolve({ m: MATCH_CACHE.get(matchIdx), grades: MATCH_GRADES[String(matchIdx)] });
+    }
+    const nBuckets = (SITE_DATA.meta && SITE_DATA.meta.match_buckets) || 32;
+    const b = matchIdx % nBuckets;
+    let p = _mBucketCache.get(b);
+    if (!p) {
+      const url = `data/matches/b_${String(b).padStart(2, "0")}.json${_dataQs()}`;
+      p = fetch(url).then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        return res.json();
+      }).then(bucket => {
+        for (const [k, entry] of Object.entries(bucket)) {
+          const mi = Number(k);
+          if (entry && entry.m) MATCH_CACHE.set(mi, entry.m);
+          MATCH_GRADES[String(mi)] = entry ? (entry.grades ?? null) : null;
+        }
+        return bucket;
+      }).catch(err => {
+        _mBucketCache.delete(b);
+        throw err;
+      });
+      _mBucketCache.set(b, p);
+    }
+    return p.then(() => {
+      if (!Object.prototype.hasOwnProperty.call(MATCH_GRADES, String(matchIdx))) {
+        MATCH_GRADES[String(matchIdx)] = null;
+      }
+      return { m: MATCH_CACHE.get(matchIdx) || null, grades: MATCH_GRADES[String(matchIdx)] };
+    });
+  }
+
+  // SERVE PRESSURE, BLOCKING, PROFILE DOSSIER, MATCH GRADE SHEETS & COMPARE ROLES
 
   const specServers = SPEC ? SPEC.servers.map((r, i) => ({
     idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],

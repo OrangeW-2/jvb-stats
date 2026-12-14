@@ -529,13 +529,14 @@
 
     // Recent Matches feed (In-Game Scoreboard Motif)
     const mEl = document.getElementById("s-recent-matches");
-    const totalMatches = SITE_DATA.matches.length;
-    const maxRecent = Math.min(24, totalMatches);
+    const recentEntries = IS_SPLIT_DATA
+      ? RECENT_MATCHES.map(([mi, m]) => [mi, m])
+      : SITE_DATA.matches.slice(-24).map((m, i, arr) => [SITE_DATA.matches.length - arr.length + i, m]);
+    const maxRecent = recentEntries.length;
     const limRecent = Math.min(maxRecent, state.simpleRecentLimit);
-    const recentIdxs = [];
-    for (let mi = totalMatches - 1; mi >= Math.max(0, totalMatches - limRecent); mi--) recentIdxs.push(mi);
-    mEl.innerHTML = recentIdxs.map(mi => {
-      const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = SITE_DATA.matches[mi];
+    const shownRecent = limRecent > 0 ? recentEntries.slice(-limRecent).reverse() : [];
+    mEl.innerHTML = shownRecent.map(([mi, m]) => {
+      const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = m;
       const winTeam = wA ? tA : tB, loseTeam = wA ? tB : tA;
       const wScore = wA ? sa : sb, lScore = wA ? sb : sa;
       const grades = MATCH_GRADES[String(mi)];
@@ -673,7 +674,6 @@
     const pbpA = pbpByMmrIdx.get(pA.idx) || null, pbpB = pbpByMmrIdx.get(pB.idx) || null;
     const skA = new Map(getSimpleSkills(pA.idx).map(s => [s.key, s]));
     const skB = new Map(getSimpleSkills(pB.idx).map(s => [s.key, s]));
-    const sharedInfo = computeMatchupsFor(pA.idx).find(x => x.idx === pB.idx);
 
     const bannerHtml = `<div class="s-h2h-banner">
       <button type="button" class="s-h2h-pill is-a" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
@@ -686,9 +686,21 @@
       <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)} VPM` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
     </div>`;
 
-    const h2hLine = sharedInfo && sharedInfo.shared > 0
-      ? `Played <b>${sharedInfo.shared}</b> shared games: ${esc(pA.name)} is <b>${sharedInfo.vw}-${sharedInfo.vl}</b> against ${esc(pB.name)}, and <b>${sharedInfo.ww}-${sharedInfo.wl}</b> as teammates.`
-      : `No shared online matches recorded between ${esc(pA.name)} and ${esc(pB.name)} yet.`;
+    let h2hLine;
+    if (IS_SPLIT_DATA && pA.timeline === null) {
+      h2hLine = "Loading head-to-head match history...";
+      ensurePlayerData(pA.idx).then(() => {
+        if (state.viewMode === "simple" && state.simpleTab === "compare" && state.simpleCmpA === pA.idx) renderSimpleCompare();
+      }).catch(err => {
+        const band = document.querySelector("#s-cmp-summary .band");
+        if (band) band.textContent = `Could not load match history (${err.message}).`;
+      });
+    } else {
+      const sharedInfo = computeMatchupsFor(pA.idx).find(x => x.idx === pB.idx);
+      h2hLine = sharedInfo && sharedInfo.shared > 0
+        ? `Played <b>${sharedInfo.shared}</b> shared games: ${esc(pA.name)} is <b>${sharedInfo.vw}-${sharedInfo.vl}</b> against ${esc(pB.name)}, and <b>${sharedInfo.ww}-${sharedInfo.wl}</b> as teammates.`
+        : `No shared online matches recorded between ${esc(pA.name)} and ${esc(pB.name)} yet.`;
+    }
     const sumEl = document.getElementById("s-cmp-summary");
     sumEl.innerHTML = `${bannerHtml}<div class="s-h2h-pair">${sideHtml(pA, pbpA, false)}${sideHtml(pB, pbpB, true)}</div><div class="band muted">${h2hLine}</div>`;
     syncPlayerNameLinks(sumEl);
@@ -759,7 +771,7 @@
     state.simplePbpOnlyIdx = -1;
     state.profileIdx = mmrIdx;
     const pl = mmrPlayers[mmrIdx];
-    state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
+    state.profSelectedGame = pl.timeline ? Math.max(0, pl.timeline.length - 1) : -1;
     state.pcExpandedGame = -1;
     state.pcPage = 1;
     state.pcModeFilter = "all";
@@ -814,10 +826,13 @@
     if (!fromInit && mode === "advanced") {
       const profSel = document.getElementById("prof-select");
       if (profSel) profSel.value = String(state.profileIdx);
-      const matchups = computeMatchupsFor(state.profileIdx);
-      state.minShared = matchups.some(x => x.shared >= 2) ? 2 : 1;
-      document.getElementById("min-shared").value = state.minShared;
-      document.getElementById("min-shared-val").textContent = state.minShared;
+      const profPl = mmrPlayers[state.profileIdx];
+      if (profPl && profPl.timeline) {
+        const matchups = computeMatchupsFor(state.profileIdx);
+        state.minShared = matchups.some(x => x.shared >= 2) ? 2 : 1;
+        document.getElementById("min-shared").value = state.minShared;
+        document.getElementById("min-shared-val").textContent = state.minShared;
+      }
 
       if (hasPbp) {
         const pA = pbpByMmrIdx.get(state.simpleCmpA), pB = pbpByMmrIdx.get(state.simpleCmpB);

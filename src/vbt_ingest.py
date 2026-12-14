@@ -745,7 +745,7 @@ def extract_pbp_rallies(
 
     vbtsess_seeds = {r.get("seed") for r in rallies_out if r.get("seed") is not None}
     archived_vbt_seeds = {
-        r.get("seed") for r in archived
+        r.get("seed") for r in (*archived, *comm_rallies)
         if r.get("seed") is not None and r.get("src", "vbtsess") == "vbtsess"
     }
     vbr_rallies = _collect_vbr_pbp_rallies(

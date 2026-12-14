@@ -9,7 +9,7 @@
     list.forEach(p => profSelect.add(new Option(`${p.name} ${p.id} (${p.gp} GP · ${p.bt_mmr.toFixed(0)} MMR)`, p.idx)));
     if (list.length && !list.some(p => p.idx === state.profileIdx)) {
       state.profileIdx = list[0].idx;
-      state.profSelectedGame = Math.max(0, list[0].timeline.length - 1);
+      state.profSelectedGame = list[0].timeline ? Math.max(0, list[0].timeline.length - 1) : -1;
     }
     profSelect.value = String(state.profileIdx);
   }
@@ -17,7 +17,7 @@
 
   function computeMatchupsFor(mmrIdx) {
     const pl = mmrPlayers[mmrIdx];
-    if (!pl) return [];
+    if (!pl || !pl.timeline) return [];
     const agg = new Map();
     const ensure = idx => {
       if (!agg.has(idx)) {
@@ -83,6 +83,31 @@
       </div>`).join("");
     if (typeof renderProfileRoleDossier === "function") renderProfileRoleDossier(pl);
 
+    if (pl.timeline === null) {
+      document.getElementById("prof-traj-sub").textContent = `Loading chronological matches for ${pl.name}...`;
+      document.getElementById("elo-svg").innerHTML = "";
+      document.getElementById("match-inspector").innerHTML = `<span class="muted">Loading match history...</span>`;
+      document.getElementById("prof-match-log").innerHTML = `<tr><td colspan="6" class="muted">Loading matches...</td></tr>`;
+      document.getElementById("matchups-title").textContent = `Shared games with ${pl.name}`;
+      document.getElementById("matchups-svg").innerHTML = "";
+      ensurePlayerData(pl.idx).then(() => {
+        if (state.profileIdx !== pl.idx) return;
+        if (state.profSelectedGame < 0 || state.profSelectedGame >= pl.timeline.length) {
+          state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
+        }
+        const matchups = computeMatchupsFor(pl.idx);
+        state.minShared = matchups.some(x => x.shared >= 2) ? 2 : 1;
+        document.getElementById("min-shared").value = state.minShared;
+        document.getElementById("min-shared-val").textContent = state.minShared;
+        if (state.viewMode === "advanced" && state.tab === "profile") renderProfile();
+      }).catch(err => {
+        if (state.profileIdx === pl.idx) {
+          document.getElementById("prof-traj-sub").textContent = `Failed to load match history (${err.message}).`;
+        }
+      });
+      return;
+    }
+
     const tl = pl.timeline;
     const span = tl.length ? `${tl[0].ts.slice(0, 10)} to ${tl[tl.length - 1].ts.slice(0, 10)}` : "";
     document.getElementById("prof-traj-sub").textContent = `${pl.name} (${pl.id}): ${tl.length} chronological matches (${span}). Hover or click any node to inspect.`;
@@ -143,7 +168,7 @@
       svg.appendChild(svgEl("path", { d: dL, fill: "none", stroke: "var(--chart-1)", "stroke-width": 2.4 }));
     }
 
-    const selIdx = Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
+    const selIdx = state.profSelectedGame < 0 ? Math.max(0, tl.length - 1) : Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
     let peakG = tl[0], lowG = tl[0];
     tl.forEach((g, i) => {
       if (g.elo > peakG.elo) peakG = g;
@@ -181,6 +206,7 @@
 
     const gm = tl[selIdx];
     const insEl = document.getElementById("match-inspector");
+    const needGrades = !!(gm && IS_SPLIT_DATA && MATCH_GRADES[String(gm.matchIdx)] === undefined);
     insEl.innerHTML = gm ? `
       <div class="between" style="margin-bottom:6px;">
         <b class="row" style="gap:6px;">Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})${gm.ranked ? `<span class="ranked-tag">ranked</span>` : ""}</b>
@@ -192,8 +218,17 @@
         <div><b style="color:var(--ink);">Teammates:</b> ${esc(formatPlayerList(gm.mates))}</div>
         <div><b style="color:var(--ink);">Opponents:</b> ${esc(formatPlayerList(gm.opps))}</div>
       </div>
-      ${typeof renderMatchGradeSheetHtml === "function" ? renderMatchGradeSheetHtml(gm.matchIdx) : ""}` : `<span class="muted">No matches recorded.</span>`;
-    if (gm && typeof wireMatchGradeClicks === "function") wireMatchGradeClicks(insEl);
+      ${needGrades ? `<div class="muted" style="margin-top:8px;">Loading match grade sheet...</div>` : (typeof renderMatchGradeSheetHtml === "function" ? renderMatchGradeSheetHtml(gm.matchIdx) : "")}` : `<span class="muted">No matches recorded.</span>`;
+    if (gm && !needGrades && typeof wireMatchGradeClicks === "function") wireMatchGradeClicks(insEl);
+    if (needGrades) {
+      const wantMatch = gm.matchIdx;
+      ensureMatchData(wantMatch).then(() => {
+        const curPl = mmrPlayers[state.profileIdx];
+        const curTl = curPl && curPl.timeline;
+        const curIdx = state.profSelectedGame < 0 ? Math.max(0, (curTl ? curTl.length : 1) - 1) : Math.min(state.profSelectedGame, Math.max(0, (curTl ? curTl.length : 1) - 1));
+        if (state.viewMode === "advanced" && state.tab === "profile" && curTl && curTl[curIdx] && curTl[curIdx].matchIdx === wantMatch) renderProfile();
+      }).catch(() => {});
+    }
 
     // Match Log table
     document.getElementById("prof-match-log").innerHTML = [...tl].reverse().map(g => `

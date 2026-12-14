@@ -30,13 +30,15 @@
     return vis ? raw.trim() : (id ? "Unnamed (" + id + ")" : "Unnamed");
   }
 
-  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se, official_rk]
+  const IS_SPLIT_DATA = !!(SITE_DATA.meta && SITE_DATA.meta.split);
+  // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se, official_rk, peak_elo?, low_elo?, cur_streak?, longest_win?]
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => ({
     idx: i, rank: i + 1, name: safeName(r[0], r[1]), id: r[1], bt_mmr: r[2], elo_mmr: r[3],
     gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
     official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
     win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
-    peak_elo: r[3], low_elo: r[3], cur_streak: 0, longest_win: 0, timeline: []
+    peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
+    timeline: IS_SPLIT_DATA ? null : [], _perf: null
   }));
 
   // Replay all chronological matches once so every player gets full Elo history, peak/low, streaks, and matchups
@@ -87,7 +89,7 @@
       pushSide(tB, tA, !wA, `${sb}-${sa}`, -dA);
     });
   }
-  computeAllPlayerMatchStats();
+  if (!IS_SPLIT_DATA && Array.isArray(SITE_DATA.matches)) computeAllPlayerMatchStats();
 
   // Unpack pbp_players
   const players = SITE_DATA.pbp_players.map((r, i) => ({
@@ -127,7 +129,7 @@
     tblSort: { key: hasPbp ? "vpm" : "bt_mmr", dir: -1 },
     tblArch: "all", tblSearch: "",
     profileIdx: defaultMmrPlayer ? defaultMmrPlayer.idx : 0,
-    profSelectedGame: defaultMmrPlayer ? Math.max(0, defaultMmrPlayer.timeline.length - 1) : 0,
+    profSelectedGame: defaultMmrPlayer && defaultMmrPlayer.timeline ? Math.max(0, defaultMmrPlayer.timeline.length - 1) : -1,
     rollingWin: true, minShared: 2, matchupSort: "total",
     kindMetric: "epa", selectedKind: "attack"
   };
@@ -229,14 +231,15 @@
     if (state.viewMode === "simple" && typeof openSimplePlayer === "function") { openSimplePlayer(mmrIdx, opts); return; }
     state.profileIdx = mmrIdx;
     const pl = mmrPlayers[mmrIdx];
-    state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
+    state.profSelectedGame = pl.timeline ? Math.max(0, pl.timeline.length - 1) : -1;
     const profSel = document.getElementById("prof-select");
     if (profSel) profSel.value = String(mmrIdx);
-    const matchups = computeMatchupsFor(mmrIdx);
-    const hasMulti = matchups.some(x => x.shared >= 2);
-    state.minShared = hasMulti ? 2 : 1;
-    document.getElementById("min-shared").value = state.minShared;
-    document.getElementById("min-shared-val").textContent = state.minShared;
+    if (pl.timeline) {
+      const matchups = computeMatchupsFor(mmrIdx);
+      state.minShared = matchups.some(x => x.shared >= 2) ? 2 : 1;
+      document.getElementById("min-shared").value = state.minShared;
+      document.getElementById("min-shared-val").textContent = state.minShared;
+    }
     switchTab("profile", opts);
   }
 

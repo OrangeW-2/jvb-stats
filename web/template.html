@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://jvb-upload.jvb-stats.workers.dev; img-src 'self' data:; base-uri 'none'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://jvb-upload.jvb-stats.workers.dev; img-src 'self' data:; base-uri 'none'; form-action 'none';" />
   <title>Just Volleyball Stats</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -963,7 +963,26 @@ __APP_SIMPLE_CSS__
   </div>
 
   <script>
-  const SITE_DATA = __SITE_DATA_JSON__;
+  (async function () {
+    const INLINE_SITE_DATA = __SITE_DATA_JSON__;
+    const DATA_VER = "__DATA_VER__";
+    let SITE_DATA = INLINE_SITE_DATA;
+    if (!SITE_DATA) {
+      const hdr = document.getElementById("hdr-sub");
+      if (hdr) hdr.textContent = "loading stats...";
+      try {
+        const qs = DATA_VER ? `?v=${encodeURIComponent(DATA_VER)}` : "";
+        const res = await fetch(`data/summary.json${qs}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        SITE_DATA = await res.json();
+      } catch (err) {
+        const msg = `Failed to load stats data (${err && err.message ? err.message : err}). If opening locally, serve via HTTP (e.g. python -m http.server).`;
+        if (hdr) hdr.textContent = msg;
+        const root = document.getElementById("simple-root");
+        if (root) { const p = document.createElement("p"); p.className = "muted prose"; p.textContent = msg; const pnl = document.createElement("div"); pnl.className = "panel"; pnl.innerHTML = "<h2>Unable to load stats</h2>"; pnl.appendChild(p); root.replaceChildren(pnl); }
+        return;
+      }
+    }
 __APP_CORE_JS__
 __APP_ROLES_JS__
 __APP_EXTRA_JS__
@@ -971,6 +990,7 @@ __APP_VIEWS_JS__
 __APP_UPLOAD_JS__
 __APP_SIMPLE_JS__
 __APP_PLAYER_CARD_JS__
+  })();
   </script>
 </body>
 </html>

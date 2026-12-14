@@ -54,11 +54,17 @@
   }
 
   function getMatchPerfFor(pl, matchIdx) {
-    const rows = MATCH_GRADES[String(matchIdx)];
-    if (!rows || !rows.length) return null;
-    const me = rows.find(r => r[1] === pl.idx);
-    if (!me) return null;
-    const epa = me[4], rallies = me[3], spkN = me[6], setN = me[8], libN = me[10];
+    let epa, rallies, spkN, setN, libN;
+    const cached = pl._perf && pl._perf.get(matchIdx);
+    if (cached) {
+      [epa, rallies, spkN, setN, libN] = cached;
+    } else {
+      const rows = MATCH_GRADES[String(matchIdx)];
+      if (!rows || !rows.length) return null;
+      const me = rows.find(r => r[1] === pl.idx);
+      if (!me) return null;
+      epa = me[4]; rallies = me[3]; spkN = me[6]; setN = me[8]; libN = me[10];
+    }
     let roleKey = null;
     if (setN >= 4 && setN >= spkN) roleKey = "setter";
     else if (spkN >= 3 && spkN >= libN * 0.55) roleKey = "spiker";
@@ -340,15 +346,18 @@
     const partialPbp = isPartialPbp(pl, pbp);
     const badges = partialPbp ? [] : getTop3RoleBadges(key);
     const rankInfo = decodeOfficialRank(pl.official_rk);
-    const trend = pcPerfTrend(pl);
-    const rankedCount = pl.timeline.filter(g => g.ranked).length;
+    const tlReady = pl.timeline !== null;
+    const trend = tlReady ? pcPerfTrend(pl) : null;
+    const rankedCount = tlReady ? pl.timeline.filter(g => g.ranked).length : 0;
 
     // Precompute per-match PBP stats for this player
     const perfByMatch = new Map();
-    pl.timeline.forEach(g => {
-      const pf = getMatchPerfFor(pl, g.matchIdx);
-      if (pf) perfByMatch.set(g.matchIdx, pf);
-    });
+    if (tlReady) {
+      pl.timeline.forEach(g => {
+        const pf = getMatchPerfFor(pl, g.matchIdx);
+        if (pf) perfByMatch.set(g.matchIdx, pf);
+      });
+    }
 
     if (state.pcTab !== "matches" && state.pcTab !== "roles" && state.pcTab !== "duos") state.pcTab = "matches";
     document.querySelectorAll("#pc-subtabs [data-pc-tab]").forEach(btn => {
@@ -397,22 +406,36 @@
           <span class="pc-stat-sub tabnum">${esc(heroPrimary.sub)}</span>
         </div>
         <div class="pc-hero-stat">
-          <span class="pc-stat-lbl">impact trend (last ${Math.min(20, pl.timeline.length)})</span>
-          ${pcTrendBarsSvg(pl, perfByMatch)}
+          <span class="pc-stat-lbl">${tlReady ? `impact trend (last ${Math.min(20, pl.timeline.length)})` : "impact trend"}</span>
+          ${tlReady ? pcTrendBarsSvg(pl, perfByMatch) : `<span class="muted">loading...</span>`}
         </div>
         <div class="pc-hero-stat">
           <span class="pc-stat-lbl">performance trend</span>
-          <div class="pc-trend-pill ${trend.cls}">
+          ${tlReady ? `<div class="pc-trend-pill ${trend.cls}">
             <span class="pc-trend-circle">${trend.arrow}</span>
             <div>
               <div class="pc-trend-lbl">${esc(trend.lbl)}</div>
               <div class="pc-stat-sub tabnum">${esc(trend.sub)} · ${esc(trend.deltaTxt)}</div>
             </div>
-          </div>
+          </div>` : `<span class="muted">loading...</span>`}
         </div>
       </div>`;
 
     const bodyEl = document.getElementById("pc-body");
+    if (!tlReady) {
+      bodyEl.innerHTML = `<div class="panel"><p class="muted">Loading match history for ${esc(pl.name)}...</p></div>`;
+      const upEl = document.getElementById("s-player-upsell");
+      upEl.innerHTML = upsellHtml(`Want ${pl.name}'s full Elo timeline chart, matchup graph, and raw breakdowns?`, "switch to advanced", "profile");
+      bindUpsellButtons(upEl);
+      ensurePlayerData(pl.idx).then(() => {
+        if (state.viewMode === "simple" && state.simpleTab === "player" && state.profileIdx === pl.idx) renderSimplePlayer();
+      }).catch(err => {
+        if (state.viewMode === "simple" && state.simpleTab === "player" && state.profileIdx === pl.idx) {
+          bodyEl.innerHTML = `<div class="panel"><p class="neg">Failed to load match history (${esc(err.message)}).</p></div>`;
+        }
+      });
+      return;
+    }
 
     if (state.pcTab === "matches") {
       if (state.pcModeFilter === "ranked" && !rankedCount) state.pcModeFilter = "all";
@@ -479,7 +502,7 @@
                   <span class="pc-date">${esc(g.ts.slice(5))}</span>
                 </div>
               </div>
-              ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${renderMatchStandoutsHtml(g.matchIdx)}<div style="padding-top:4px;"><button type="button" class="btn btn-sm" data-open-match-modal="${g.matchIdx}">full match recap</button></div></div>` : ""}
+              ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${IS_SPLIT_DATA && MATCH_GRADES[String(g.matchIdx)] === undefined ? `<div class="muted" style="padding-top:4px;">Loading match breakdown...</div>` : renderMatchStandoutsHtml(g.matchIdx)}<div style="padding-top:4px;"><button type="button" class="btn btn-sm" data-open-match-modal="${g.matchIdx}">full match recap</button></div></div>` : ""}
             </div>`;
           }).join("");
 
@@ -611,6 +634,15 @@
         state.profSelectedGame = gi;
         renderSimplePlayer();
       }));
+      if (IS_SPLIT_DATA && state.pcExpandedGame >= 0) {
+        const expG = pl.timeline[state.pcExpandedGame];
+        if (expG && MATCH_GRADES[String(expG.matchIdx)] === undefined) {
+          const wantGi = state.pcExpandedGame;
+          ensureMatchData(expG.matchIdx).then(() => {
+            if (state.viewMode === "simple" && state.simpleTab === "player" && state.profileIdx === pl.idx && state.pcExpandedGame === wantGi) renderSimplePlayer();
+          }).catch(() => {});
+        }
+      }
       bodyEl.querySelectorAll("[data-open-match-modal]").forEach(btn => btn.addEventListener("click", e => {
         e.stopPropagation();
         openMatchModal(Number(btn.dataset.openMatchModal));
@@ -692,9 +724,27 @@
     if (matchModalEl) matchModalEl.classList.add("hidden");
   }
   function openMatchModal(matchIdx) {
-    const m = SITE_DATA.matches[matchIdx];
     const body = document.getElementById("match-modal-body");
-    if (!m || !matchModalEl || !body) return;
+    if (!matchModalEl || !body) return;
+    matchModalEl.dataset.loadingMatch = String(matchIdx);
+    const m = getMatchByIdx(matchIdx);
+    if (IS_SPLIT_DATA && (!m || MATCH_GRADES[String(matchIdx)] === undefined)) {
+      body.innerHTML = `<p class="muted">Loading match recap...</p>`;
+      matchModalEl.classList.remove("hidden");
+      ensureMatchData(matchIdx).then(() => {
+        if (!matchModalEl.classList.contains("hidden") && matchModalEl.dataset.loadingMatch === String(matchIdx)) openMatchModal(matchIdx);
+      }).catch(err => {
+        if (!matchModalEl.classList.contains("hidden") && matchModalEl.dataset.loadingMatch === String(matchIdx)) {
+          body.innerHTML = `<p class="neg">Failed to load match recap (${esc(err.message)}).</p>`;
+        }
+      });
+      return;
+    }
+    if (!m) {
+      body.innerHTML = `<p class="muted">Match data unavailable.</p>`;
+      matchModalEl.classList.remove("hidden");
+      return;
+    }
     const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = m;
     const winTeam = wA ? tA : tB, loseTeam = wA ? tB : tA;
     const wScore = wA ? sa : sb, lScore = wA ? sb : sa;
@@ -849,7 +899,7 @@
       state.simplePbpOnlyIdx = -1;
       state.profileIdx = pHit.mmrIdx;
       const pl = mmrPlayers[pHit.mmrIdx];
-      state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
+      state.profSelectedGame = pl.timeline ? Math.max(0, pl.timeline.length - 1) : -1;
       const profSel = document.getElementById("prof-select");
       if (profSel) profSel.value = String(pHit.mmrIdx);
       const pbp = pbpByMmrIdx.get(pHit.mmrIdx);
