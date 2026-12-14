@@ -179,84 +179,6 @@
     </svg>`;
   }
 
-  function computePlayerAwards(pl, pbp, skills) {
-    const key = pKey(pl.name, pl.id);
-    const vpmRk = pbp && pbp.qualified ? [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1 : 0;
-    const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
-    const st = ROLE_STORE.setter.byKey.get(key) || ROLE_STORE.setter.byMmr.get(pl.idx);
-    const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
-    const sv = ROLE_STORE.srv.byKey.get(key) || ROLE_STORE.srv.byMmr.get(pl.idx);
-    const bk = ROLE_STORE.blk.byKey.get(key) || ROLE_STORE.blk.byMmr.get(pl.idx);
-    const podium = skills.filter(s => s.qualified && s.rk && s.rk <= 3);
-
-    const list = [
-      {
-        id: "top10", icon: "#1", color: "#ffd426", darkInk: true,
-        title: vpmRk === 1 ? "court king (#1 overall)" : "top 10 overall",
-        unlocked: vpmRk > 0 && vpmRk <= 10,
-        proof: vpmRk > 0 ? `Ranked #${vpmRk} of ${qualPlayers.length} (${fmt(pbp.vpm, 1, true)} VPM)` : "Reach 100+ PBP rallies to qualify"
-      },
-      {
-        id: "podium", icon: "★", color: "var(--role-spiker)",
-        title: "role podium",
-        unlocked: podium.length > 0,
-        proof: podium.length ? podium.map(s => `#${s.rk} ${s.label}`).join(" · ") : "Place top 3 in any qualified role"
-      },
-      {
-        id: "winrate", icon: "W%", color: "var(--accent)",
-        title: "proven winner (60%+)",
-        unlocked: pl.gp >= 15 && pl.win_pct >= 60,
-        proof: `${pl.w}W - ${pl.l}L (${Math.round(pl.win_pct)}% across ${pl.gp} games)`
-      },
-      {
-        id: "streak", icon: "🔥", color: "#f97316",
-        title: pl.longest_win >= 10 ? "unstoppable (10W streak)" : "hot streak (5W+)",
-        unlocked: pl.longest_win >= 5,
-        proof: `Best streak: ${pl.longest_win} wins (current: ${fmtStreak(pl.cur_streak)})`
-      },
-      {
-        id: "hammer", icon: "S", color: "var(--role-spiker)",
-        title: "heavy hitter",
-        unlocked: !!(sp && sp.att >= 60 && sp.kill_pct >= 38),
-        proof: sp ? `${fmt(sp.kill_pct, 1)}% kills on ${sp.att.toLocaleString()} swings` : "Hit 38%+ kills on 60+ swings"
-      },
-      {
-        id: "setter", icon: "ST", color: "var(--role-setter)",
-        title: "floor general",
-        unlocked: !!(st && st.act >= 60 && st.att_pct >= 85),
-        proof: st ? `${fmt(st.att_pct, 1)}% attackable on ${st.act.toLocaleString()} sets` : "Deliver 85%+ attackable on 60+ sets"
-      },
-      {
-        id: "libero", icon: "L", color: "var(--role-libero)",
-        title: "iron wall",
-        unlocked: !!(lb && lb.fc_n >= 100 && lb.clean >= 95),
-        proof: lb ? `${fmt(lb.clean, 1)}% clean on ${lb.fc_n.toLocaleString()} passes` : "Pass 95%+ clean on 100+ passes"
-      },
-      {
-        id: "ace", icon: "SV", color: "var(--role-server)",
-        title: "ace sniper",
-        unlocked: !!(sv && sv.n >= 50 && sv.ace_pct >= 15),
-        proof: sv ? `${fmt(sv.ace_pct, 1)}% aces across ${sv.n.toLocaleString()} serves` : "Hit 15%+ aces on 50+ serves"
-      },
-      {
-        id: "roof", icon: "B", color: "var(--role-blocker)",
-        title: "roof club",
-        unlocked: !!(bk && bk.n >= 30 && bk.stuff_pct >= 35),
-        proof: bk ? `${fmt(bk.stuff_pct, 1)}% stuff blocks on ${bk.n.toLocaleString()} blocks` : "Stuff 35%+ on 30+ net blocks"
-      },
-      {
-        id: "vet", icon: "GP", color: "#22c55e",
-        title: pl.gp >= 100 ? "century veteran (100g)" : "court regular (25g+)",
-        unlocked: pl.gp >= 25,
-        proof: `${pl.gp} online matches · ${pl.w}W - ${pl.l}L (${Math.round(pl.win_pct)}%)`
-      }
-    ];
-    return {
-      unlocked: list.filter(x => x.unlocked),
-      locked: list.filter(x => !x.unlocked)
-    };
-  }
-
   function pcPaginationHtml(page, totalPages) {
     if (totalPages <= 1) return "";
     const nums = [];
@@ -296,11 +218,8 @@
       const pf = getMatchPerfFor(pl, g.matchIdx);
       if (pf) perfByMatch.set(g.matchIdx, pf);
     });
-    const awards = computePlayerAwards(pl, pbp, skills);
 
-    const badgeEl = document.getElementById("pc-awards-badge");
-    if (badgeEl) badgeEl.textContent = String(awards.unlocked.length);
-
+    if (state.pcTab !== "matches" && state.pcTab !== "roles" && state.pcTab !== "duos") state.pcTab = "matches";
     document.querySelectorAll("#pc-subtabs [data-pc-tab]").forEach(btn => {
       const on = btn.dataset.pcTab === state.pcTab;
       btn.classList.toggle("is-active", on);
@@ -594,22 +513,6 @@
         <div class="panel"><h3>frequent opponents</h3><p class="muted">Your head-to-head record when facing each opponent.</p>${duoList(opps, true)}</div>
       </div>`;
       syncPlayerNameLinks(bodyEl);
-
-    } else if (state.pcTab === "awards") {
-      const cardHtml = (a, isLocked) => `<div class="pc-award-card ${isLocked ? "is-locked" : ""}">
-        <span class="role-badge" style="background:${isLocked ? "var(--surface-subtle)" : a.color};color:${isLocked ? "var(--ink-muted)" : (a.darkInk ? "#111827" : "#ffffff")};">${esc(a.icon)}</span>
-        <div style="min-width:0;">
-          <div class="pc-award-title">${esc(a.title)}</div>
-          <div class="muted tabnum" style="font-size:0.78rem;">${esc(a.proof)}</div>
-        </div>
-      </div>`;
-      bodyEl.innerHTML = `<div class="panel">
-        <div class="between"><h3>earned court awards</h3><span class="muted tabnum">${awards.unlocked.length} of ${awards.unlocked.length + awards.locked.length} unlocked from live stats</span></div>
-        <div class="pc-award-grid">
-          ${awards.unlocked.map(a => cardHtml(a, false)).join("")}
-          ${awards.locked.map(a => cardHtml(a, true)).join("")}
-        </div>
-      </div>`;
     }
 
     const upEl = document.getElementById("s-player-upsell");
