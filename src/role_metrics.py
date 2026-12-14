@@ -12,6 +12,8 @@ from typing import Any
 import numpy as np
 from sklearn.linear_model import Ridge
 
+import libero_metrics as lm
+
 CPU_KEY = "CPU::[CPU]"
 N_FOLDS = 5
 
@@ -583,8 +585,7 @@ def compute_role_metrics(
     p_spk_blk_n: Counter[str] = Counter()
 
     lib_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "sr_delta": 0.0, "dig_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0, "rec_d": 0.0, "rec_n": 0,
-                 "sec_n": 0, "sec_delta": 0.0, "sec_atk": 0}
+        lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0}
     )
     set_acc: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"act": 0, "sets": 0, "dumps": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0}
@@ -595,10 +596,7 @@ def compute_role_metrics(
 
     ev_lib_eff: list[tuple[int, str, float]] = []
     ev_lib_std: list[tuple[int, str, float]] = []
-    ev_lib_sr: list[tuple[int, str, float]] = []
-    ev_lib_dig: list[tuple[int, str, float]] = []
     ev_lib_sc: list[tuple[int, str, float]] = []
-    ev_lib_sec: list[tuple[int, str, float]] = []
 
     ev_set_eff: list[tuple[int, str, float]] = []
     ev_set_std: list[tuple[int, str, float]] = []
@@ -611,6 +609,7 @@ def compute_role_metrics(
     overall_pg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     overall_sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     v_pg_by_rally: list[dict[str, float]] = [{} for _ in rallies]
+    v_sg_by_fold: dict[int, dict[str, float]] = {}
     rally_role_deltas: dict[tuple[int, int], tuple[str, float]] = {}
 
     for fold in range(N_FOLDS):
@@ -618,6 +617,7 @@ def compute_role_metrics(
         tr = [rallies[idx] for idx in tr_idx] if tr_idx else rallies
         tr_epas = [oof_std_epas[idx] for idx in tr_idx] if tr_idx else oof_std_epas
         cuts, v_pg_map, v_sg_map, e_lib, e_set = fit_role_fold(tr, fold, check_invariants, desig_setters)
+        v_sg_by_fold[fold] = v_sg_map
         e_spk = fit_spiker_baseline(tr, tr_epas, desig_spikers)
 
         for r_idx, r in enumerate(rallies):
@@ -698,36 +698,14 @@ def compute_role_metrics(
                     a["err"] += is_err
                     a["sc"] += is_sc
                     a["blk_neut"] += int(g == "G2_blk_neutral")
-                    if is_rec:
-                        a["rec_d"] += delta; a["rec_n"] += 1
                     if is_sr:
-                        a["sr_n"] += 1; a["sr_delta"] += delta
-                        ev_lib_sr.append((r_idx, k, delta))
+                        a["sr_n"] += 1
                     if is_dig:
-                        a["dig_n"] += 1; a["dig_delta"] += delta
-                        ev_lib_dig.append((r_idx, k, delta))
+                        a["dig_n"] += 1
 
                     ev_lib_eff.append((r_idx, k, delta))
                     ev_lib_std.append((r_idx, k, std_epas[i]))
                     ev_lib_sc.append((r_idx, k, float(is_sc)))
-
-                if (
-                    (sess, k) not in desig_setters
-                    and c["touch_no"] == 2
-                    and i > 0
-                    and cs[i - 1]["side"] == side
-                    and cs[i - 1]["kind"] != "block"
-                ):
-                    # Second-touch duty: a non-setter takes the team's 2nd contact
-                    # (bump-set, 2nd-touch attack, dump). Graded on the same
-                    # setter-delivery model, so values are on the S-Eff scale.
-                    sg2 = setter_grade(cs, i, w)
-                    sec_delta = v_sg_map[sg2] - e_set(cs, i)
-                    la2 = lib_acc[k]
-                    la2["sec_n"] += 1
-                    la2["sec_delta"] += sec_delta
-                    la2["sec_atk"] += int(kind in SETTER_OFFENSE_KINDS)
-                    ev_lib_sec.append((r_idx, k, sec_delta))
 
                 if is_setter_contact(c, sess, desig_setters):
                     sg = setter_grade(cs, i, w)
@@ -794,6 +772,15 @@ def compute_role_metrics(
                     ev_spk_epa.append((r_idx, k, delta_spk))
                     ev_spk_hit.append((r_idx, k, float(is_tk - is_ae)))
 
+    lib_eng = lm.compute_libero_engine(
+        rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
+        rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv,
+        setter_grade, rally_role_deltas,
+    )
+    lib_eng_players = lib_eng["players"]
+    lib_eng_meta = lib_eng["meta"]
+    lib_eng_rel = lib_eng["rel"]
+
     mean_lib_oof = float(np.mean([e[2] for e in ev_lib_eff])) * 100.0 if ev_lib_eff else 0.0
     mean_set_oof = float(np.mean([e[2] for e in ev_set_eff])) * 100.0 if ev_set_eff else 0.0
     mean_spk_oof = float(np.mean([e[2] for e in ev_spk_epa])) * 100.0 if ev_spk_epa else 0.0
@@ -851,39 +838,47 @@ def compute_role_metrics(
             ))
 
         la = lib_acc[k]
-        if la["fc_n"] > 0 and p_lib_rallies[k] > 0:
+        lp = lib_eng_players.get(k)
+        if la["fc_n"] > 0 and p_lib_rallies[k] > 0 and lp is not None:
             fcn = la["fc_n"]
             l_nr = int(p_lib_rallies[k])
             l_nt = int(p_lib_touches[k])
-            l_eff = 100.0 * la["sum_delta"] / (fcn + ROLE_EFF_SHRINK)
-            sr_eff = (100.0 * la["sr_delta"] / (la["sr_n"] + SUBSKILL_SHRINK)) if la["sr_n"] > 0 else None
-            dig_eff = (100.0 * la["dig_delta"] / (la["dig_n"] + SUBSKILL_SHRINK)) if la["dig_n"] > 0 else None
-            sec_n = la["sec_n"]
-            sec_eff = (100.0 * la["sec_delta"] / (sec_n + SECOND_TOUCH_SHRINK)) if sec_n >= SECOND_TOUCH_MIN_N else None
-            qual_l = bool(l_nr >= 100 and fcn >= 40)
+            l_eff = lp["l_eff"]
+            l_vpm = lm.OAA_SCALE_DEFAULT * 100.0 * lp["h1_sum"] / (l_nr + ROLE_VPM_SHRINK)
+            sr_eff = lp["sr_oaa"]
+            dig_eff = lp["dig_oaa"]
+            cov_oaa = lp["cov_oaa"]
+            sec_n = lp["sec_n"]
+            sec_eff = lp["sec_eff"]
+            qual_l = bool(l_nr >= lm.LIB_QUAL_MIN_RALLIES and fcn >= lm.LIB_QUAL_MIN_FC)
             lib_by_k[k] = {
                 "qualified": qual_l, "fc_n": fcn,
                 "l_eff": _clean_num(l_eff, 2), "sr_eff": _clean_num(sr_eff, 2), "dig_eff": _clean_num(dig_eff, 2),
             }
-            if fcn >= 40:
+            if fcn >= lm.LIB_MIN_FC:
                 fc_share = 100.0 * fcn / max(1, l_nt)
-                is_prim_l = bool(fc_share >= 35.0)
-                rec_l_eff = (100.0 * la["rec_d"] / (la["rec_n"] + ROLE_EFF_SHRINK)) if la["rec_n"] >= 5 else None
+                spk_att_k = spk_acc[k]["att_n"]
+                is_prim_l = bool(
+                    (lp["pure_lib_rallies"] / max(1, l_nr)) >= lm.PRIMARY_PURE_RAL_SHARE
+                    or fcn >= lm.PRIMARY_FC_TO_SPK_RATIO * spk_att_k
+                )
                 libero_items.append((
                     qual_l, l_eff,
                     [
                         name, sid4, mmr_idx, int(is_prim_l), int(qual_l), l_nr, fcn, la["sr_n"], la["dig_n"],
-                        _clean_num(la["sum_delta"], 4), _clean_num(100.0 * la["sum_delta"] / fcn, 2),
-                        _clean_num(100.0 * la["sum_delta"] / (l_nr + ROLE_VPM_SHRINK), 2),
+                        _clean_num(lp["h1_sum"], 4), _clean_num(l_eff, 2),
+                        _clean_num(l_vpm, 2),
                         _clean_num(sr_eff, 2), _clean_num(dig_eff, 2),
                         _clean_num(fc_share, 1), _clean_num(fcn / l_nr, 3),
                         _clean_num(100.0 * la["g3"] / fcn, 1), _clean_num(100.0 * la["clean"] / fcn, 1),
                         _clean_num(100.0 * la["err"] / fcn, 1), _clean_num(100.0 * la["sc"] / fcn, 1),
-                        _clean_num(vpm, 2), _clean_num(rec_l_eff, 2), la["rec_n"],
+                        _clean_num(vpm, 2), _clean_num(lp["rec_eff"], 2), lp["rec_n"],
                         _clean_num(100.0 * la["blk_neut"] / fcn, 1),
                         sec_n, _clean_num(100.0 * sec_n / max(1, l_nt), 1),
                         _clean_num(sec_n / l_nr, 3), _clean_num(sec_eff, 2),
-                        _clean_num(100.0 * la["sec_atk"] / sec_n, 1) if sec_n else None,
+                        _clean_num(lp["sec_atk_pct"], 1),
+                        lp["opp_n"], _clean_num(cov_oaa, 2), _clean_num(lp["rapm_adj"], 2),
+                        _clean_num(lp["h1_scaled"], 2), lp["sr_opp_n"], lp["dig_opp_n"],
                     ],
                 ))
 
@@ -927,12 +922,15 @@ def compute_role_metrics(
     rel_specs = [
         ("Spiker Attack EPA (A-Eff)", split_half_corr(ev_spk_epa, 15), "spk"),
         ("Spiker TrueHit%", split_half_corr(ev_spk_hit, 15), "spk"),
-        ("Pass-Grade L-Eff (New)", split_half_corr(ev_lib_eff, 15), "lib"),
-        ("1-Step Markov FC (Old)", split_half_corr(ev_lib_std, 15), "old"),
-        ("Serve-Receive SR-Eff", split_half_corr(ev_lib_sr, 10), "lib"),
-        ("Floor Dig Dig-Eff", split_half_corr(ev_lib_dig, 10), "lib"),
+        ("OAA + Def-RAPM L-Eff (New)", lib_eng_rel["h4"], "lib"),
+        ("Two-Way OAA Prior", lib_eng_rel["h1"], "lib"),
+        ("Floor Dig-OAA", lib_eng_rel["dig_oaa"], "lib"),
+        ("Serve-Receive SR-OAA", lib_eng_rel["sr_oaa"], "lib"),
+        ("Coverage Saves (Cov-OAA)", lib_eng_rel["cov_oaa"], "lib"),
+        ("Libero 2nd-Touch (Non-Setter)", lib_eng_rel["sec_ns"], "lib"),
         ("Carom %", split_half_corr(ev_lib_sc, 15), "lib"),
-        ("Libero 2nd-Touch Set-Eff", split_half_corr(ev_lib_sec, 10), "lib"),
+        ("Old Pass-Grade L-Eff (Old)", split_half_corr(ev_lib_eff, 15), "old"),
+        ("1-Step Markov FC (Old)", split_half_corr(ev_lib_std, 15), "old"),
         ("Set Delivery S-Eff (New)", split_half_corr(ev_set_eff, 15), "set"),
         ("1-Step Markov Set (Old)", split_half_corr(ev_set_std, 15), "old"),
         ("Attackable Set %", split_half_corr(ev_set_attable, 15), "set"),
@@ -962,16 +960,20 @@ def compute_role_metrics(
             "libero_qualified_n": sum(1 for r in liberos if r[4] == 1),
             "libero_primary_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[3] == 1),
             "libero_2nd_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[24] >= SECOND_TOUCH_MIN_N),
-            "mean_human_lib_delta_100": round(mean_lib_oof, 3),
+            "mean_human_lib_delta_100": lib_eng_meta["mean_threat_res_100"],
             "mean_human_set_delta_100": round(mean_set_oof, 3),
             "mean_human_spk_delta_100": round(mean_spk_oof, 3),
             "spk_sigma": round(float(np.std([e[2] for e in ev_spk_epa])) * 100.0, 2) if ev_spk_epa else 25.0,
             "set_sigma": round(float(np.std([e[2] for e in ev_set_eff])) * 100.0, 2) if ev_set_eff else 18.0,
-            "lib_sigma": round(float(np.std([e[2] for e in ev_lib_eff])) * 100.0, 2) if ev_lib_eff else 16.0,
-            "lib2_sigma": round(float(np.std([e[2] for e in ev_lib_sec])) * 100.0, 2) if ev_lib_sec else 16.0,
-            "lib2_events_human": len(ev_lib_sec),
-            "sr_sigma": round(float(np.std([e[2] for e in ev_lib_sr])) * 100.0, 2) if ev_lib_sr else 16.0,
-            "dig_sigma": round(float(np.std([e[2] for e in ev_lib_dig])) * 100.0, 2) if ev_lib_dig else 16.0,
+            "lib_sigma": lib_eng_meta["lib_opp_sigma"],
+            "lib2_sigma": lib_eng_meta["lib2_sigma"],
+            "lib2_events_human": lib_eng_meta["lib2_events_human"],
+            "sr_sigma": lib_eng_meta["sr_opp_sigma"],
+            "dig_sigma": lib_eng_meta["dig_opp_sigma"],
+            "libero_threats_n": lib_eng_meta["libero_threats_n"],
+            "libero_oaa_scale": lib_eng_meta["libero_oaa_scale"],
+            "libero_opp_shrink": lib_eng_meta["libero_opp_shrink"],
+            "mean_sec_ns_100": lib_eng_meta["mean_sec_ns_100"],
             "l_eff_vs_sideout_rapm": _corr_pair([lib_by_k[r["key"]]["l_eff"] for r in qual_lib], [float(r["side_rapm"]) for r in qual_lib]),
         },
         "pass_ladder": pass_ladder, "set_ladder": set_ladder, "rel": rel,

@@ -19,12 +19,14 @@
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
     idx: i, name: r[0], id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
-    rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_raw: r[10],
-    l_eff: (100 * r[9]) / (r[6] + 40), l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
+    rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_base: r[10],
+    l_eff: r[10], l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
     fc_share: r[14], fc_per_r: r[15], in_sys: r[16], clean: r[17], err_pct: r[18], sc_pct: r[19],
     vpm: r[20], rec_eff: r[21] ?? null, rec_n: r[22] ?? 0, blk_neut_pct: r[23] ?? 0,
     sec_n: r[24] ?? 0, sec_pct: r[25] ?? null, sec_per_r: r[26] ?? null,
-    sec_eff: r[27] ?? null, sec_atk_pct: r[28] ?? null
+    sec_eff: r[27] ?? null, sec_atk_pct: r[28] ?? null,
+    opp_n: r[29] ?? 0, cov_oaa: r[30] ?? null, rapm_adj: r[31] ?? r[10],
+    h1_scaled: r[32] ?? r[10], sr_opp_n: r[33] ?? 0, dig_opp_n: r[34] ?? 0
   })) : [];
 
   // Attach qualified role efficiency metrics onto main scatter player objects
@@ -46,7 +48,7 @@
   Object.assign(state, {
     rKM: 40, rKPrimary: false, rKUnqual: true, rKErr: true, rKDimLow: false, rKRecent: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
     rSM: 40, rSPrimary: false, rSUnqual: true, rSErr: true, rSDimLow: false, rSRecent: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
-    rLM: 40, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLRecent: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
+    rLM: (ROLES && ROLES.meta && ROLES.meta.libero_opp_shrink) || 550, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLRecent: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
   });
 
   function valCls(v) {
@@ -533,23 +535,25 @@
   function renderLiberoTab() {
     if (!hasPbp || !roleLiberos.length) return;
     const rm = ROLES.meta;
+    const oaaScale = rm.libero_oaa_scale || 2.5;
     document.getElementById("libero-sub").textContent =
-      `5-fold DataVolley pass-grade model across ${rm.libero_events_human.toLocaleString()} human cross-net first contacts (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100), plus ${(rm.lib2_events_human || 0).toLocaleString()} non-setter second touches graded on the setter-delivery model.`;
+      `5-fold phase-aware OAA + Prior-Informed Defensive RAPM across ${(rm.libero_threats_n || rm.libero_events_human).toLocaleString()} incoming threats (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100), including untouched kills/aces and ${(rm.lib2_events_human || 0).toLocaleString()} non-setter 2nd touches on a dedicated non-setter baseline.`;
 
     roleLiberos.forEach(p => {
-      const baseEff = (100 * p.sum_delta) / Math.max(1, p.fc_n + state.rLM);
+      const h1AtM = oaaScale * (100 * p.sum_delta) / Math.max(1, p.opp_n + state.rLM);
+      const baseEff = 0.5 * h1AtM + 0.5 * p.rapm_adj;
       p.l_eff = state.rLRecent ? p.rec_eff : baseEff;
-      p.l_se = (rm.lib_sigma || 16.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.fc_n) + state.rLM));
-      p.sr_se = p.sr_n > 0 ? (rm.sr_sigma || 16.0) / Math.sqrt(p.sr_n + 25) : null;
-      p.dig_se = p.dig_n > 0 ? (rm.dig_sigma || 16.0) / Math.sqrt(p.dig_n + 25) : null;
-      p.sec_se = p.sec_n > 0 ? (rm.lib2_sigma || 16.0) / Math.sqrt(p.sec_n + 25) : null;
-      p.low_conf = !p.qualified || (state.rLRecent ? p.rec_n < 15 : p.fc_n < LOW_CONF_MIN_EVENTS);
+      p.l_se = (rm.lib_sigma || 24.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.opp_n) + state.rLM));
+      p.sr_se = p.sr_opp_n > 0 ? (rm.sr_sigma || 21.0) / Math.sqrt(p.sr_opp_n + 200) : null;
+      p.dig_se = p.dig_opp_n > 0 ? (rm.dig_sigma || 26.0) / Math.sqrt(p.dig_opp_n + 250) : null;
+      p.sec_se = p.sec_n > 0 ? (rm.lib2_sigma || 21.0) / Math.sqrt(p.sec_n + 25) : null;
+      p.low_conf = !p.qualified || (state.rLRecent ? p.rec_n < 40 : p.fc_n < LOW_CONF_MIN_EVENTS);
     });
     const qList = roleLiberos.filter(p => p.qualified && p.l_eff !== null);
     const byLeff = [...qList].sort((a, b) => b.l_eff - a.l_eff);
     const bySr = [...qList].filter(p => p.sr_eff !== null).sort((a, b) => b.sr_eff - a.sr_eff);
     const byDig = [...qList].filter(p => p.dig_eff !== null).sort((a, b) => b.dig_eff - a.dig_eff);
-    const bySec = [...qList].filter(p => p.sec_pct !== null && p.sec_n >= 10).sort((a, b) => b.sec_pct - a.sec_pct);
+    const byCov = [...qList].filter(p => p.cov_oaa !== null).sort((a, b) => b.cov_oaa - a.cov_oaa);
     const primCnt = qList.filter(p => p.is_primary).length;
     // Terciles of 2nd%T split the qualified pool into defensive / balanced / distributor liberos.
     const secVals = qList.map(p => p.sec_pct).filter(v => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
@@ -560,21 +564,21 @@
         : (p.sec_pct <= secT1 ? "Defensive" : (p.sec_pct <= secT2 ? "Balanced" : "Distributor"));
     });
     renderRoleKpis("libero-kpis", [
-      byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM}${state.rLRecent ? ", 7d" : ""})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${fmt(byLeff[0].in_sys, 1)}% InSys)`, tip: "Top qualified player by DataVolley pass-grade L-Eff", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
-      bySr[0] ? { lbl: "Top serve-receive (SR-Eff)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive efficiency (m=25)", pickIdx: bySr[0].idx } : { lbl: "Top SR-Eff", val: "-", sub: "" },
-      byDig[0] ? { lbl: "Top floor dig (Dig-Eff)", val: byDig[0].name, sub: `${fmt(byDig[0].dig_eff, 2, true)} (${byDig[0].dig_n} digs)`, tip: "Top hard-dig efficiency off attacks/tips/blocks (m=25)", pickIdx: byDig[0].idx } : { lbl: "Top Dig-Eff", val: "-", sub: "" },
-      bySec[0] ? { lbl: "Top 2nd-touch share (2nd%T)", val: bySec[0].name, sub: `${fmt(bySec[0].sec_pct, 1)}% (${bySec[0].sec_n} 2nd)`, tip: "Largest share of own touches taken as the team's second contact: a distributor libero", pickIdx: bySec[0].idx } : { lbl: "Top 2nd%T", val: "-", sub: "" },
-      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary (>=35%T)`, tip: "Qualified players with >=100 non-setter rallies and >=40 first contacts" }
+      byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM}${state.rLRecent ? ", 7d" : ""})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${byLeff[0].fc_n} FC)`, tip: "Top qualified player by OAA + Two-Way + Prior-Informed Defensive RAPM", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
+      bySr[0] ? { lbl: "Top serve-receive (SR-OAA)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive Outs Above Average (reach + pass quality)", pickIdx: bySr[0].idx } : { lbl: "Top SR-OAA", val: "-", sub: "" },
+      byDig[0] ? { lbl: "Top floor dig (Dig-OAA)", val: byDig[0].name, sub: `${fmt(byDig[0].dig_eff, 2, true)} (${byDig[0].dig_n} digs)`, tip: "Top floor-dig Outs Above Average off attacks, tips, dumps, and block covers", pickIdx: byDig[0].idx } : { lbl: "Top Dig-OAA", val: "-", sub: "" },
+      byCov[0] ? { lbl: "Top coverage (Cov-OAA)", val: byCov[0].name, sub: `${fmt(byCov[0].cov_oaa, 2, true)} (${byCov[0].opp_n} opp)`, tip: "Top Saves Above Expected from preventing untouched kills and aces", pickIdx: byCov[0].idx } : { lbl: "Top Cov-OAA", val: "-", sub: "" },
+      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary liberos`, tip: "Qualified players with >=100 non-setter rallies and >=40 first contacts" }
     ], idx => { state.rLSel = idx; renderLiberoTab(); });
 
-    renderRoleLegend("r-libero-legend", "Primary libero (>=35%T)", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
+    renderRoleLegend("r-libero-legend", "Primary libero", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
     const q = state.rLSearch.trim().toLowerCase();
     const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
     const isSrDig = state.rLMode === "sr_dig";
     const isSec = state.rLMode === "second";
     const exTitle = document.getElementById("r-lib-explorer-title");
-    if (exTitle) exTitle.textContent = isSrDig ? "Libero explorer (dot size = serve-receive contacts)"
-      : (isSec ? "Libero explorer (dot size = second contacts)" : "Libero explorer (dot size = first contacts)");
+    if (exTitle) exTitle.textContent = isSrDig ? "Libero explorer (dot size = first contacts)"
+      : (isSec ? "Libero explorer (dot size = second contacts)" : "Libero explorer (dot size = defensive threats faced)");
     renderRoleScatter("r-libero-svg", "r-libero-tip", list, {
       xFn: isSrDig ? p => p.sr_eff : (isSec ? p => p.sec_pct : p => p.fc_per_r),
       yFn: isSrDig ? p => p.dig_eff : (isSec ? p => p.sec_eff : p => p.l_eff),
@@ -585,10 +589,10 @@
       isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(isSec ? p.sec_n : p.fc_n) * (isSec ? 0.85 : 0.55))),
       xDec: isSrDig || isSec ? 1 : 2,
-      xLabel: isSrDig ? "Serve-receive SR-Eff (pts / 100 SR, m=25)" : (isSec ? "Second-touch share (2nd%T of own touches)" : "First-contact workload (first contacts / rally)"),
-      yLabel: isSrDig ? "Floor hard-dig Dig-Eff (pts / 100 digs, m=25)" : (isSec ? "2nd-Eff (pts / 100 2nd, m=25)" : `True first-contact L-Eff (pts / 100 FC, m=${state.rLM})`),
+      xLabel: isSrDig ? "Serve-receive SR-OAA (pts / 100 SR threats)" : (isSec ? "Second-touch share (2nd%T of own touches)" : "First-contact workload (first contacts / rally)"),
+      yLabel: isSrDig ? "Floor hard-dig Dig-OAA (pts / 100 attack threats)" : (isSec ? "2nd-Eff (pts / 100 2nd, non-setter baseline)" : `Libero L-Eff (OAA + Def-RAPM, m=${state.rLM})`),
       selIdx: state.rLSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · L-VPM: ${fmt(p.l_vpm, 2, true)}<br/>SR-Eff: ${fmt(p.sr_eff, 2, true)}${p.sr_se !== null ? ` (±${fmt(p.sr_se, 1)})` : ""} · Dig-Eff: ${fmt(p.dig_eff, 2, true)}${p.dig_se !== null ? ` (±${fmt(p.dig_se, 1)})` : ""}<br/>2nd: ${p.sec_n} (${fmt(p.sec_per_r, 2)}/R, ${fmt(p.sec_pct, 1)}%T) · 2nd-Eff: ${fmt(p.sec_eff, 2, true)}${p.sec_se !== null ? ` (±${fmt(p.sec_se, 1)})` : ""}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · Def-RAPM: ${fmt(p.rapm_adj, 2, true)} · OAA+2nd: ${fmt(p.h1_scaled, 2, true)}<br/>SR-OAA: ${fmt(p.sr_eff, 2, true)} · Dig-OAA: ${fmt(p.dig_eff, 2, true)} · Cov-OAA: ${fmt(p.cov_oaa, 2, true)}<br/>2nd: ${p.sec_n} (${fmt(p.sec_pct, 1)}%T, ${fmt(p.sec_atk_pct, 0)}% atk) · 2nd-Eff: ${fmt(p.sec_eff, 2, true)}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · Opp: ${p.opp_n} · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
       onSelect: idx => { state.rLSel = idx; renderLiberoTab(); }
     });
 
@@ -606,13 +610,14 @@
         </div>
       </div>
       ${detailGridHtml([
-        [`SR-Eff (${p.sr_n} SR)`, fmt(p.sr_eff, 2, true), valCls(p.sr_eff)],
-        [`Dig-Eff (${p.dig_n} Digs)`, fmt(p.dig_eff, 2, true), valCls(p.dig_eff)],
-        ["L-Eff raw (m=0)", fmt(p.l_eff_raw, 2, true), valCls(p.l_eff_raw)],
+        [`SR-OAA (${p.sr_n} SR)`, fmt(p.sr_eff, 2, true), valCls(p.sr_eff)],
+        [`Dig-OAA (${p.dig_n} Digs)`, fmt(p.dig_eff, 2, true), valCls(p.dig_eff)],
+        [`Cov-OAA (${p.opp_n} Opp)`, fmt(p.cov_oaa, 2, true), valCls(p.cov_oaa)],
+        ["OAA+2nd / Def-RAPM", `${fmt(p.h1_scaled, 2, true)} / ${fmt(p.rapm_adj, 2, true)}`, valCls(p.rapm_adj)],
         ["L-VPM (/100R)", fmt(p.l_vpm, 2, true), valCls(p.l_vpm)],
         [`FC (${p.fc_n}) / FC%T`, `${fmt(p.fc_share, 1)}% (${fmt(p.fc_per_r, 2)}/R)`, ""],
         [`2nd (${p.sec_n}) / 2nd%T`, `${fmt(p.sec_pct, 1)}% (${fmt(p.sec_per_r, 2)}/R)`, ""],
-        ["2nd-Eff (m=25)", fmt(p.sec_eff, 2, true), valCls(p.sec_eff)],
+        ["2nd-Eff (Non-Set, m=25)", fmt(p.sec_eff, 2, true), valCls(p.sec_eff)],
         ["2nd attack% (of 2nd)", `${fmt(p.sec_atk_pct, 1)}%`, ""],
         ["In-System% / Clean%", `${fmt(p.in_sys, 1)}% / ${fmt(p.clean, 1)}%`, ""],
         ["Err% / Carom%", `${fmt(p.err_pct, 1)}% / ${fmt(p.sc_pct, 1)}%`, ""],
@@ -625,16 +630,16 @@
 
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
-      { k: "is_primary", lbl: "Role", left: true, tip: "Primary libero (>=35% FC touch share) vs Hybrid" },
-      { k: "l_eff", lbl: "L-Eff", tip: "Pass-grade pts/100 cross-net first contacts at shrinkage m" },
-      { k: "l_vpm", lbl: "L-VPM", tip: "First-contact value per 100 rallies (m=150)" },
-      { k: "sr_eff", lbl: "SR-Eff", tip: "Serve-Receive quality vs human baseline (m=25)" },
-      { k: "dig_eff", lbl: "Dig-Eff", tip: "Floor Hard-Dig quality off attacks/tips/blocks (m=25)" },
+      { k: "is_primary", lbl: "Role", left: true, tip: "Primary libero (>=35% non-spiker rallies or FC >= 1.3x attacks) vs Hybrid" },
+      { k: "l_eff", lbl: "L-Eff", tip: "Composite Libero rating: 50% Two-Way OAA (m) + 50% Prior-Informed Def-RAPM" },
+      { k: "sr_eff", lbl: "SR-OAA", tip: "Serve-Receive Outs Above Average (reach + phase pass quality)" },
+      { k: "dig_eff", lbl: "Dig-OAA", tip: "Floor Dig Outs Above Average (reach + dig quality off attacks/tips/dumps/blocks)" },
+      { k: "cov_oaa", lbl: "Cov-OAA", tip: "Saves Above Expected: team survival credit from preventing untouched kills/aces" },
+      { k: "rapm_adj", lbl: "L-RAPM", tip: "Opponent- and setter-adjusted non-block Defensive Survival RAPM centered on Two-Way OAA" },
       { k: "fc_n", lbl: "FC", tip: "Total cross-net non-block first contacts" },
-      { k: "fc_share", lbl: "FC%T", tip: "Share of touches that are first contacts" },
-      { k: "sec_pct", lbl: "2nd%T", tip: "Share of touches taken as the team's second contact (distributor duty)" },
+      { k: "sec_pct", lbl: "2nd%T", tip: "Share of touches taken as the team's second contact (distributor / 2nd-touch attack duty)" },
       { k: "sec_n", lbl: "2nd", tip: "Total second contacts taken as a non-setter" },
-      { k: "sec_eff", lbl: "2nd-Eff", tip: "Second-touch delivery value on the setter-delivery model (pts / 100 2nd, m=25)" },
+      { k: "sec_eff", lbl: "2nd-Eff", tip: "Second-touch delivery & attack value vs non-setter baseline (pts / 100 2nd, m=25)" },
       { k: "in_sys", lbl: "InSys%", tip: "Share of passes leading to clean attack/dump (G3)" },
       { k: "clean", lbl: "Clean%", tip: "Passes avoiding terminal error or carom; shanks are graded by outcome" },
       { k: "sc_pct", lbl: "Carom%", tip: "Carom rate on first contacts" },
@@ -647,11 +652,11 @@
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
         <td class="left">${r.is_primary ? "Primary" : "Hybrid"}</td>
         <td class="right ${valCls(r.l_eff)}"><b>${fmt(r.l_eff, 2, true)}</b></td>
-        <td class="right">${fmt(r.l_vpm, 2, true)}</td>
-        <td class="right">${fmt(r.sr_eff, 2, true)}</td>
-        <td class="right">${fmt(r.dig_eff, 2, true)}</td>
+        <td class="right ${valCls(r.sr_eff)}">${fmt(r.sr_eff, 2, true)}</td>
+        <td class="right ${valCls(r.dig_eff)}">${fmt(r.dig_eff, 2, true)}</td>
+        <td class="right ${valCls(r.cov_oaa)}">${fmt(r.cov_oaa, 2, true)}</td>
+        <td class="right ${valCls(r.rapm_adj)}">${fmt(r.rapm_adj, 2, true)}</td>
         <td class="right">${r.fc_n}</td>
-        <td class="right">${fmt(r.fc_share, 1)}%</td>
         <td class="right">${fmt(r.sec_pct, 1)}%</td>
         <td class="right">${r.sec_n}</td>
         <td class="right ${valCls(r.sec_eff)}">${fmt(r.sec_eff, 2, true)}</td>
@@ -664,8 +669,8 @@
     renderRoleHBar("r-pass-ladder-svg", ROLES.pass_ladder, 100,
       r => r[2] >= 55 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 5 ? "var(--warn)" : "var(--neg)")),
       r => `${r[2].toFixed(1)}% (${r[1]})`);
-    const libRel = ROLES.rel.filter(r => r[4] === "lib" || r[0].includes("FC"));
-    renderRoleHBar("r-lib-rel-svg", libRel, 0.9,
+    const libRel = ROLES.rel.filter(r => r[4] === "lib" || r[0].includes("FC") || r[0].includes("Old Pass-Grade"));
+    renderRoleHBar("r-lib-rel-svg", libRel, 0.95,
       r => r[4] === "lib" ? "var(--chart-1)" : "var(--chart-4)",
       r => `SB ${r[2].toFixed(3)} (n=${r[3]})`);
   }

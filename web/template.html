@@ -800,7 +800,7 @@ __APP_SIMPLE_CSS__
           <p id="libero-sub" class="muted prose">5-fold out-of-fold DataVolley pass-grade efficiency across cross-net non-block first contacts.</p>
         </div>
         <div class="seg-control" role="group" aria-label="Libero chart mode">
-          <button id="r-lib-mode-sr" type="button" class="seg-btn is-active" aria-pressed="true">SR-Eff vs Dig-Eff</button>
+          <button id="r-lib-mode-sr" type="button" class="seg-btn is-active" aria-pressed="true">SR-OAA vs Dig-OAA</button>
           <button id="r-lib-mode-load" type="button" class="seg-btn" aria-pressed="false">FC/R vs L-Eff</button>
           <button id="r-lib-mode-second" type="button" class="seg-btn" aria-pressed="false">2nd%T vs 2nd-Eff</button>
         </div>
@@ -813,12 +813,12 @@ __APP_SIMPLE_CSS__
           <div class="between">
             <h3 id="r-lib-explorer-title">Libero explorer (dot size = first contacts)</h3>
             <div class="row" style="gap:12px;">
-              <label class="row muted" title="Bayesian shrinkage pseudo-contacts for L-Eff">
+              <label class="row muted" title="Bayesian shrinkage pseudo-threats for Two-Way OAA prior in L-Eff">
                 <span>Shrinkage m:</span>
-                <b id="r-l-m-val" class="tabnum" style="color:var(--ink);">40</b>
-                <input id="r-l-m-slider" type="range" min="0" max="100" step="5" value="40" />
+                <b id="r-l-m-val" class="tabnum" style="color:var(--ink);">550</b>
+                <input id="r-l-m-slider" type="range" min="100" max="1000" step="50" value="550" />
               </label>
-              <label class="switch"><input id="r-l-primary-only" type="checkbox" /><span>Primary (&ge;35%T)</span></label>
+              <label class="switch" title="Primary libero: >=35% non-spiker rallies or FC >= 1.3x attacks"><input id="r-l-primary-only" type="checkbox" /><span>Primary liberos</span></label>
               <label class="switch"><input id="r-l-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;100 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
@@ -859,9 +859,9 @@ __APP_SIMPLE_CSS__
         <div class="panel">
           <div>
             <h3>Libero split-half reliability (Spearman-Brown SB)</h3>
-            <p class="muted prose">Pass-grade L-Eff more than doubles reliability over naive 1-step Markov EPA.</p>
+            <p class="muted prose">OAA + Defensive RAPM lifts Libero reliability past both Spiker and Setter ratings while fixing Floor Dig stability.</p>
           </div>
-          <svg id="r-lib-rel-svg" viewBox="0 0 580 190" class="chart"></svg>
+          <svg id="r-lib-rel-svg" viewBox="0 0 580 250" class="chart"></svg>
         </div>
       </div>
     </section>

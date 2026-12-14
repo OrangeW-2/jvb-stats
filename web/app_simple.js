@@ -43,20 +43,20 @@
     },
     libero: {
       label: "Libero", short: "L", advTab: "libero", color: "var(--role-libero)", ink: "var(--role-libero-ink)", src: roleLiberos,
-      eff: r => (100 * r.sum_delta) / (r.fc_n + 40),
+      eff: r => r.l_eff_base,
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Liberos ranked by first-contact pass quality on serve-receives and floor digs.",
+      desc: "Qualified Liberos ranked by phase-aware Outs Above Average (coverage + pass quality + non-spiker 2nd-touch) blended with opponent-adjusted Defensive RAPM.",
       primaryStat: r => `${fmt(r.clean, 1)}% clean passes`,
-      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} serve-receive, ${r.dig_n} digs) · ${fmt(r.in_sys, 1)}% in-system · ${fmt(r.sec_pct, 1)}% 2nd-touch`,
-      tip: "Serve-receive and floor dig reliability keeping the offense in system.",
+      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · Cov ${fmt(r.cov_oaa, 1, true)} · ${fmt(r.in_sys, 1)}% in-system · ${fmt(r.sec_pct, 1)}% 2nd-touch`,
+      tip: "Coverage, serve-receive, floor dig, and non-spiker second-touch impact.",
       sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · ${fmt(r.err_pct, 1)}% err`,
-      podiumStat: r => `${fmt(r.clean, 1)}% clean · ${fmt(r.in_sys, 1)}% in-system`,
+      podiumStat: r => `${fmt(r.clean, 1)}% clean · Cov ${fmt(r.cov_oaa, 1, true)}`,
       cols: [
-        { lbl: "Libero Eff", tip: "Pass-grade points added per 100 first contacts above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Clean %", tip: "Passes avoiding terminal errors, shanks, or caroms", val: r => fmt(r.clean, 1) + "%" },
+        { lbl: "Libero Eff", tip: "Composite OAA + Two-Way + Defensive RAPM points saved per 100 threats", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Coverage", tip: "Saves Above Expected from preventing untouched kills and aces (Cov-OAA)", val: r => fmt(r.cov_oaa, 1, true) },
         { lbl: "In-System %", tip: "Passes leading directly to a clean team attack", val: r => fmt(r.in_sys, 1) + "%" },
-        { lbl: "Serve-Rcv", tip: "Serve-receive rating relative to human baseline", val: r => fmt(r.sr_eff, 1, true) },
-        { lbl: "Floor Dig", tip: "Hard floor-dig rating off opponent attacks and tips", val: r => fmt(r.dig_eff, 1, true) }
+        { lbl: "Serve-Rcv", tip: "Serve-receive Outs Above Average (SR-OAA)", val: r => fmt(r.sr_eff, 1, true) },
+        { lbl: "Floor Dig", tip: "Floor-dig Outs Above Average off attacks, tips, dumps, and block covers (Dig-OAA)", val: r => fmt(r.dig_eff, 1, true) }
       ]
     },
     srv: {
@@ -409,7 +409,7 @@
               <span class="s-row-sub">${esc(recStr)}</span>
             </div>
           </div>
-          <span class="s-lb-col ${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</span>
+          <span class="s-lb-col is-main ${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</span>
           <span class="s-lb-col ${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</span>
           <span class="s-lb-col ${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</span>
           <div class="s-lb-metrics-mob">
