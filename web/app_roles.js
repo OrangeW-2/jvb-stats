@@ -5,16 +5,19 @@
     rallies: r[5], att: r[6], spk: r[7], tip: r[8], sum_epa: r[9], a_eff_raw: r[10],
     a_eff: (100 * r[9]) / (r[6] + 40), a_vpm: r[11], att_share: r[12], att_per_r: r[13],
     true_hit: r[14], kill_pct: r[15], err_pct: r[16], tip_pct: r[17],
-    blk_epa: r[18], blk_n: r[19], o_vpm: r[20], vpm: r[21], rec_eff: r[22] ?? null, rec_n: r[23] ?? 0
+    blk_epa: r[18], blk_n: r[19], o_vpm: r[20], vpm: r[21], rec_eff: r[22] ?? null, rec_n: r[23] ?? 0,
+    a_arch: r[24] ?? null, a_arch_se: r[25] ?? null, a_arch_lam: r[26] ?? null, a_arch_cluster: r[27] ?? -1
   })) : [];
 
   const roleSetters = ROLES ? ROLES.setters.map((r, i) => ({
     idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
     rallies: r[5], act: r[6], dumps: r[7], sum_delta: r[8], s_eff_raw: r[9],
-    s_eff: (100 * r[8]) / (r[6] + 40), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
+    s_eff_legacy: (100 * r[8]) / Math.max(1, r[6] + 40),
+    s_eff: r[26] ?? ((100 * r[8]) / Math.max(1, r[6] + 40)), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
     att_pct: r[13], err_pct: r[14], tm_hit: r[15], tm_att: r[16],
     box_ast_pct: r[17], box_ast: r[18], box_sets: r[19], vpm: r[20], dump_epa: r[21],
-    blk_epa: r[22], blk_n: r[23], rec_eff: r[24] ?? null, rec_n: r[25] ?? 0
+    blk_epa: r[22], blk_n: r[23], rec_eff: r[24] ?? null, rec_n: r[25] ?? 0,
+    s_arch: r[26] ?? null, s_arch_se: r[27] ?? null, s_arch_lam: r[28] ?? null, s_arch_cluster: r[29] ?? -1
   })) : [];
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
@@ -37,6 +40,7 @@
     const key = p.name + "::" + p.id;
     const kr = spkMap.get(key), sr = setMap.get(key), lr = libMap.get(key);
     p.a_eff = kr ? kr.a_eff : null;
+    p.a_arch = kr ? kr.a_arch : null;
     p.s_eff = sr ? sr.s_eff : null;
     p.l_eff = lr ? lr.l_eff : null;
     p.sr_eff = lr ? lr.sr_eff : null;
@@ -332,9 +336,11 @@
     const byEff = [...qList].sort((a, b) => b.a_eff - a.a_eff);
     const byAvpm = [...qList].sort((a, b) => b.a_vpm - a.a_vpm);
     const byHit = [...qList].sort((a, b) => (b.true_hit ?? -9) - (a.true_hit ?? -9));
+    const byArch = [...qList].sort((a, b) => (b.a_arch ?? -9e9) - (a.a_arch ?? -9e9));
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("spiker-kpis", [
       byEff[0] ? { lbl: `Top Spiker (A-Eff, m=${state.rKM}${state.rKRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].a_eff, 2, true)} (${byEff[0].att} att)`, tip: "Highest Bayesian-shrunk Attack EPA per 100 attempts", pickIdx: byEff[0].idx } : { lbl: "Top Spiker", val: "-", sub: "" },
+      byArch[0] ? { lbl: `Top A-Arch (K=${rm.spk_arch_k || 5})`, val: byArch[0].name, sub: `${fmt(byArch[0].a_arch, 2, true)} (${byArch[0].att} att)`, tip: "Archetype-EB predictive attack rating: 50% standardized A-Eff delta + 50% TrueHit event value, shrunk toward the player's pre-event style archetype", pickIdx: byArch[0].idx } : { lbl: "Top A-Arch", val: "-", sub: "" },
       byAvpm[0] ? { lbl: "Top volume attack (A-VPM)", val: byAvpm[0].name, sub: `${fmt(byAvpm[0].a_vpm, 2, true)} (${fmt(byAvpm[0].att_per_r, 2)}/R)`, tip: "Highest cumulative attack impact per 100 rallies", pickIdx: byAvpm[0].idx } : { lbl: "Top A-VPM", val: "-", sub: "" },
       byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmt(byHit[0].true_hit, 3)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
       { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 Spiker rallies and >=20 attacks" }
@@ -346,19 +352,22 @@
     const p = list.find(x => x.idx === state.rKSel) || list[0] || roleSpikers[state.rKSel] || roleSpikers[0];
     if (p && state.rKSel !== p.idx && list.some(x => x.idx === p.idx)) state.rKSel = p.idx;
     const isLoad = state.rKMode === "load";
+    const isArch = state.rKMode === "arch";
     renderRoleScatter("r-spiker-svg", "r-spiker-tip", list, {
-      xFn: isLoad ? p => p.att_per_r : p => p.true_hit,
-      yFn: p => p.a_eff,
-      ySeFn: p => p.a_se,
+      xFn: (isLoad || isArch) ? p => p.att_per_r : p => p.true_hit,
+      yFn: isArch ? p => p.a_arch : p => p.a_eff,
+      ySeFn: isArch ? p => p.a_arch_se : p => p.a_se,
       showErrBars: state.rKErr,
       dimLowConf: state.rKDimLow,
       isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(13, Math.sqrt(p.att) * 0.5)),
-      xDec: isLoad ? 2 : 3,
-      xLabel: isLoad ? "Attack workload (attempts / rally)" : "True hitting % ((kills - err) / att)",
-      yLabel: `A-Eff (attack EPA / 100 att, m=${state.rKM})`,
+      xDec: (isLoad || isArch) ? 2 : 3,
+      xLabel: (isLoad || isArch) ? "Attack workload (attempts / rally)" : "True hitting % ((kills - err) / att)",
+      yLabel: isArch ? `A-Arch (Archetype EB, K=${rm.spk_arch_k || 5})` : `A-Eff (attack EPA / 100 att, m=${state.rKM})`,
       selIdx: state.rKSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmt(p.true_hit, 3)}`,
+      tipHtml: p => isArch
+        ? `<b>${esc(p.name)}</b><br/>A-Arch: <b>${fmt(p.a_arch, 2, true)}</b> (±${fmt(p.a_arch_se, 1)}) · A-Eff: ${fmt(p.a_eff, 2, true)}<br/>Att: ${p.att} · λ: ${fmt(p.a_arch_lam, 2)} · Arch ${p.a_arch_cluster}`
+        : `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmt(p.true_hit, 3)}`,
       onSelect: idx => { state.rKSel = idx; renderSpikerTab(); }
     });
 
@@ -380,6 +389,8 @@
         ["Attacks (Spk / Tip)", `${p.att} (${p.spk} / ${p.tip})`, ""],
         ["Att share / Att/R", `${fmt(p.att_share, 1)}% / ${fmt(p.att_per_r, 2)}`, ""],
         ["TrueHit%", fmt(p.true_hit, 3), valCls(p.true_hit)],
+        ["A-Arch (predictive)", fmt(p.a_arch, 2, true), valCls(p.a_arch)],
+        ["A-Arch λ / cluster", `${fmt(p.a_arch_lam, 2)} / ${p.a_arch_cluster}`, ""],
         ["Kill% / Err% / Tip%", `${fmt(p.kill_pct, 1)}% / ${fmt(p.err_pct, 1)}% / ${fmt(p.tip_pct, 1)}%`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         [`Last 7d (${p.rec_n} att)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
@@ -393,6 +404,7 @@
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary spiker (>=50% of rallies) vs Hybrid" },
       { k: "a_eff", lbl: "A-Eff", tip: "Context-centered attack & tip EPA per 100 attempts above human baseline at shrinkage m" },
+      { k: "a_arch", lbl: "A-Arch", tip: "Archetype-EB predictive attack rating: 50% standardized A-Eff delta + 50% TrueHit event value, shrunk toward the player's pre-event style archetype" },
       { k: "a_vpm", lbl: "A-VPM", tip: "Attack value per 100 rallies (m=150)" },
       { k: "att", lbl: "Att", tip: "Total attack attempts (spikes + tips)" },
       { k: "att_share", lbl: "Att%T", tip: "Share of touches that are attacks" },
@@ -410,6 +422,7 @@
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
         <td class="left">${r.is_primary ? "Primary" : "Hybrid"}</td>
         <td class="right ${valCls(r.a_eff)}"><b>${fmt(r.a_eff, 2, true)}</b></td>
+        <td class="right ${valCls(r.a_arch)}">${fmt(r.a_arch, 2, true)}</td>
         <td class="right">${fmt(r.a_vpm, 2, true)}</td>
         <td class="right">${r.att}</td>
         <td class="right">${fmt(r.att_share, 1)}%</td>
@@ -427,13 +440,11 @@
     if (!hasPbp || !roleSetters.length) return;
     const rm = ROLES.meta;
     document.getElementById("setter-sub").textContent =
-      `5-fold out-of-fold set-delivery model across ${rm.setter_events_human.toLocaleString()} human setting actions in ${rm.total_rallies.toLocaleString()} rallies (mean drift ${fmt(rm.mean_human_set_delta_100, 2, true)} pts/100).`;
+      `Latent-archetype EB S-Eff: 50% standardized set-delivery delta + 50% Attackable Set% per 2nd-touch action, shrunk toward a pre-event style archetype (K=${rm.set_arch_k || 2}) across ${rm.setter_events_human.toLocaleString()} actions.`;
 
     roleSetters.forEach(p => {
-      const baseEff = (100 * p.sum_delta) / Math.max(1, p.act + state.rSM);
-      p.s_eff = state.rSRecent ? p.rec_eff : baseEff;
-      p.s_se = (rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, (state.rSRecent ? p.rec_n : p.act) + state.rSM));
-      p.low_conf = !p.qualified || (state.rSRecent ? p.rec_n < 15 : p.act < LOW_CONF_MIN_EVENTS);
+      p.s_se = p.s_arch_se ?? ((rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, p.act + 40)));
+      p.low_conf = !p.qualified || p.act < LOW_CONF_MIN_EVENTS;
     });
     const qList = roleSetters.filter(p => p.qualified && p.s_eff !== null);
     const byEff = [...qList].sort((a, b) => b.s_eff - a.s_eff);
@@ -441,7 +452,7 @@
     const byAtt = [...qList].sort((a, b) => b.att_pct - a.att_pct);
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("setter-kpis", [
-      byEff[0] ? { lbl: `Top Setter (S-Eff, m=${state.rSM}${state.rSRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by context-adjusted delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
+      byEff[0] ? { lbl: `Top Setter (S-Eff, Archetype EB, K=${rm.set_arch_k || 2})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by latent-archetype empirical-Bayes delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
       byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
       { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=100R and >=35 2nd-touch actions across designated setter sessions)" }
@@ -457,7 +468,7 @@
       ySeFn: p => p.s_se, showErrBars: state.rSErr, dimLowConf: state.rSDimLow, isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.act) * 0.65)), xDec: 2,
       xLabel: "Setting workload (2nd-touch sets + attacks / rally)",
-      yLabel: `S-Eff (pts / 100 2nd-touch acts, m=${state.rSM})`,
+      yLabel: "S-Eff (Archetype EB, legacy-scaled)",
       selIdx: state.rSSel,
       tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> (±${fmt(p.s_se, 1)}) · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
@@ -471,12 +482,14 @@
           <div class="muted">${p.is_primary ? "Primary setter" : "Secondary / spot"} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
-          <div class="muted">S-Eff (m=${state.rSM})</div>
+          <div class="muted">S-Eff (Archetype EB)</div>
           <div class="kpi-val tabnum ${valCls(p.s_eff)}">${fmt(p.s_eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.s_se, 1)}</span></div>
         </div>
       </div>
       ${detailGridHtml([
-        ["S-Eff raw (m=0)", fmt(p.s_eff_raw, 2, true), valCls(p.s_eff_raw)],
+        ["Legacy S-Eff (m=40)", fmt(p.s_eff_legacy, 2, true), valCls(p.s_eff_legacy)],
+        ["Legacy S-Eff raw (m=0)", fmt(p.s_eff_raw, 2, true), valCls(p.s_eff_raw)],
+        ["Archetype λ / cluster", `${fmt(p.s_arch_lam, 2)} / ${p.s_arch_cluster}`, ""],
         ["S-VPM (/100R)", fmt(p.s_vpm, 2, true), valCls(p.s_vpm)],
         ["Actions (2T Att)", `${p.act} (${p.dumps})`, ""],
         ["Set share / Acts/R", `${fmt(p.set_share, 1)}% / ${fmt(p.sets_per_r, 2)}`, ""],
@@ -485,7 +498,6 @@
         ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
-        [`Last 7d (${p.rec_n} act)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-s-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
@@ -495,7 +507,7 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary setter (>=50% of rallies in designated setter sessions) vs Spot" },
-      { k: "s_eff", lbl: "S-Eff", tip: "Set Delivery + 2nd-touch attack pts/100 actions at shrinkage m" },
+      { k: "s_eff", lbl: "S-Eff", tip: "Latent-archetype empirical-Bayes setter rating: 50% standardized set-delivery delta + 50% Attackable Set%, shrunk toward the player's pre-event style archetype" },
       { k: "s_vpm", lbl: "S-VPM", tip: "Setting impact per 100 rallies played (m=150)" },
       { k: "act", lbl: "Act", tip: "Total 2nd-touch set + 2nd-touch attack, tip, and dump actions" },
       { k: "dumps", lbl: "2T Att", tip: "2nd-touch setter attacks, tips, and dumps" },
@@ -690,29 +702,26 @@
   document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerTab(); });
-  document.getElementById("r-spk-mode-load").addEventListener("click", () => {
-    state.rKMode = "load";
-    const loadB = document.getElementById("r-spk-mode-load"), hitB = document.getElementById("r-spk-mode-hit");
-    loadB.classList.add("is-active"); loadB.setAttribute("aria-pressed", "true");
-    hitB.classList.remove("is-active"); hitB.setAttribute("aria-pressed", "false");
+  const setSpkMode = mode => {
+    state.rKMode = mode;
+    [["r-spk-mode-load", "load"], ["r-spk-mode-hit", "hit"], ["r-spk-mode-arch", "arch"]].forEach(([id, m]) => {
+      const b = document.getElementById(id);
+      if (!b) return;
+      b.classList.toggle("is-active", m === mode);
+      b.setAttribute("aria-pressed", m === mode ? "true" : "false");
+    });
     renderSpikerTab();
-  });
-  document.getElementById("r-spk-mode-hit").addEventListener("click", () => {
-    state.rKMode = "hit";
-    const loadB = document.getElementById("r-spk-mode-load"), hitB = document.getElementById("r-spk-mode-hit");
-    hitB.classList.add("is-active"); hitB.setAttribute("aria-pressed", "true");
-    loadB.classList.remove("is-active"); loadB.setAttribute("aria-pressed", "false");
-    renderSpikerTab();
-  });
+  };
+  document.getElementById("r-spk-mode-load").addEventListener("click", () => setSpkMode("load"));
+  document.getElementById("r-spk-mode-hit").addEventListener("click", () => setSpkMode("hit"));
+  document.getElementById("r-spk-mode-arch").addEventListener("click", () => setSpkMode("arch"));
 
-  document.getElementById("r-s-m-slider").addEventListener("input", e => { state.rSM = Number(e.target.value); document.getElementById("r-s-m-val").textContent = state.rSM; renderSetterTab(); });
   document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; renderSetterTab(); });
   const sUnqEl = document.getElementById("r-s-show-unqual");
   sUnqEl.checked = state.rSUnqual;
   sUnqEl.addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
-  document.getElementById("r-s-recent").addEventListener("change", e => { state.rSRecent = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterTab(); });
 
   document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoTab(); });

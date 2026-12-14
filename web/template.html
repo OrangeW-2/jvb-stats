@@ -678,15 +678,16 @@ __APP_SIMPLE_CSS__
       <div class="between">
         <div>
           <h2>Spiker attack efficiency and volume</h2>
-          <p class="muted prose">Context-centered attack and tip EPA per 100 attempts above human baseline (A-Eff), shrunk toward zero with Bayesian pseudo-attempts m.</p>
+          <p class="muted prose">Context-centered attack and tip EPA per 100 attempts above human baseline (A-Eff), plus A-Arch: an archetype-EB predictive rating blending standardized A-Eff delta and TrueHit toward a pre-event style prior.</p>
         </div>
         <div class="seg-control" role="group" aria-label="Spiker chart mode">
           <button id="r-spk-mode-load" type="button" class="seg-btn is-active" aria-pressed="true">Att/R vs A-Eff</button>
           <button id="r-spk-mode-hit" type="button" class="seg-btn" aria-pressed="false">TrueHit% vs A-Eff</button>
+          <button id="r-spk-mode-arch" type="button" class="seg-btn" aria-pressed="false">Att/R vs A-Arch</button>
         </div>
       </div>
 
-      <div id="spiker-kpis" class="ledger ledger-4"></div>
+      <div id="spiker-kpis" class="ledger ledger-5"></div>
 
       <div class="grid-12">
         <div class="panel col-8">
@@ -732,8 +733,8 @@ __APP_SIMPLE_CSS__
     <!-- TAB: SETTER ROLE -->
     <section id="tab-setter" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:16px;">
       <div>
-        <h2>Setter delivery and dump efficiency</h2>
-        <p id="setter-sub" class="muted prose">5-fold out-of-fold set-delivery value above context-matched human baselines.</p>
+        <h2>Setter archetype delivery efficiency</h2>
+        <p id="setter-sub" class="muted prose">Latent-archetype empirical-Bayes set-delivery rating using base-game contact telemetry.</p>
       </div>
 
       <div id="setter-kpis" class="ledger ledger-4"></div>
@@ -743,16 +744,10 @@ __APP_SIMPLE_CSS__
           <div class="between">
             <h3>Setter explorer (dot size = set actions)</h3>
             <div class="row" style="gap:12px;">
-              <label class="row muted" title="Bayesian shrinkage pseudo-actions pulling small samples toward 0">
-                <span>Shrinkage m:</span>
-                <b id="r-s-m-val" class="tabnum" style="color:var(--ink);">40</b>
-                <input id="r-s-m-slider" type="range" min="0" max="100" step="5" value="40" />
-              </label>
               <label class="switch"><input id="r-s-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
               <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;100 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
-              <label class="switch" title="Show last 7 days form"><input id="r-s-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-s-search" type="text" placeholder="Filter player..." aria-label="Filter setters" style="width:140px;" />
             </div>
           </div>
@@ -786,7 +781,7 @@ __APP_SIMPLE_CSS__
         </div>
         <div class="panel">
           <h3>Setter split-half reliability (Spearman-Brown SB)</h3>
-          <p class="muted prose">Even vs. odd rally split-half reliability comparing S-Eff against 1-step Markov and Hitter-Adjusted Ridge.</p>
+          <p class="muted prose">Even vs. odd rally split-half reliability comparing the latent-archetype EB S-Eff against the legacy delivery model and rejected alternatives.</p>
           <svg id="r-set-rel-svg" viewBox="0 0 580 190" class="chart"></svg>
         </div>
       </div>

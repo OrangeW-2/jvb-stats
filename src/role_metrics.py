@@ -10,9 +10,9 @@ from collections import Counter, defaultdict
 from typing import Any
 
 import numpy as np
-from sklearn.linear_model import Ridge
 
 import libero_metrics as lm
+import archetype_metrics as am
 
 CPU_KEY = "CPU::[CPU]"
 N_FOLDS = 5
@@ -493,46 +493,6 @@ def split_half_corr(evs: list[tuple[int, str, float]], min_each: int = 15) -> tu
     return round(r, 3), round(sb, 3), len(ks)
 
 
-def hitter_adj_ridge_split_half(
-    att_pairs: list[tuple[int, str, str, tuple[Any, ...], float]], alpha: float = 30.0
-) -> tuple[float, float, int] | None:
-    def fit_half(sub):
-        setters = sorted({e[1] for e in sub})
-        hitters = sorted({e[2] for e in sub})
-        ctxs = sorted({e[3] for e in sub})
-        si = {k: i for i, k in enumerate(setters)}
-        hi = {k: len(setters) + i for i, k in enumerate(hitters)}
-        ci = {k: len(setters) + len(hitters) + i for i, k in enumerate(ctxs)}
-        X = np.zeros((len(sub), len(setters) + len(hitters) + len(ctxs)), dtype=np.float64)
-        y = np.zeros(len(sub), dtype=np.float64)
-        for row, e in enumerate(sub):
-            X[row, si[e[1]]] = 1.0
-            X[row, hi[e[2]]] = 1.0
-            X[row, ci[e[3]]] = 1.0
-            y[row] = e[4] * 100.0
-        reg = Ridge(alpha=alpha, fit_intercept=True).fit(X, y)
-        return {s: float(reg.coef_[si[s]]) for s in setters}
-
-    even_ev = [e for e in att_pairs if e[0] % 2 == 0]
-    odd_ev = [e for e in att_pairs if e[0] % 2 == 1]
-    if len(even_ev) < 20 or len(odd_ev) < 20:
-        return None
-    ec = Counter(e[1] for e in even_ev)
-    oc = Counter(e[1] for e in odd_ev)
-    ks = [k for k in ec if ec[k] >= 15 and oc[k] >= 15]
-    if len(ks) < 3:
-        return None
-    se = fit_half(even_ev)
-    so = fit_half(odd_ev)
-    a = np.array([se[k] for k in ks], dtype=np.float64)
-    b = np.array([so[k] for k in ks], dtype=np.float64)
-    if np.std(a) < 1e-12 or np.std(b) < 1e-12:
-        return None
-    r = float(np.corrcoef(a, b)[0, 1])
-    sb = 2.0 * r / (1.0 + r) if r > -1.0 else 0.0
-    return round(r, 3), round(sb, 3), len(ks)
-
-
 def _corr_pair(xs: list[float], ys: list[float]) -> float | None:
     if len(xs) < 3:
         return None
@@ -605,6 +565,8 @@ def compute_role_metrics(
 
     ev_spk_epa: list[tuple[int, str, float]] = []
     ev_spk_hit: list[tuple[int, str, float]] = []
+    spk_arch_events: list[dict[str, Any]] = []
+    set_arch_events: list[dict[str, Any]] = []
 
     overall_pg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     overall_sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
@@ -748,6 +710,10 @@ def compute_role_metrics(
                     ev_set_eff.append((r_idx, k, delta))
                     ev_set_std.append((r_idx, k, std_epas[i]))
                     ev_set_attable.append((r_idx, k, float(is_attable)))
+                    set_arch_events.append({
+                        "key": k, "r_idx": r_idx, "delta": float(delta), "label": float(is_attable),
+                        **am.style_features(cs, i, is_rec, r.get("mode") == "5v5"),
+                    })
 
                 if kind in SPIKER_KINDS and (sess, k) in desig_spikers:
                     rem = cs[i + 1 :]
@@ -771,6 +737,21 @@ def compute_role_metrics(
                         ska["rec_d"] += delta_spk; ska["rec_n"] += 1
                     ev_spk_epa.append((r_idx, k, delta_spk))
                     ev_spk_hit.append((r_idx, k, float(is_tk - is_ae)))
+                    spk_arch_events.append({
+                        "key": k, "r_idx": r_idx, "delta": float(delta_spk), "label": float(is_tk - is_ae),
+                        **am.style_features(cs, i, is_rec, r.get("mode") == "5v5"),
+                    })
+
+    spk_arch = am.fit_archetype(spk_arch_events, "spiker")
+    set_arch = am.fit_archetype(set_arch_events, "setter")
+    spk_arch_rel = am.split_half_reliability(spk_arch_events, "spiker")
+    set_arch_rel = am.split_half_reliability(set_arch_events, "setter")
+    spk_ref = {k: 100.0 * spk_acc[k]["sum_epa"] / (spk_acc[k]["att_n"] + ROLE_EFF_SHRINK)
+               for k in spk_arch["ratings"] if spk_acc[k]["att_n"] >= 20}
+    set_ref = {k: 100.0 * set_acc[k]["sum_delta"] / (set_acc[k]["act"] + ROLE_EFF_SHRINK)
+               for k in set_arch["ratings"] if set_acc[k]["act"] >= 35}
+    spk_arch["ratings"], spk_arch["se"] = am.scale_to_reference(spk_arch["ratings"], spk_arch["se"], spk_ref)
+    set_arch["ratings"], set_arch["se"] = am.scale_to_reference(set_arch["ratings"], set_arch["se"], set_ref)
 
     lib_eng = lm.compute_libero_engine(
         rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
@@ -823,8 +804,9 @@ def compute_role_metrics(
             is_prim_s = bool((s_nr / max(1, nr)) >= 0.50)
             set_blk_epa_100r = _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2)
             rec_s_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + ROLE_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
+            s_arch = set_arch["ratings"].get(k)
             setter_items.append((
-                qual_s, s_eff,
+                qual_s, s_arch if s_arch is not None else s_eff,
                 [
                     name, sid4, mmr_idx, int(is_prim_s), int(qual_s), s_nr, act, sa["dumps"],
                     _clean_num(sa["sum_delta"], 4), _clean_num(s_eff_raw, 2), _clean_num(s_vpm, 2),
@@ -834,6 +816,8 @@ def compute_role_metrics(
                     _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
                     _clean_num(vpm, 2), _clean_num(dump_100, 2),
                     set_blk_epa_100r, p_set_blk_n[k], _clean_num(rec_s_eff, 2), sa["rec_n"],
+                    _clean_num(s_arch, 4), _clean_num(set_arch["se"].get(k), 4),
+                    _clean_num(set_arch["lambdas"].get(k), 4), set_arch["clusters"].get(k, -1),
                 ],
             ))
 
@@ -896,6 +880,7 @@ def compute_role_metrics(
             is_prim_k = bool((k_nr / max(1, nr)) >= 0.50)
             spk_blk_epa = _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2)
             rec_a_eff = (100.0 * ska["rec_d"] / (ska["rec_n"] + ROLE_EFF_SHRINK)) if ska["rec_n"] >= 5 else None
+            a_arch = spk_arch["ratings"].get(k)
             spiker_items.append((
                 qual_k, a_eff,
                 [
@@ -905,6 +890,8 @@ def compute_role_metrics(
                     _clean_num(100.0 * ska["true_kills"] / attn, 1), _clean_num(100.0 * ska["att_err"] / attn, 1),
                     _clean_num(100.0 * ska["tip_n"] / attn, 1), spk_blk_epa, p_spk_blk_n[k],
                     _clean_num(o_vpm, 2), _clean_num(vpm, 2), _clean_num(rec_a_eff, 2), ska["rec_n"],
+                    _clean_num(a_arch, 4), _clean_num(spk_arch["se"].get(k), 4),
+                    _clean_num(spk_arch["lambdas"].get(k), 4), spk_arch["clusters"].get(k, -1),
                 ],
             ))
 
@@ -922,6 +909,7 @@ def compute_role_metrics(
     rel_specs = [
         ("Spiker Attack EPA (A-Eff)", split_half_corr(ev_spk_epa, 15), "spk"),
         ("Spiker TrueHit%", split_half_corr(ev_spk_hit, 15), "spk"),
+        ("Spiker Archetype EB (New)", spk_arch_rel, "spk"),
         ("OAA + Def-RAPM L-Eff (New)", lib_eng_rel["h4"], "lib"),
         ("Two-Way OAA Prior", lib_eng_rel["h1"], "lib"),
         ("Floor Dig-OAA", lib_eng_rel["dig_oaa"], "lib"),
@@ -931,10 +919,11 @@ def compute_role_metrics(
         ("Carom %", split_half_corr(ev_lib_sc, 15), "lib"),
         ("Old Pass-Grade L-Eff (Old)", split_half_corr(ev_lib_eff, 15), "old"),
         ("1-Step Markov FC (Old)", split_half_corr(ev_lib_std, 15), "old"),
-        ("Set Delivery S-Eff (New)", split_half_corr(ev_set_eff, 15), "set"),
+        ("Setter Archetype EB (New)", set_arch_rel, "set"),
+        ("Set Delivery S-Eff (Legacy)", split_half_corr(ev_set_eff, 15), "set"),
         ("1-Step Markov Set (Old)", split_half_corr(ev_set_std, 15), "old"),
         ("Attackable Set %", split_half_corr(ev_set_attable, 15), "set"),
-        ("Hitter-Adj Ridge (Rej.)", hitter_adj_ridge_split_half(att_pairs, alpha=30.0), "rej"),
+        ("Hitter-Adj Ridge (Rej.)", am.hitter_adj_ridge_split_half(att_pairs, alpha=30.0), "rej"),
     ]
     rel = [[lbl, res[0], res[1], res[2], grp] for lbl, res, grp in rel_specs if res is not None]
 
@@ -974,6 +963,7 @@ def compute_role_metrics(
             "libero_oaa_scale": lib_eng_meta["libero_oaa_scale"],
             "libero_opp_shrink": lib_eng_meta["libero_opp_shrink"],
             "mean_sec_ns_100": lib_eng_meta["mean_sec_ns_100"],
+            "spk_arch_k": spk_arch["k"], "set_arch_k": set_arch["k"],
             "l_eff_vs_sideout_rapm": _corr_pair([lib_by_k[r["key"]]["l_eff"] for r in qual_lib], [float(r["side_rapm"]) for r in qual_lib]),
         },
         "pass_ladder": pass_ladder, "set_ladder": set_ladder, "rel": rel,

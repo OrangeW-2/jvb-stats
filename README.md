@@ -2,6 +2,12 @@
 
 Static analytics site for Just Volleyball (`4v4` and `5v5`, at most 1 CPU per team). Computes Elo, Bradley-Terry MMR, Box BPM, Markov EPA, Rally RAPM, VPM, V-WAR, and role ratings (Libero, Setter, Spiker, Server, Blocker) across Simple and Full views.
 
+Current role models:
+
+- **Setter S-Eff:** latent-archetype empirical-Bayes blend of 50% standardized set-delivery delta and 50% Attackable Set% (K=2), with a pre-event style prior. The legacy delivery rating remains visible as a secondary field.
+- **Spiker A-Eff:** existing context-centered attack EPA headline. **A-Arch** adds the archetype-EB predictive blend (K=5) as an auxiliary rating and chart/table option.
+- Both archetype ratings use 5-fold session-grouped out-of-fold event values and affine display scaling to preserve the legacy rating ranges.
+
 Live site: https://orangew-2.github.io/jvb-stats/
 
 ## Repository Structure
