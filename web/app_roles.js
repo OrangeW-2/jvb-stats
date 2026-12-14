@@ -1,7 +1,7 @@
   // ROLE METRICS (SPIKER, SETTER, LIBERO)
   const ROLES = SITE_DATA.roles || null;
   const roleSpikers = ROLES ? ROLES.spikers.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
     rallies: r[5], att: r[6], spk: r[7], tip: r[8], sum_epa: r[9], a_eff_raw: r[10],
     a_eff: (100 * r[9]) / (r[6] + 40), a_vpm: r[11], att_share: r[12], att_per_r: r[13],
     true_hit: r[14], kill_pct: r[15], err_pct: r[16], tip_pct: r[17],
@@ -9,7 +9,7 @@
   })) : [];
 
   const roleSetters = ROLES ? ROLES.setters.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
     rallies: r[5], act: r[6], dumps: r[7], sum_delta: r[8], s_eff_raw: r[9],
     s_eff: (100 * r[8]) / (r[6] + 40), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
     att_pct: r[13], err_pct: r[14], tm_hit: r[15], tm_att: r[16],
@@ -18,7 +18,7 @@
   })) : [];
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], is_primary: r[3] === 1, qualified: r[4] === 1,
     rallies: r[5], fc_n: r[6], sr_n: r[7], dig_n: r[8], sum_delta: r[9], l_eff_base: r[10],
     l_eff: r[10], l_vpm: r[11], sr_eff: r[12], dig_eff: r[13],
     fc_share: r[14], fc_per_r: r[15], in_sys: r[16], clean: r[17], err_pct: r[18], sc_pct: r[19],
@@ -46,9 +46,9 @@
   const LOW_CONF_MIN_EVENTS = 100;
 
   Object.assign(state, {
-    rKM: 40, rKPrimary: false, rKUnqual: true, rKErr: true, rKDimLow: false, rKRecent: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
-    rSM: 40, rSPrimary: false, rSUnqual: true, rSErr: true, rSDimLow: false, rSRecent: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
-    rLM: (ROLES && ROLES.meta && ROLES.meta.libero_opp_shrink) || 550, rLPrimary: false, rLUnqual: true, rLErr: true, rLDimLow: false, rLRecent: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
+    rKM: 40, rKPrimary: false, rKUnqual: false, rKErr: true, rKDimLow: false, rKRecent: false, rKMode: "load", rKSearch: "", rKSel: 0, rKSort: { key: "a_eff", dir: -1 },
+    rSM: 40, rSPrimary: false, rSUnqual: false, rSErr: true, rSDimLow: false, rSRecent: false, rSSearch: "", rSSel: 0, rSSort: { key: "s_eff", dir: -1 },
+    rLM: (ROLES && ROLES.meta && ROLES.meta.libero_opp_shrink) || 550, rLPrimary: false, rLUnqual: false, rLErr: true, rLDimLow: false, rLRecent: false, rLMode: "sr_dig", rLSearch: "", rLSel: 0, rLSort: { key: "l_eff", dir: -1 }
   });
 
   function valCls(v) {
@@ -90,7 +90,7 @@
     const tip = document.getElementById(tipId);
     if (!svg) return;
     svg.innerHTML = "";
-    const W = 640, H = 340, pad = { l: 58, r: 24, t: 20, b: 44 };
+    const W = 640, H = 340, pad = { l: 62, r: 24, t: 20, b: 44 };
     const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
 
     const valid = rows.filter(p => {
@@ -127,7 +127,7 @@
     }
 
     svg.appendChild(svgEl("text", { x: pad.l + iw / 2, y: H - 6, "text-anchor": "middle", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, cfg.xLabel));
-    svg.appendChild(svgEl("text", { x: 14, y: pad.t + ih / 2, "text-anchor": "middle", fill: "var(--ink)", "font-size": 12, "font-weight": 600, transform: `rotate(-90 14 ${pad.t + ih / 2})` }, cfg.yLabel));
+    svg.appendChild(svgEl("text", { x: 14, y: pad.t + ih / 2, "text-anchor": "middle", fill: "var(--ink)", "font-size": cfg.yLabel.length > 36 ? 11 : 12, "font-weight": 600, transform: `rotate(-90 14 ${pad.t + ih / 2})` }, cfg.yLabel));
 
     const labelPool = cfg.dimLowConf && cfg.isLowConfFn ? valid.filter(p => !cfg.isLowConfFn(p)) : valid;
     const labelIdxs = new Set((labelPool.length ? labelPool : valid).slice(0, 6).map(p => p.idx));
@@ -236,6 +236,7 @@
 
   const LADDER_LABELS = {
     D_win: "2nd-touch kill",
+    S_win: "Set win",
     S_overpass: "Set overpass",
     S_att: "Attackable set",
     D_alive: "2nd-touch attack in play",
@@ -249,6 +250,7 @@
     G2_insys_tip: "G2: In-system tip",
     G1_carom_alive: "G1: Carom alive",
     G1_oos: "G1: Out of system",
+    G2_blk_neutral: "G2: Neutral opp. block",
     G2_set_neutral: "G2: Neutral set error",
     G0_err: "G0: Direct error"
   };
@@ -341,6 +343,8 @@
     renderRoleLegend("r-spiker-legend", "Primary spiker (>=50%R)", "Secondary / spot", state.rKUnqual, state.rKDimLow);
     const q = state.rKSearch.trim().toLowerCase();
     const list = roleSpikers.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!state.rKRecent || p.a_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rKSel) || list[0] || roleSpikers[state.rKSel] || roleSpikers[0];
+    if (p && state.rKSel !== p.idx && list.some(x => x.idx === p.idx)) state.rKSel = p.idx;
     const isLoad = state.rKMode === "load";
     renderRoleScatter("r-spiker-svg", "r-spiker-tip", list, {
       xFn: isLoad ? p => p.att_per_r : p => p.true_hit,
@@ -358,7 +362,6 @@
       onSelect: idx => { state.rKSel = idx; renderSpikerTab(); }
     });
 
-    const p = roleSpikers[state.rKSel] || roleSpikers[0];
     const det = document.getElementById("r-spiker-detail");
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
@@ -388,7 +391,7 @@
 
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
-      { k: "is_primary", lbl: "Role", left: true, tip: "Primary spiker (>=25% of touches) vs Hybrid" },
+      { k: "is_primary", lbl: "Role", left: true, tip: "Primary spiker (>=50% of rallies) vs Hybrid" },
       { k: "a_eff", lbl: "A-Eff", tip: "Context-centered attack & tip EPA per 100 attempts above human baseline at shrinkage m" },
       { k: "a_vpm", lbl: "A-VPM", tip: "Attack value per 100 rallies (m=150)" },
       { k: "att", lbl: "Att", tip: "Total attack attempts (spikes + tips)" },
@@ -447,6 +450,8 @@
     renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
     const q = state.rSSearch.trim().toLowerCase();
     const list = roleSetters.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!state.rSRecent || p.s_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rSSel) || list[0] || roleSetters[state.rSSel] || roleSetters[0];
+    if (p && state.rSSel !== p.idx && list.some(x => x.idx === p.idx)) state.rSSel = p.idx;
     renderRoleScatter("r-setter-svg", "r-setter-tip", list, {
       xFn: p => p.sets_per_r, yFn: p => p.s_eff,
       ySeFn: p => p.s_se, showErrBars: state.rSErr, dimLowConf: state.rSDimLow, isLowConfFn: p => p.low_conf,
@@ -458,7 +463,6 @@
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
     });
 
-    const p = roleSetters[state.rSSel] || roleSetters[0];
     const det = document.getElementById("r-setter-detail");
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
@@ -482,7 +486,7 @@
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
         [`Last 7d (${p.rec_n} act)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
-        ["Overall VPM", fmt(p.vpm, 1, true), valCls(p.vpm)]
+        ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
       ${p.mmr_idx >= 0 ? `<button id="r-s-open-prof" type="button" class="btn btn-sm btn-primary" style="margin-top:auto;">Open full profile</button>` : ""}`;
     const btn = document.getElementById("r-s-open-prof");
@@ -525,7 +529,7 @@
     renderRoleHBar("r-set-ladder-svg", ROLES.set_ladder, 100,
       r => r[2] >= 56 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 0 ? "var(--warn)" : "var(--neg)")),
       r => `${r[2].toFixed(1)}% (${r[1]})`);
-    const setRel = ROLES.rel.filter(r => r[4] === "set" || r[4] === "rej" || r[0].includes("Set"));
+    const setRel = ROLES.rel.filter(r => r[4] === "set" || r[4] === "rej" || (r[4] === "old" && r[0].includes("Set")));
     renderRoleHBar("r-set-rel-svg", setRel, 0.9,
       r => r[4] === "set" ? "var(--chart-1)" : (r[4] === "old" ? "var(--chart-4)" : "var(--neg)"),
       r => `SB ${r[2].toFixed(3)} (n=${r[3]})`);
@@ -574,6 +578,8 @@
     renderRoleLegend("r-libero-legend", "Primary libero", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
     const q = state.rLSearch.trim().toLowerCase();
     const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rLSel) || list[0] || roleLiberos[state.rLSel] || roleLiberos[0];
+    if (p && state.rLSel !== p.idx && list.some(x => x.idx === p.idx)) state.rLSel = p.idx;
     const isSrDig = state.rLMode === "sr_dig";
     const isSec = state.rLMode === "second";
     const exTitle = document.getElementById("r-lib-explorer-title");
@@ -590,13 +596,12 @@
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(isSec ? p.sec_n : p.fc_n) * (isSec ? 0.85 : 0.55))),
       xDec: isSrDig || isSec ? 1 : 2,
       xLabel: isSrDig ? "Serve-receive SR-OAA (pts / 100 SR threats)" : (isSec ? "Second-touch share (2nd%T of own touches)" : "First-contact workload (first contacts / rally)"),
-      yLabel: isSrDig ? "Floor hard-dig Dig-OAA (pts / 100 attack threats)" : (isSec ? "2nd-Eff (pts / 100 2nd, non-setter baseline)" : `Libero L-Eff (OAA + Def-RAPM, m=${state.rLM})`),
+      yLabel: isSrDig ? "Floor Dig-OAA (pts / 100 attack threats)" : (isSec ? "2nd-Eff (pts / 100 2nd, non-setter baseline)" : `Libero L-Eff (OAA + Def-RAPM, m=${state.rLM})`),
       selIdx: state.rLSel,
       tipHtml: p => `<b>${esc(p.name)}</b><br/>L-Eff: <b>${fmt(p.l_eff, 2, true)}</b> (±${fmt(p.l_se, 1)}) · Def-RAPM: ${fmt(p.rapm_adj, 2, true)} · OAA+2nd: ${fmt(p.h1_scaled, 2, true)}<br/>SR-OAA: ${fmt(p.sr_eff, 2, true)} · Dig-OAA: ${fmt(p.dig_eff, 2, true)} · Cov-OAA: ${fmt(p.cov_oaa, 2, true)}<br/>2nd: ${p.sec_n} (${fmt(p.sec_pct, 1)}%T, ${fmt(p.sec_atk_pct, 0)}% atk) · 2nd-Eff: ${fmt(p.sec_eff, 2, true)}<br/>FC: ${p.fc_n} (${fmt(p.fc_per_r, 2)}/R) · Opp: ${p.opp_n} · InSys: ${fmt(p.in_sys, 1)}% · VPM: ${fmt(p.vpm, 2, true)}`,
       onSelect: idx => { state.rLSel = idx; renderLiberoTab(); }
     });
 
-    const p = roleLiberos[state.rLSel] || roleLiberos[0];
     const det = document.getElementById("r-libero-detail");
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
@@ -678,7 +683,9 @@
   // Event wiring for Spiker / Setter / Libero tabs
   document.getElementById("r-k-m-slider").addEventListener("input", e => { state.rKM = Number(e.target.value); document.getElementById("r-k-m-val").textContent = state.rKM; renderSpikerTab(); });
   document.getElementById("r-k-primary-only").addEventListener("change", e => { state.rKPrimary = e.target.checked; renderSpikerTab(); });
-  document.getElementById("r-k-show-unqual").addEventListener("change", e => { state.rKUnqual = e.target.checked; renderSpikerTab(); });
+  const kUnqEl = document.getElementById("r-k-show-unqual");
+  kUnqEl.checked = state.rKUnqual;
+  kUnqEl.addEventListener("change", e => { state.rKUnqual = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-err-bars").addEventListener("change", e => { state.rKErr = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; renderSpikerTab(); });
@@ -700,7 +707,9 @@
 
   document.getElementById("r-s-m-slider").addEventListener("input", e => { state.rSM = Number(e.target.value); document.getElementById("r-s-m-val").textContent = state.rSM; renderSetterTab(); });
   document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; renderSetterTab(); });
-  document.getElementById("r-s-show-unqual").addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
+  const sUnqEl = document.getElementById("r-s-show-unqual");
+  sUnqEl.checked = state.rSUnqual;
+  sUnqEl.addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-recent").addEventListener("change", e => { state.rSRecent = e.target.checked; renderSetterTab(); });
@@ -708,7 +717,9 @@
 
   document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoTab(); });
   document.getElementById("r-l-primary-only").addEventListener("change", e => { state.rLPrimary = e.target.checked; renderLiberoTab(); });
-  document.getElementById("r-l-show-unqual").addEventListener("change", e => { state.rLUnqual = e.target.checked; renderLiberoTab(); });
+  const lUnqEl = document.getElementById("r-l-show-unqual");
+  lUnqEl.checked = state.rLUnqual;
+  lUnqEl.addEventListener("change", e => { state.rLUnqual = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-err-bars").addEventListener("change", e => { state.rLErr = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; renderLiberoTab(); });

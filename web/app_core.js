@@ -16,15 +16,23 @@
     document.documentElement.setAttribute("data-theme", nxt);
     localStorage.setItem("jv_theme", nxt);
     syncThemeBtn();
-    renderActiveTab();
+    if (state.viewMode === "simple" && typeof renderSimpleActiveTab === "function") renderSimpleActiveTab();
+    else renderActiveTab();
   });
 
   const ARCH_NAMES = ["Elite Both", "Pure Efficiency", "Effective Anchor", "Developing", "Box-Only (<100R)"];
   const ARCH_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
 
+  const INVIS_NAME_RE = /[\u0000-\u001F\u007F-\u009F\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g;
+  function safeName(name, id) {
+    const raw = String(name ?? "");
+    const vis = raw.replace(INVIS_NAME_RE, "").trim();
+    return vis ? raw.trim() : (id ? "Unnamed (" + id + ")" : "Unnamed");
+  }
+
   // Unpack mmr_players: [name, sid4, bt_mmr, elo_mmr, gp, w, l, bt_se, official_rk]
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => ({
-    idx: i, rank: i + 1, name: r[0], id: r[1], bt_mmr: r[2], elo_mmr: r[3],
+    idx: i, rank: i + 1, name: safeName(r[0], r[1]), id: r[1], bt_mmr: r[2], elo_mmr: r[3],
     gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
     official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
     win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
@@ -83,7 +91,7 @@
 
   // Unpack pbp_players
   const players = SITE_DATA.pbp_players.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
     vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7],
     epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
     usage: r[11], true_hit: r[12], att: r[13], true_ace: r[14], srv_err: r[15], shank: r[16],
@@ -205,18 +213,20 @@
     });
   }
 
-  function switchTab(tabName) {
+  function switchTab(tabName, opts = {}) {
     state.tab = tabName;
     document.querySelectorAll("#nav-tabs-advanced .tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tabName ? "true" : "false"));
     document.querySelectorAll("#advanced-root .tab-panel").forEach(p => p.classList.add("hidden"));
     document.getElementById("tab-" + state.tab).classList.remove("hidden");
     renderActiveTab();
+    if (!opts.keepScroll && state.viewMode === "advanced") window.scrollTo(0, 0);
+    if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: !opts.replaceUrl });
   }
   document.querySelectorAll("#nav-tabs-advanced .tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 
-  function openPlayerProfile(mmrIdx) {
+  function openPlayerProfile(mmrIdx, opts = {}) {
     if (mmrIdx < 0 || mmrIdx >= mmrPlayers.length) return;
-    if (state.viewMode === "simple" && typeof openSimplePlayer === "function") { openSimplePlayer(mmrIdx); return; }
+    if (state.viewMode === "simple" && typeof openSimplePlayer === "function") { openSimplePlayer(mmrIdx, opts); return; }
     state.profileIdx = mmrIdx;
     const pl = mmrPlayers[mmrIdx];
     state.profSelectedGame = Math.max(0, pl.timeline.length - 1);
@@ -227,7 +237,7 @@
     state.minShared = hasMulti ? 2 : 1;
     document.getElementById("min-shared").value = state.minShared;
     document.getElementById("min-shared-val").textContent = state.minShared;
-    switchTab("profile");
+    switchTab("profile", opts);
   }
 
   // SANDBOX RECOMPUTE
@@ -744,7 +754,7 @@
       const b = document.createElement("button");
       b.type = "button";
       b.className = "quick-link"; b.textContent = "vs " + p.name;
-      b.onclick = () => { state.cmpB = idx; cmpB.value = idx; renderCompare(); };
+      b.onclick = () => { state.cmpB = idx; cmpB.value = idx; renderCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); };
       chipsEl.appendChild(b);
     });
   } else {
@@ -801,20 +811,29 @@
     svg.appendChild(svgEl("text", { x: 230, y: 326, fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, pB.name));
 
     const metrics = [
-      { lbl: "VPM (Pts/100R)", k: "vpm", d: 2, plus: true, min: -20, max: 32 },
-      { lbl: "O-VPM", k: "o_vpm", d: 2, plus: true, min: -12, max: 25 },
-      { lbl: "D-VPM", k: "d_vpm", d: 2, plus: true, min: -12, max: 14 },
-      { lbl: "V-Eff (EPA/100T)", k: "v_eff", d: 2, plus: true, min: -10, max: 8 },
-      { lbl: "Rally RAPM", k: "rapm", d: 2, plus: true, min: -18, max: 42 },
-      { lbl: "Usage (Touches/R)", k: "usage", d: 2, plus: false, min: 0.3, max: 1.1 },
-      { lbl: "True Hitting %", k: "true_hit", d: 3, plus: false, min: -0.35, max: 0.8 },
-      { lbl: "True Ace %", k: "true_ace", d: 1, plus: false, min: 0, max: 48 },
-      { lbl: "BT MMR", k: "bt_mmr", d: 1, plus: false, min: 1400, max: 1960 },
-      { lbl: "V-WAR", k: "v_war", d: 2, plus: true, min: -0.3, max: 18 }
+      { lbl: "VPM (Pts/100R)", k: "vpm", d: 2, plus: true },
+      { lbl: "O-VPM", k: "o_vpm", d: 2, plus: true },
+      { lbl: "D-VPM", k: "d_vpm", d: 2, plus: true },
+      { lbl: "V-Eff (EPA/100T)", k: "v_eff", d: 2, plus: true },
+      { lbl: "Rally RAPM", k: "rapm", d: 2, plus: true },
+      { lbl: "Usage (Touches/R)", k: "usage", d: 2, plus: false },
+      { lbl: "True Hitting %", k: "true_hit", d: 3, plus: false },
+      { lbl: "True Ace %", k: "true_ace", d: 1, plus: false },
+      { lbl: "BT MMR", k: "bt_mmr", d: 1, plus: false },
+      { lbl: "V-WAR", k: "v_war", d: 2, plus: true }
     ];
-    const norm = (v, mn, mx) => (v === null || v === undefined) ? 0 : Math.max(0, Math.min(100, (100 * (v - mn)) / (mx - mn)));
+    const boundsFor = (k, va, vb) => {
+      let mn = Infinity, mx = -Infinity;
+      for (const q of qualPlayers) { const v = q[k]; if (v !== null && v !== undefined && Number.isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+      for (const v of [va, vb]) { if (v !== null && v !== undefined && Number.isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+      if (!Number.isFinite(mn) || !Number.isFinite(mx)) return [0, 1];
+      const pad = mx > mn ? (mx - mn) * 0.04 : Math.max(1, Math.abs(mx) * 0.1);
+      return [mn - pad, mx + pad];
+    };
+    const norm = (v, mn, mx) => (v === null || v === undefined || !Number.isFinite(v)) ? 0 : Math.max(0, Math.min(100, (100 * (v - mn)) / (mx - mn)));
     document.getElementById("cmp-bars").innerHTML = metrics.map(m => {
       const va = pA[m.k], vb = pB[m.k];
+      const [mn, mx] = boundsFor(m.k, va, vb);
       const aWins = va !== null && vb !== null && va > vb;
       const bWins = va !== null && vb !== null && vb > va;
       return `<div>
@@ -827,8 +846,8 @@
           </span>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;">
-          <div class="bar-track" style="display:flex;justify-content:flex-end;"><div class="bar-fill" style="width:${norm(va, m.min, m.max)}%;background:var(--chart-1);opacity:${aWins ? 1 : 0.65};"></div></div>
-          <div class="bar-track"><div class="bar-fill" style="width:${norm(vb, m.min, m.max)}%;background:var(--chart-2);opacity:${bWins ? 1 : 0.65};"></div></div>
+          <div class="bar-track" style="display:flex;justify-content:flex-end;"><div class="bar-fill" style="width:${norm(va, mn, mx)}%;background:var(--chart-1);opacity:${aWins ? 1 : 0.65};"></div></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${norm(vb, mn, mx)}%;background:var(--chart-2);opacity:${bWins ? 1 : 0.65};"></div></div>
         </div>
       </div>`;
     }).join("");
@@ -884,6 +903,7 @@
         const idx = Number(tr.dataset.pidx);
         if (e.shiftKey) { state.cmpA = idx; cmpA.value = idx; } else { state.cmpB = idx; cmpB.value = idx; }
         renderCompare();
+        if (typeof syncUrlState === "function") syncUrlState({ push: false });
       }));
     } else {
       hint.textContent = "Click any column header to sort. Click any player row to open their Elo history and matchup profile.";
@@ -931,11 +951,12 @@
     }));
   }
 
-  cmpA.addEventListener("change", e => { state.cmpA = Number(e.target.value); renderCompare(); });
-  cmpB.addEventListener("change", e => { state.cmpB = Number(e.target.value); renderCompare(); });
+  cmpA.addEventListener("change", e => { state.cmpA = Number(e.target.value); renderCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); });
+  cmpB.addEventListener("change", e => { state.cmpB = Number(e.target.value); renderCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); });
   document.getElementById("cmp-swap").addEventListener("click", () => {
     const tmp = state.cmpA; state.cmpA = state.cmpB; state.cmpB = tmp;
     cmpA.value = state.cmpA; cmpB.value = state.cmpB; renderCompare();
+    if (typeof syncUrlState === "function") syncUrlState({ push: false });
   });
   document.getElementById("tbl-mode-eff").addEventListener("click", () => {
     state.tblMode = "eff"; state.tblSort = { key: "vpm", dir: -1 };

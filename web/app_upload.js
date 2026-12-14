@@ -644,6 +644,47 @@
   const modalBody = document.getElementById("upload-modal-body");
   if (!uploadModal || !modalBody) return;
 
+  const escHtml = s => typeof esc === "function"
+    ? esc(s)
+    : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const cleanContribName = (n, id) => typeof safeName === "function"
+    ? safeName(n, id)
+    : (String(n || "").trim() || (id ? `Unnamed (${id})` : "Unnamed"));
+  const fmtContribDate = iso => {
+    const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return "";
+    const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1];
+    return mo ? `${mo} ${Number(m[3])}` : m[0];
+  };
+  function renderRecentUploadsHtml() {
+    const raw = (typeof SITE_DATA !== "undefined" && SITE_DATA && SITE_DATA.meta && Array.isArray(SITE_DATA.meta.recent_uploads))
+      ? SITE_DATA.meta.recent_uploads : [];
+    if (!raw.length) return "";
+    const byPlayer = new Map();
+    for (const u of raw) {
+      if (!u || typeof u !== "object") continue;
+      const sid4 = u.sid4 ? String(u.sid4) : "";
+      const name = cleanContribName(u.name, sid4);
+      const at = String(u.at || "");
+      const key = `${name}::${sid4}`;
+      const cur = byPlayer.get(key);
+      if (!cur) byPlayer.set(key, { name, sid4, at, count: 1 });
+      else {
+        cur.count++;
+        if (at > cur.at) cur.at = at;
+      }
+    }
+    const items = [...byPlayer.values()].sort((a, b) => b.at.localeCompare(a.at) || b.count - a.count).slice(0, 8);
+    if (!items.length) return "";
+    const pills = items.map(it => {
+      const dt = fmtContribDate(it.at);
+      const tag = it.count > 1 ? `(${it.count})` : (dt ? `· ${dt}` : "");
+      const tip = `${it.name}${it.sid4 ? " " + it.sid4 : ""} · ${it.count} upload${it.count === 1 ? "" : "s"}${dt ? `, latest ${dt}` : ""}`;
+      return `<span class="upload-contrib-pill" title="${escHtml(tip)}"><b>${escHtml(it.name)}</b>${tag ? ` <span class="muted">${escHtml(tag)}</span>` : ""}</span>`;
+    }).join("");
+    return `<div class="upload-contribs"><div class="muted" style="font-size:var(--text-sm);margin-bottom:6px;">Recent contributors (${byPlayer.size})</div><div class="row" style="gap:6px;flex-wrap:wrap;">${pills}</div></div>`;
+  }
+
   modalBody.innerHTML = `
     <div class="upload-step">
       <strong>Upload from your Just Volleyball folder</strong>
@@ -659,6 +700,7 @@
       <span class="muted">No chat logs, Steam tokens, settings, or 3D pose frames leave your PC.</span>
     </label>
     <div id="upload-status" class="upload-status hidden" aria-live="polite"></div>
+    ${renderRecentUploadsHtml()}
     <details class="upload-alt">
       <summary>Or use the offline collector script (.bat / .zip)</summary>
       <div class="upload-alt-body">

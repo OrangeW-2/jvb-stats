@@ -326,7 +326,7 @@ __APP_SIMPLE_CSS__
           <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">advanced</button>
         </div>
         <button id="open-upload" type="button" class="btn btn-sm" title="Upload match data">upload data</button>
-        <button id="open-glossary" type="button" class="btn btn-sm hidden" title="Open searchable metric glossary">glossary</button>
+        <button id="open-glossary" type="button" class="btn btn-sm" title="Open searchable metric glossary">glossary</button>
         <button id="theme-toggle" type="button" class="btn btn-sm" title="Switch color theme" aria-label="Switch color theme"></button>
       </div>
     </div>
@@ -372,7 +372,7 @@ __APP_SIMPLE_CSS__
           </div>
           <div class="col-5" style="display:flex;flex-direction:column;gap:16px;">
             <div class="panel"><h2>top 3 by role</h2><div id="s-skill-leaders" class="s-podium-list"></div></div>
-            <div class="panel"><h2>recent matches</h2><div id="s-recent-matches" class="s-sb-list"></div></div>
+            <div class="panel"><h2>recent matches</h2><div id="s-recent-matches" class="s-sb-list"></div><div id="s-recent-more-wrap"></div></div>
           </div>
         </div>
         <div id="s-home-upsell"></div>
@@ -699,7 +699,7 @@ __APP_SIMPLE_CSS__
                 <input id="r-k-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
               <label class="switch"><input id="r-k-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
-              <label class="switch"><input id="r-k-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-k-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-k-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 attacks or &lt;100 rallies)"><input id="r-k-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-k-recent" type="checkbox" /><span>Last 7d</span></label>
@@ -749,7 +749,7 @@ __APP_SIMPLE_CSS__
                 <input id="r-s-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
               <label class="switch"><input id="r-s-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
-              <label class="switch"><input id="r-s-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;100 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-s-recent" type="checkbox" /><span>Last 7d</span></label>
@@ -819,7 +819,7 @@ __APP_SIMPLE_CSS__
                 <input id="r-l-m-slider" type="range" min="100" max="1000" step="50" value="550" />
               </label>
               <label class="switch" title="Primary libero: >=35% non-spiker rallies or FC >= 1.3x attacks"><input id="r-l-primary-only" type="checkbox" /><span>Primary liberos</span></label>
-              <label class="switch"><input id="r-l-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-l-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;100 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-l-recent" type="checkbox" /><span>Last 7d</span></label>
@@ -891,7 +891,7 @@ __APP_SIMPLE_CSS__
                 <b id="r-spec-m-val" class="tabnum" style="color:var(--ink);">40</b>
                 <input id="r-spec-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
-              <label class="switch"><input id="r-spec-show-unqual" type="checkbox" checked /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-spec-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-spec-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence sample sizes"><input id="r-spec-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-spec-recent" type="checkbox" /><span>Last 7d</span></label>
@@ -953,6 +953,17 @@ __APP_SIMPLE_CSS__
         <button id="close-upload" type="button" class="btn btn-sm">Close</button>
       </div>
       <div id="upload-modal-body" class="upload-body"></div>
+    </div>
+  </div>
+
+  <!-- Match Recap Modal -->
+  <div id="match-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="match-modal-title">
+    <div class="modal-box" style="max-width:680px;">
+      <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
+        <h2 id="match-modal-title">match recap</h2>
+        <button id="close-match-modal" type="button" class="btn btn-sm">close</button>
+      </div>
+      <div id="match-modal-body" class="upload-body"></div>
     </div>
   </div>
 

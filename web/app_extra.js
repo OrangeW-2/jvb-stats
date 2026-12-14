@@ -3,14 +3,14 @@
   const MATCH_GRADES = SITE_DATA.match_grades || {};
 
   const specServers = SPEC ? SPEC.servers.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
     n: r[5], jmp_n: r[6], flt_n: r[7], sum_d: r[8], eff_raw: r[9], sp_vpm: r[10],
     ace_pct: r[11], err_pct: r[12], opp_g3_pct: r[13], flt_pct: r[14], vpm: r[15],
     rec_eff: r[16], rec_n: r[17], jmp_eff: r[18], flt_eff: r[19], is_primary: (r[14] ?? 0) < 50
   })) : [];
 
   const specBlockers = SPEC ? SPEC.blockers.map((r, i) => ({
-    idx: i, name: r[0], id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
+    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
     n: r[5], stuff_n: r[6], inplay_n: r[7], err_n: r[8], sum_d: r[9], eff_raw: r[10],
     blk_vpm: r[11], stuff_pct: r[12], inplay_pct: r[13], err_pct: r[14], blk_epa_r: r[15],
     vpm: r[16], rec_eff: r[17], rec_n: r[18], srv_rapm: r[19] ?? null, is_primary: (r[12] ?? 0) >= 35
@@ -26,7 +26,7 @@
   });
 
   Object.assign(state, {
-    specMode: "srv", specM: 40, specUnqual: true, specErr: true, specDimLow: false, specRecent: false,
+    specMode: "srv", specMSrv: 40, specMBlk: 25, specUnqual: false, specErr: true, specDimLow: false, specRecent: false,
     specSearch: "", specSelSrv: 0, specSelBlk: 0,
     specSortSrv: { key: "eff", dir: -1 }, specSortBlk: { key: "eff", dir: -1 }
   });
@@ -35,7 +35,11 @@
     if (!hasPbp || !SPEC) return;
     const sm = SPEC.meta;
     const isSrv = state.specMode === "srv";
-    const mS = state.specM;
+    const mS = isSrv ? state.specMSrv : state.specMBlk;
+    const mSld = document.getElementById("r-spec-m-slider");
+    const mVal = document.getElementById("r-spec-m-val");
+    if (mSld) mSld.value = String(mS);
+    if (mVal) mVal.textContent = String(mS);
     const rows = isSrv ? specServers : specBlockers;
     if (!rows.length) return;
     const sig = isSrv ? (sm.srv_sigma || 20) : (sm.blk_sigma || 30);
@@ -59,8 +63,8 @@
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
     document.getElementById("r-spec-tbl-note").textContent = isSrv
-      ? "Eligibility: >=20 serves (>=25 serves & >=100R qualified). Teal = Jump server, Green = Float-heavy (>=50%)."
-      : "Eligibility: >=10 blocks (>=15 blocks & >=100R qualified). Teal = >=35% stuff rate.";
+      ? "Eligibility: >=20 serves (>=25 serves & >=100R qualified). Blue = Jump server, Orange = Float-heavy (>=50%)."
+      : "Eligibility: >=10 blocks (>=15 blocks & >=100R qualified). Blue = >=35% stuff rate.";
 
     const secondCard = isSrv
       ? (() => {
@@ -92,7 +96,12 @@
     renderRoleLegend("r-spec-legend", isSrv ? "Jump-heavy (<50% float)" : "High stuff (>=35%)", isSrv ? "Float-heavy (>=50%)" : "Touch / control (<35%)", state.specUnqual, state.specDimLow);
     const q = state.specSearch.trim().toLowerCase();
     const list = rows.filter(p => (state.specUnqual || p.qualified) && (!state.specRecent || p.eff !== null) && (!q || p.name.toLowerCase().includes(q)));
-    const selIdx = isSrv ? state.specSelSrv : state.specSelBlk;
+    let selIdx = isSrv ? state.specSelSrv : state.specSelBlk;
+    const p = list.find(x => x.idx === selIdx) || list[0] || rows[selIdx] || rows[0];
+    if (p && selIdx !== p.idx && list.some(x => x.idx === p.idx)) {
+      selIdx = p.idx;
+      if (isSrv) state.specSelSrv = selIdx; else state.specSelBlk = selIdx;
+    }
 
     renderRoleScatter("r-spec-svg", "r-spec-tip", list, {
       xFn: p => p.per_r, yFn: p => p.eff, ySeFn: p => p.se,
@@ -107,7 +116,6 @@
       onSelect: pickSel
     });
 
-    const p = rows[selIdx] || rows[0];
     document.getElementById("r-spec-detail").innerHTML = `
       <div class="between" style="padding-bottom:6px;">
         <div>
@@ -212,8 +220,15 @@
     sB.classList.remove("is-active"); sB.setAttribute("aria-pressed", "false");
     renderSpecialistsTab();
   });
-  document.getElementById("r-spec-m-slider").addEventListener("input", e => { state.specM = Number(e.target.value); document.getElementById("r-spec-m-val").textContent = state.specM; renderSpecialistsTab(); });
-  document.getElementById("r-spec-show-unqual").addEventListener("change", e => { state.specUnqual = e.target.checked; renderSpecialistsTab(); });
+  document.getElementById("r-spec-m-slider").addEventListener("input", e => {
+    const v = Number(e.target.value);
+    if (state.specMode === "srv") state.specMSrv = v; else state.specMBlk = v;
+    document.getElementById("r-spec-m-val").textContent = v;
+    renderSpecialistsTab();
+  });
+  const specUnqEl = document.getElementById("r-spec-show-unqual");
+  specUnqEl.checked = state.specUnqual;
+  specUnqEl.addEventListener("change", e => { state.specUnqual = e.target.checked; renderSpecialistsTab(); });
   document.getElementById("r-spec-err-bars").addEventListener("change", e => { state.specErr = e.target.checked; renderSpecialistsTab(); });
   document.getElementById("r-spec-dim-low").addEventListener("change", e => { state.specDimLow = e.target.checked; renderSpecialistsTab(); });
   document.getElementById("r-spec-recent").addEventListener("change", e => { state.specRecent = e.target.checked; renderSpecialistsTab(); });
@@ -260,7 +275,7 @@
           <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
           <tbody>${rows.map(r => `
             <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}">
-              <td class="left"><b>${esc(r[0])}</b></td>
+              <td class="left"><b>${esc(safeName(r[0], ""))}</b></td>
               <td class="left muted">${r[2] === 0 ? "A" : "B"}</td>
               <td class="right">${r[3]}</td>
               <td class="right ${valCls(r[4])}"><b>${fmt(r[4], 2, true)}</b></td>

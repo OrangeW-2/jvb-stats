@@ -35,7 +35,7 @@
       g.opps.forEach(x => {
         if (x < 0 || seenO.has(x)) return; seenO.add(x);
         const rec = ensure(x);
-        if (g.won) rec.vl++; else rec.vw++;
+        if (g.won) rec.vw++; else rec.vl++;
       });
     });
     return [...agg.values()].map(d => ({ ...d, withTot: d.ww + d.wl, vsTot: d.vw + d.vl, shared: d.ww + d.wl + d.vw + d.vl }));
@@ -166,8 +166,17 @@
     });
 
     if (tl.length > 1) {
-      svg.appendChild(svgEl("text", { x: sx(peakG.gno), y: Math.max(pad.t + 12, sy(peakG.elo) - 10), "text-anchor": peakG.gno > tl.length * 0.8 ? "end" : "middle", fill: "var(--pos)", "font-size": 12, "font-weight": 600 }, `Peak ${peakG.elo.toFixed(1)} (#${peakG.gno})`));
-      if (lowG.gno !== peakG.gno) svg.appendChild(svgEl("text", { x: sx(lowG.gno), y: Math.min(H - 22, sy(lowG.elo) + 18), "text-anchor": lowG.gno > tl.length * 0.8 ? "end" : "middle", fill: "var(--neg)", "font-size": 12, "font-weight": 600 }, `Low ${lowG.elo.toFixed(1)} (#${lowG.gno})`));
+      const placeTag = (g, dy, col, txt) => {
+        const anchor = g.gno <= tl.length * 0.15 ? "start" : (g.gno >= tl.length * 0.85 ? "end" : "middle");
+        const x = anchor === "start" ? Math.max(pad.l + 4, sx(g.gno)) : (anchor === "end" ? Math.min(pad.l + pw - 4, sx(g.gno)) : sx(g.gno));
+        const y = Math.max(pad.t + 12, Math.min(pad.t + ph - 6, sy(g.elo) + dy));
+        svg.appendChild(svgEl("text", {
+          x, y, "text-anchor": anchor, fill: col, "font-size": 12, "font-weight": 600,
+          style: "paint-order:stroke;stroke:var(--surface-subtle);stroke-width:3px;stroke-linejoin:round;"
+        }, txt));
+      };
+      placeTag(peakG, -10, "var(--pos)", `Peak ${peakG.elo.toFixed(1)} (#${peakG.gno})`);
+      if (lowG.gno !== peakG.gno) placeTag(lowG, 18, "var(--neg)", `Low ${lowG.elo.toFixed(1)} (#${lowG.gno})`);
     }
 
     const gm = tl[selIdx];
@@ -222,7 +231,8 @@
 
     mList.forEach((d, i) => {
       const y = 38 + i * rowH;
-      const nmEl = svgEl("text", { x: 186, y: y + 14, "text-anchor": "end", fill: "var(--link)", "font-size": 12, "font-weight": 500, style: "cursor:pointer;" }, `${d.name.slice(0, 15)} (${d.bt_mmr.toFixed(0)})`);
+      const shortNm = d.name.length > 14 ? d.name.slice(0, 13) + "…" : d.name;
+      const nmEl = svgEl("text", { x: 186, y: y + 14, "text-anchor": "end", fill: "var(--link)", "font-size": 12, "font-weight": 500, style: "cursor:pointer;" }, `${shortNm} (${d.bt_mmr.toFixed(0)})`);
       nmEl.addEventListener("click", () => openPlayerProfile(d.idx));
       mSvg.appendChild(nmEl);
 
@@ -251,7 +261,7 @@
   function renderEngine() {
     if (!hasPbp) return;
     const m = SITE_DATA.meta;
-    document.getElementById("bpm-sub").textContent = `Scaled to pts = +3.0 across ${m.box_matches} box-score matches (LOO-CV R^2 = ${m.bpm_r2 ?? "-"}). Passive volume touches turn negative once points are controlled.`;
+    document.getElementById("bpm-sub").textContent = `Scaled to pts = +3.0 across ${m.box_matches} box-score matches (LOO-CV R² = ${m.bpm_r2 ?? "-"}). Passive volume touches turn negative once points are controlled.`;
     document.getElementById("cv-sub").textContent = `Out-of-sample rally log-loss (longer bar = lower loss) and Spearman-Brown split-half reliability across ${m.pbp_qualified} qualified players.`;
 
     const svg = document.getElementById("kinds-svg");
