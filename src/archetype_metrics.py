@@ -11,7 +11,6 @@ from collections import defaultdict
 from typing import Any
 
 import numpy as np
-import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.linear_model import Ridge
 
@@ -112,21 +111,39 @@ def _variance_components(keys: np.ndarray, values: np.ndarray) -> tuple[float, f
     return tau2, msw
 
 
-def _style_profile(df: pd.DataFrame) -> pd.DataFrame:
-    num = [c for c in ARCH_NUM if c in df.columns]
-    cat = [c for c in ARCH_CAT if c in df.columns]
-    parts: list[pd.DataFrame] = []
-    if num:
-        n = df[["key"] + num].copy()
-        n[num] = n[num].astype(float).fillna(0.0)
-        parts.append(n.groupby("key")[num].mean())
-    for c in cat:
-        d = pd.get_dummies(df[c].astype(str), prefix=c, dtype=float)
-        d["key"] = df["key"].values
-        parts.append(d.groupby("key").mean())
-    if not parts:
-        return pd.DataFrame(index=pd.Index([], name="key"))
-    return pd.concat(parts, axis=1).fillna(0.0)
+def _style_profile(
+    events: list[dict[str, Any]],
+    codes: np.ndarray,
+    n_players: int,
+) -> np.ndarray:
+    """Player x style matrix: means of numeric fields and categorical shares."""
+    if not events:
+        return np.zeros((0, 0), dtype=float)
+    first = events[0]
+    num_cols = [c for c in ARCH_NUM if c in first]
+    cat_cols = [c for c in ARCH_CAT if c in first]
+    counts = np.bincount(codes, minlength=n_players).astype(float)
+    counts[counts == 0.0] = 1.0
+    num_sum = np.zeros((n_players, len(num_cols)), dtype=float)
+    cat_maps: list[tuple[str, dict[str, int], int]] = []
+    n_cat = 0
+    for c in cat_cols:
+        levels = sorted({str(e.get(c, "none")) for e in events})
+        level_map = {v: i for i, v in enumerate(levels)}
+        cat_maps.append((c, level_map, n_cat))
+        n_cat += len(levels)
+    cat_sum = np.zeros((n_players, n_cat), dtype=float)
+    for i, e in enumerate(events):
+        u = int(codes[i])
+        for j, c in enumerate(num_cols):
+            try:
+                v = float(e.get(c, 0.0))
+            except (TypeError, ValueError):
+                v = 0.0
+            num_sum[u, j] += v if np.isfinite(v) else 0.0
+        for c, level_map, off in cat_maps:
+            cat_sum[u, off + level_map[str(e.get(c, "none"))]] += 1.0
+    return np.hstack([num_sum / counts[:, None], cat_sum / counts[:, None]])
 
 
 def fit_archetype(
@@ -145,57 +162,61 @@ def fit_archetype(
             "ratings": {}, "se": {}, "lambdas": {}, "clusters": {}, "raw": {},
             "k": k_use, "tau2": 0.0, "sig2": 0.0, "grand": 0.0,
         }
-    df = pd.DataFrame(events)
-    d = df["delta"].astype(float).values
-    lab = df["label"].astype(float).values
+    keys = [str(e["key"]) for e in events]
+    unique_keys = sorted(set(keys))
+    key_to_i = {pk: i for i, pk in enumerate(unique_keys)}
+    codes = np.array([key_to_i[pk] for pk in keys], dtype=int)
+    n_players = len(unique_keys)
+    d = np.array([float(e["delta"]) for e in events], dtype=float)
+    lab = np.array([float(e["label"]) for e in events], dtype=float)
     sd_d = float(np.std(d))
     sd_l = float(np.std(lab))
     q = 0.5 * d / (sd_d if sd_d > 1e-12 else 1.0) + 0.5 * lab / (sd_l if sd_l > 1e-12 else 1.0)
-    tau2, sig2 = _variance_components(df["key"].values, q)
+    tau2, sig2 = _variance_components(np.asarray(keys, dtype=object), q)
     grand = float(np.mean(q))
-    g = df.assign(__q__=q).groupby("key")["__q__"].agg(["mean", "count"])
+    n_p = np.bincount(codes, minlength=n_players).astype(float)
+    mean_q = np.bincount(codes, weights=q, minlength=n_players) / np.maximum(n_p, 1.0)
     ratings: dict[str, float] = {}
     lambdas: dict[str, float] = {}
     se: dict[str, float] = {}
     clusters: dict[str, int] = {}
-    raw: dict[str, float] = {str(pk): float(row["mean"]) for pk, row in g.iterrows()}
-    for pk, row in g.iterrows():
-        n = float(row["count"])
+    raw = {pk: float(mean_q[i]) for i, pk in enumerate(unique_keys)}
+    for i, pk in enumerate(unique_keys):
+        n = float(n_p[i])
         if sig2 > 0.0 and tau2 > 0.0:
             lam = (n * tau2) / (n * tau2 + sig2)
         else:
             lam = 0.0
-        ratings[str(pk)] = grand + (float(row["mean"]) - grand) * lam
-        lambdas[str(pk)] = lam
+        ratings[pk] = grand + (float(mean_q[i]) - grand) * lam
+        lambdas[pk] = lam
         var = (tau2 * sig2) / (sig2 + n * tau2) if (sig2 > 0.0 and tau2 > 0.0 and sig2 + n * tau2 > 0.0) else 0.0
-        se[str(pk)] = float(np.sqrt(max(0.0, var)))
-        clusters[str(pk)] = -1
+        se[pk] = float(np.sqrt(max(0.0, var)))
+        clusters[pk] = -1
     if sig2 <= 0.0 or tau2 <= 0.0:
         return {"ratings": ratings, "se": se, "lambdas": lambdas, "clusters": clusters, "raw": raw,
                 "k": k_use, "tau2": tau2, "sig2": sig2, "grand": grand}
-    prof = _style_profile(df)
-    counts = df.groupby("key").size()
-    eligible = [str(pk) for pk in prof.index if counts.get(pk, 0) >= min_style]
+    prof = _style_profile(events, codes, n_players)
+    eligible = [i for i in range(n_players) if n_p[i] >= min_style]
     if len(eligible) >= max(3, k_use + 1):
-        p = prof.loc[eligible].values.astype(float)
+        p = prof[eligible].astype(float)
         mu = p.mean(axis=0)
         sd = p.std(axis=0)
         sd[sd < 1e-9] = 1.0
         n_clusters = max(2, min(k_use, len(eligible)))
         labels = KMeans(n_clusters=n_clusters, random_state=0, n_init=10).fit((p - mu) / sd).labels_
-        groups: dict[int, list[str]] = defaultdict(list)
-        for pk, lab_i in zip(eligible, labels):
-            groups[int(lab_i)].append(pk)
-        key_values = df["key"].astype(str).values
-        for cid, members in groups.items():
-            mask = np.isin(key_values, members)
+        groups: dict[int, list[int]] = defaultdict(list)
+        for local_i, lab_i in enumerate(labels):
+            groups[int(lab_i)].append(int(eligible[local_i]))
+        for cid, member_idx in groups.items():
+            mask = np.isin(codes, member_idx)
             if not mask.any():
                 continue
             prior = float(np.mean(q[mask]))
-            for pk in members:
-                n = float(counts.loc[pk])
+            for i in member_idx:
+                pk = unique_keys[i]
+                n = float(n_p[i])
                 lam = (n * tau2) / (n * tau2 + sig2)
-                ratings[pk] = prior + (float(g.loc[pk, "mean"]) - prior) * lam
+                ratings[pk] = prior + (float(mean_q[i]) - prior) * lam
                 lambdas[pk] = lam
                 clusters[pk] = int(cid)
     return {"ratings": ratings, "se": se, "lambdas": lambdas, "clusters": clusters, "raw": raw,
