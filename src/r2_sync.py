@@ -48,6 +48,7 @@ MAX_ZIP_VBR_JSON_BYTES = 80 * 1024 * 1024
 MAX_ZIP_VBR_RAW_BYTES = 32 * 1024 * 1024
 MAX_ZIP_PBP_BYTES = 32 * 1024 * 1024
 MAX_GZIP_DECOMP_BYTES = 80 * 1024 * 1024
+MAX_CORPUS_GZIP_DECOMP_BYTES = 1024 * 1024 * 1024
 
 _JSON_GZ_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[tuple[pathlib.Path, dict]]] = {}
 
@@ -118,14 +119,19 @@ def iter_json_gz_docs(submissions_dir: pathlib.Path | None) -> list[tuple[pathli
 
     docs: list[tuple[pathlib.Path, dict]] = []
     for p in files:
+        trusted = p.name == "community_corpus.json.gz" or p.name.startswith("local_")
+        limit = MAX_CORPUS_GZIP_DECOMP_BYTES if trusted else MAX_GZIP_DECOMP_BYTES
         try:
-            raw_json = read_gzip_bytes_limited(p.read_bytes(), MAX_GZIP_DECOMP_BYTES)
-            doc = json.loads(raw_json.decode("utf-8"))
+            doc = json.loads(read_gzip_bytes_limited(p.read_bytes(), limit).decode("utf-8"))
             if not isinstance(doc, dict):
+                if trusted:
+                    raise ValueError(f"Expected JSON object in trusted corpus {p}")
                 print(f"WARN: Skipping non-object JSON payload {p}", file=sys.stderr)
                 continue
             docs.append((p, doc))
         except Exception as exc:
+            if trusted:
+                raise RuntimeError(f"Failed reading trusted corpus {p}: {exc}") from exc
             print(f"WARN: Failed reading {p}: {exc}", file=sys.stderr)
     docs.sort(key=lambda pair: (str((pair[1].get("manifest") or {}).get("collected_at_utc") or ""), pair[0].name))
     _JSON_GZ_CACHE[cache_key] = docs
@@ -842,7 +848,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
     existing_corpus: dict[str, Any] | None = None
     if "corpus/community_corpus.json.gz" in client.list_prefix("corpus/"):
         prev_bytes = client.get_bytes("corpus/community_corpus.json.gz")
-        existing_corpus = json.loads(read_gzip_bytes_limited(prev_bytes, MAX_GZIP_DECOMP_BYTES).decode("utf-8"))
+        existing_corpus = json.loads(read_gzip_bytes_limited(prev_bytes, MAX_CORPUS_GZIP_DECOMP_BYTES).decode("utf-8"))
 
     base_profiles = len(existing_corpus.get("profiles") or []) if existing_corpus else 0
     base_vbr = len(existing_corpus.get("vbr_replays") or []) if existing_corpus else 0
@@ -871,21 +877,12 @@ def cmd_compact(args: argparse.Namespace) -> int:
         return 0
 
     new_corpus = running_corpus
-    new_gz = gzip.compress(
-        json.dumps(new_corpus, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-        mtime=0,
-    )
-    rt = json.loads(gzip.decompress(new_gz))
-    if (
-        len(rt.get("profiles") or []) != summary["profiles"]
-        or len(rt.get("vbr_replays") or []) != summary["vbr_replays"]
-        or len(rt.get("pbp_rallies") or []) != summary["pbp_rallies"]
-    ):
+    new_gz = gzip.compress(json.dumps(new_corpus, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), mtime=0)
+    rt = json.loads(read_gzip_bytes_limited(new_gz, MAX_CORPUS_GZIP_DECOMP_BYTES).decode("utf-8"))
+    if (len(rt.get("profiles") or []) != summary["profiles"] or len(rt.get("vbr_replays") or []) != summary["vbr_replays"] or len(rt.get("pbp_rallies") or []) != summary["pbp_rallies"]):
         raise AssertionError("Compacted corpus gzip round-trip mismatch")
 
-    total_added_prof = summary["profiles"] - base_profiles
-    total_added_vbr = summary["vbr_replays"] - base_vbr
-    total_added_pbp = summary["pbp_rallies"] - base_pbp
+    total_added_prof, total_added_vbr, total_added_pbp = summary["profiles"] - base_profiles, summary["vbr_replays"] - base_vbr, summary["pbp_rallies"] - base_pbp
 
     if args.dry_run:
         print(
