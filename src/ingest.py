@@ -31,6 +31,8 @@ except ImportError:
 
 CPU_KEY = "CPU::[CPU]"
 VBR_PRUNE_CHUNK_S = 120.0
+VBR_DUP_MAX_DT = 120.0
+VBR_SESS_MAX_DT = 180.0
 VBR_KEEP_EVENTS = {"point", "seat"}
 DEFAULT_LOCAL_ROOT = (
     pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball"
@@ -768,6 +770,10 @@ def _same_match_meta(m1: MatchRecord, m2: MatchRecord) -> bool:
     return not (m1.stage and m2.stage and m1.stage != m2.stage)
 
 
+def _same_seed_near(m1: MatchRecord, m2: MatchRecord, max_dt: float) -> bool:
+    return m1.seed is not None and m1.seed == m2.seed and abs(m1.ts - m2.ts) <= max_dt
+
+
 def check_pair_agreement(m1: MatchRecord, m2: MatchRecord, label: str) -> None:
     agree, conflict = _pair_counts(m1, m2)
     assert conflict == 0, f"Winner mismatch [{label}] {m1.source_id} vs {m2.source_id} ({_pair_diag(m1, m2, agree, conflict)})"
@@ -847,32 +853,46 @@ def verify_and_deduplicate(
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     overlaps = Counter()
 
-    # Collapse duplicate VBR copies across submissions/local by seed (keeping authoritative/richest copy)
-    vbr_by_seed: dict[int, MatchRecord] = {}
+    # Collapse duplicate VBR copies across submissions/local by seed and match
+    # end time. A seed can repeat across matches (for example a rematch), so
+    # records far apart in time are separate matches even when the seed matches.
     dedup_vbr: list[MatchRecord] = []
+    vbr_indices_by_seed: dict[int, list[int]] = defaultdict(list)
     for vm in vbr_recs:
         if vm.seed is None:
             dedup_vbr.append(vm)
             continue
-        prev = vbr_by_seed.get(vm.seed)
-        if prev is None:
-            vbr_by_seed[vm.seed] = vm
+        idx = next((i for i in vbr_indices_by_seed[vm.seed]
+                    if abs(dedup_vbr[i].ts - vm.ts) <= VBR_DUP_MAX_DT), None)
+        if idx is None:
+            if vbr_indices_by_seed[vm.seed]:
+                overlaps["vbr_seed_reuse"] += 1
+            vbr_indices_by_seed[vm.seed].append(len(dedup_vbr))
             dedup_vbr.append(vm)
         else:
+            prev = dedup_vbr[idx]
             chosen = _resolve_vbr_pair(prev, vm, prof_recs, overlaps)
             if chosen is not prev:
-                vbr_by_seed[vm.seed] = chosen
-                dedup_vbr[dedup_vbr.index(prev)] = chosen
+                dedup_vbr[idx] = chosen
 
-    sess_by_seed = {m.seed: m for m in sess_recs if m.seed is not None}
-    prefer_sess_seeds: set[int] = set()
-    for seed, vm in vbr_by_seed.items():
-        if seed in sess_by_seed:
-            sm = sess_by_seed[seed]
-            had_conflict = _check_authoritative_pair(sm, vm, "vbr<->vbtsess", overlaps, allow_low_trust_set0=True)
-            if had_conflict and (vm.vbr_rank[0] < 3 or not _matches_any_profile(vm, prof_recs)):
-                prefer_sess_seeds.add(seed)
-            overlaps["vbr_vbtsess"] += 1
+    sess_by_seed: dict[int, list[MatchRecord]] = defaultdict(list)
+    for sm in sess_recs:
+        if sm.seed is not None:
+            sess_by_seed[sm.seed].append(sm)
+
+    prefer_sess_ids: set[str] = set()
+    for vm in dedup_vbr:
+        if vm.seed is None:
+            continue
+        sess_cands = [sm for sm in sess_by_seed.get(vm.seed, [])
+                      if abs(sm.ts - vm.ts) <= VBR_SESS_MAX_DT]
+        if not sess_cands:
+            continue
+        sm = min(sess_cands, key=lambda s: abs(s.ts - vm.ts))
+        had_conflict = _check_authoritative_pair(sm, vm, "vbr<->vbtsess", overlaps, allow_low_trust_set0=True)
+        if had_conflict and (vm.vbr_rank[0] < 3 or not _matches_any_profile(vm, prof_recs)):
+            prefer_sess_ids.add(sm.source_id)
+        overlaps["vbr_vbtsess"] += 1
 
     matched_vbr_ids: set[str] = set()
     matched_sess_ids: set[str] = set()
@@ -919,33 +939,49 @@ def verify_and_deduplicate(
             overlaps["profiles_vbtsess"] += 1
 
     merged: list[MatchRecord] = []
-    seen_seeds: set[int] = set()
+    emitted_ids: set[str] = set()
+    seed_records: list[MatchRecord] = []
     for vm in dedup_vbr:
-        if vm.source_id in matched_vbr_ids and vm.seed is not None:
-            seen_seeds.add(vm.seed)
+        if vm.source_id in matched_vbr_ids:
+            emitted_ids.add(vm.source_id)
+            seed_records.append(vm)
     for sm in sess_recs:
-        if sm.source_id in matched_sess_ids and sm.seed is not None:
-            seen_seeds.add(sm.seed)
+        if sm.source_id in matched_sess_ids:
+            emitted_ids.add(sm.source_id)
+            seed_records.append(sm)
 
     merged.extend(prof_recs)
     for vm in dedup_vbr:
-        if vm.source_id in matched_vbr_ids or (vm.seed is not None and vm.seed in seen_seeds):
+        if vm.source_id in matched_vbr_ids or vm.source_id in emitted_ids:
+            continue
+        if any(_same_seed_near(vm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_records):
             continue
         chosen = vm
         if vm.seed is not None:
-            seen_seeds.add(vm.seed)
-            if vm.seed in sess_by_seed and sess_by_seed[vm.seed].source_id not in matched_sess_ids:
-                sm = sess_by_seed[vm.seed]
-                if vm.seed in prefer_sess_seeds or len(_hset(sm)) > len(_hset(vm)):
+            sess_cands = [
+                sm
+                for sm in sess_by_seed.get(vm.seed, [])
+                if sm.source_id not in emitted_ids
+                and abs(sm.ts - vm.ts) <= VBR_SESS_MAX_DT
+            ]
+            if sess_cands:
+                sm = min(sess_cands, key=lambda s: abs(s.ts - vm.ts))
+                if sm.source_id in prefer_sess_ids or len(_hset(sm)) > len(_hset(vm)):
                     chosen = sm
+        if chosen.source_id in emitted_ids:
+            continue
         merged.append(chosen)
+        emitted_ids.add(chosen.source_id)
+        seed_records.append(chosen)
 
     for sm in sess_recs:
-        if sm.source_id in matched_sess_ids or (sm.seed is not None and sm.seed in seen_seeds):
+        if sm.source_id in matched_sess_ids or sm.source_id in emitted_ids:
             continue
-        if sm.seed is not None:
-            seen_seeds.add(sm.seed)
+        if any(_same_seed_near(sm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_records):
+            continue
         merged.append(sm)
+        emitted_ids.add(sm.source_id)
+        seed_records.append(sm)
 
     final_matches: list[MatchRecord] = []
     for m in merged:

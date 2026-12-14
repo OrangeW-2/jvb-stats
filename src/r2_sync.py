@@ -634,7 +634,12 @@ def merge_submissions_into_corpus(
         mtime_val: float | str = str(item.get("mtime_utc") or "")
         cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events)
         seed = cleaned["meta"].get("match_seed")
-        key: tuple[Any, ...] = ("seed", seed) if seed is not None else ("file", cleaned["file"], cleaned["mtime_utc"])
+        try:
+            vbr_ts = dt.datetime.fromisoformat(cleaned["mtime_utc"].replace("Z", "+00:00")).timestamp()
+        except Exception:
+            vbr_ts = 0.0
+        # Seeds can repeat across matches. Group same-seed copies in 60 s end-time buckets.
+        key: tuple[Any, ...] = ("seed", seed, int(vbr_ts // 60)) if seed is not None else ("file", cleaned["file"], cleaned["mtime_utc"])
         prev = vbr_by_key.get(key)
         if prev is None or len(cleaned["events"]) > len(prev["events"]):
             vbr_by_key[key] = cleaned
