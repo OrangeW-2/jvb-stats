@@ -20,6 +20,10 @@ RECENT_WINDOW_DAYS = 7
 SRV_EFF_SHRINK = 40.0
 BLK_EFF_SHRINK = 25.0
 SPEC_VPM_SHRINK = 150.0
+SRV_QUAL_MIN_RALLIES = 300
+SRV_QUAL_MIN_N = 35
+BLK_QUAL_MIN_RALLIES = 100
+BLK_QUAL_MIN_N = 15
 FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
 
 
@@ -177,7 +181,7 @@ def compute_specialist_metrics(
         sp_eff = 100.0 * sa["sum_d"] / (n + SRV_EFF_SHRINK)
         sp_raw = 100.0 * sa["sum_d"] / n
         sp_vpm = 100.0 * sa["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= 100 and n >= 25)
+        qual = bool(nr >= SRV_QUAL_MIN_RALLIES and n >= SRV_QUAL_MIN_N)
         rec_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + SRV_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
         jmp_eff = (100.0 * sa["jmp_d"] / (sa["jmp_n"] + 25.0)) if sa["jmp_n"] >= 5 else None
         flt_eff = (100.0 * sa["flt_d"] / (sa["flt_n"] + 25.0)) if sa["flt_n"] >= 5 else None
@@ -206,7 +210,7 @@ def compute_specialist_metrics(
         b_eff = 100.0 * ba["sum_d"] / (n + BLK_EFF_SHRINK)
         b_raw = 100.0 * ba["sum_d"] / n
         b_vpm = 100.0 * ba["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= 100 and n >= 15)
+        qual = bool(nr >= BLK_QUAL_MIN_RALLIES and n >= BLK_QUAL_MIN_N)
         rec_eff = (100.0 * ba["rec_d"] / (ba["rec_n"] + BLK_EFF_SHRINK)) if ba["rec_n"] >= 5 else None
         nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
         blk_items.append((

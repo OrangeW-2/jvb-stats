@@ -460,9 +460,9 @@
                 <input id="r-k-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
               <label class="switch"><input id="r-k-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
-              <label class="switch"><input id="r-k-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-k-show-unqual" type="checkbox" /><span>Include &lt;250R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-k-err-bars" type="checkbox" checked /><span>Error bars</span></label>
-              <label class="switch" title="Grey out low-confidence players (&lt;100 attacks or &lt;100 rallies)"><input id="r-k-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 attacks or &lt;250 rallies)"><input id="r-k-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-k-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-k-search" type="text" placeholder="Filter player..." aria-label="Filter spikers" style="width:140px;" />
             </div>
@@ -479,7 +479,7 @@
       <div class="panel">
         <div class="between">
           <h3>Spiker leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 20 attacks across designated spiker sessions (&ge;20% of team attacks, non-setter). Primary &ge; 50% of rallies.</span>
+          <span class="muted">Eligibility: &ge; 20 attacks (&ge; 50 attacks &amp; &ge; 250 rallies qualified) across designated spiker sessions (&ge;20% of team attacks, non-setter). Primary &ge; 50% of rallies.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -505,9 +505,9 @@
             <h3>Setter explorer (dot size = set actions)</h3>
             <div class="row" style="gap:12px;">
               <label class="switch"><input id="r-s-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
-              <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;250R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
-              <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;100 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;250 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <input id="r-s-search" type="text" placeholder="Filter player..." aria-label="Filter setters" style="width:140px;" />
             </div>
           </div>
@@ -523,7 +523,7 @@
       <div class="panel">
         <div class="between">
           <h3>Setter leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 35 actions across designated setter sessions (&ge;40% of team sets in a session). Primary setter &ge; 50% of rallies.</span>
+          <span class="muted">Eligibility: &ge; 35 actions (&ge; 100 actions &amp; &ge; 250 rallies qualified) across designated setter sessions (&ge;40% of team sets in a session). Primary setter &ge; 50% of rallies.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -574,9 +574,9 @@
                 <input id="r-l-m-slider" type="range" min="100" max="1000" step="50" value="550" />
               </label>
               <label class="switch" title="Primary libero: >=35% non-spiker rallies or FC >= 1.3x attacks"><input id="r-l-primary-only" type="checkbox" /><span>Primary liberos</span></label>
-              <label class="switch"><input id="r-l-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-l-show-unqual" type="checkbox" /><span>Include &lt;300R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
-              <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;100 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;300 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-l-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-l-search" type="text" placeholder="Filter player..." aria-label="Filter liberos" style="width:140px;" />
             </div>
@@ -593,7 +593,7 @@
       <div class="panel">
         <div class="between">
           <h3>Libero and first-contact leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 40 first contacts in non-setter sessions. 2nd%T = share of own touches taken as the team&rsquo;s second contact.</span>
+          <span class="muted">Eligibility: &ge; 40 first contacts (&ge; 75 FC &amp; &ge; 300 rallies qualified) in non-setter sessions. 2nd%T = share of own touches taken as the team&rsquo;s second contact.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -646,7 +646,7 @@
                 <b id="r-spec-m-val" class="tabnum" style="color:var(--ink);">40</b>
                 <input id="r-spec-m-slider" type="range" min="0" max="100" step="5" value="40" />
               </label>
-              <label class="switch"><input id="r-spec-show-unqual" type="checkbox" /><span>Include &lt;100R</span></label>
+              <label class="switch"><input id="r-spec-show-unqual" type="checkbox" /><span>Include unqual</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-spec-err-bars" type="checkbox" checked /><span>Error bars</span></label>
               <label class="switch" title="Grey out low-confidence sample sizes"><input id="r-spec-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-spec-recent" type="checkbox" /><span>Last 7d</span></label>

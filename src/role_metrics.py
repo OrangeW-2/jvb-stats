@@ -30,6 +30,10 @@ SETTER_MIN_SESS_SETS = 4
 SETTER_MIN_TEAM_SET_SHARE = 0.40
 SPIKER_MIN_SESS_ATT = 4
 SPIKER_MIN_TEAM_ATT_SHARE = 0.20
+SPK_QUAL_MIN_RALLIES = 250
+SPK_QUAL_MIN_ATT = 50
+SET_QUAL_MIN_RALLIES = 250
+SET_QUAL_MIN_ACT = 100
 SECOND_TOUCH_SHRINK = 25.0
 SECOND_TOUCH_MIN_N = 10
 RECENT_WINDOW_DAYS = 7
@@ -800,7 +804,7 @@ def compute_role_metrics(
             box_ast_pct = (100.0 * bs["ast"] / bs["set"]) if bs["set"] >= 10 else None
             tm_hit = ((sa["tm_kill"] - sa["tm_err"]) / sa["tm_att"]) if sa["tm_att"] > 0 else None
             dump_100 = (100.0 * sa["dump_delta"] / sa["dumps"]) if sa["dumps"] > 0 else None
-            qual_s = bool(s_nr >= 100 and act >= 35)
+            qual_s = bool(s_nr >= SET_QUAL_MIN_RALLIES and act >= SET_QUAL_MIN_ACT)
             is_prim_s = bool((s_nr / max(1, nr)) >= 0.50)
             set_blk_epa_100r = _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2)
             rec_s_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + ROLE_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
@@ -876,7 +880,7 @@ def compute_role_metrics(
             a_vpm = 100.0 * ska["sum_epa"] / (k_nr + ROLE_VPM_SHRINK)
             att_share = 100.0 * attn / max(1, k_nt)
             true_hit = (ska["true_kills"] - ska["att_err"]) / attn
-            qual_k = bool(k_nr >= 100 and attn >= 20)
+            qual_k = bool(k_nr >= SPK_QUAL_MIN_RALLIES and attn >= SPK_QUAL_MIN_ATT)
             is_prim_k = bool((k_nr / max(1, nr)) >= 0.50)
             spk_blk_epa = _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2)
             rec_a_eff = (100.0 * ska["rec_d"] / (ska["rec_n"] + ROLE_EFF_SHRINK)) if ska["rec_n"] >= 5 else None

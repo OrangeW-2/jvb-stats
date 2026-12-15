@@ -190,7 +190,7 @@
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
     document.getElementById("r-spec-tbl-note").textContent = isSrv
-      ? "Eligibility: >=20 serves (>=25 serves & >=100R qualified). Blue = Jump server, Orange = Float-heavy (>=50%)."
+      ? "Eligibility: >=20 serves (>=35 serves & >=300R qualified). Blue = Jump server, Orange = Float-heavy (>=50%)."
       : "Eligibility: >=10 blocks (>=15 blocks & >=100R qualified). Blue = >=35% stuff rate.";
 
     const secondCard = isSrv

@@ -87,7 +87,7 @@
     el.innerHTML =
       `<span class="legend-item"><span class="dot" style="background:var(--chart-1)"></span>${esc(primaryLabel)}</span>` +
       `<span class="legend-item"><span class="dot" style="background:var(--chart-2)"></span>${esc(secondaryLabel)}</span>` +
-      (showUnqual ? `<span class="legend-item"><span class="dot" style="background:var(--chart-1);opacity:0.4;"></span>Faded: &lt;100 rallies</span>` : "") +
+      (showUnqual ? `<span class="legend-item"><span class="dot" style="background:var(--chart-1);opacity:0.4;"></span>Faded: unqualified sample</span>` : "") +
       (dimLowConf ? `<span class="legend-item"><span class="dot" style="background:var(--ink-muted);opacity:0.35;"></span>Greyed: low confidence (&lt;${LOW_CONF_MIN_EVENTS} events)</span>` : "");
   }
 
@@ -441,7 +441,7 @@
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
         <div>
-          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(&lt;100R)</span>'}</h3>
+          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(unq)</span>'}</h3>
           <div class="muted">${p.is_primary ? "Primary spiker" : "Secondary / hybrid"} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
@@ -523,7 +523,7 @@
       byEff[0] ? { lbl: `Top Setter (S-Eff, Archetype EB, K=${rm.set_arch_k || 2})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by latent-archetype empirical-Bayes delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
       byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
-      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=100R and >=35 2nd-touch actions across designated setter sessions)" }
+      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=250R and >=100 2nd-touch actions across designated setter sessions)" }
     ], idx => { state.rSSel = idx; renderSetterTab(); });
 
     renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
@@ -546,7 +546,7 @@
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
         <div>
-          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(&lt;100R)</span>'}</h3>
+          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(unq)</span>'}</h3>
           <div class="muted">${p.is_primary ? "Primary setter" : "Secondary / spot"} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
@@ -691,7 +691,7 @@
     det.innerHTML = `
       <div class="between" style="padding-bottom:6px;">
         <div>
-          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(&lt;100R)</span>'}</h3>
+          <h3 style="font-size:var(--text-heading);">${esc(p.name)} ${p.qualified ? "" : '<span class="muted">(unq)</span>'}</h3>
           <div class="muted">${p.is_primary ? "Primary libero" : "Two-way / hybrid"} · ${p.sec_role} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
