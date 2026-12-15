@@ -181,6 +181,10 @@
       transition: border-color 150ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease);
     }
     .footer-social:hover { border-color: var(--accent); color: var(--link); background: var(--surface-subtle); }
+    .footer-social-discord { background: var(--discord-soft); border-color: var(--discord-border); color: var(--discord-ink); }
+    .footer-social-discord:hover { background: var(--discord); border-color: var(--discord); color: #ffffff; }
+    .btn-discord { background: var(--discord); color: #ffffff; border-color: var(--discord); font-weight: 700; }
+    .btn-discord:hover { background: var(--discord-hover); border-color: var(--discord-hover); color: #ffffff; }
     .about-grid-3 { display: grid; grid-template-columns: 1fr; gap: 10px; }
     @media (min-width: 640px) { .about-grid-3 { grid-template-columns: repeat(3, 1fr); } }
     .about-tile {
@@ -196,6 +200,11 @@
 
     /* Role Accent Tokens & Game-Styled Simple Workspace */
     :root, [data-theme="light"] {
+      --discord: #5865f2;
+      --discord-hover: #4752c4;
+      --discord-soft: rgba(88, 101, 242, 0.10);
+      --discord-border: rgba(88, 101, 242, 0.30);
+      --discord-ink: #4752c4;
       --role-spiker: #c2410c;
       --role-setter: #2563eb;
       --role-libero: #15803d;
@@ -204,6 +213,11 @@
       --role-blocker: #475569;
     }
     [data-theme="dark"] {
+      --discord: #5865f2;
+      --discord-hover: #6d78f8;
+      --discord-soft: rgba(88, 101, 242, 0.18);
+      --discord-border: rgba(129, 140, 248, 0.38);
+      --discord-ink: #a5b4fc;
       --role-spiker: #fb923c;
       --role-setter: #60a5fa;
       --role-libero: #4ade80;
@@ -682,6 +696,13 @@
       height: 100%; width: 0%; background: var(--accent); border-radius: 9999px;
       transition: width 180ms var(--ease);
     }
+    .upload-discord {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px;
+      padding: 10px 12px; border-radius: var(--radius-sm);
+      background: var(--discord-soft); border: 1px solid var(--discord-border); font-size: var(--text-sm);
+    }
+    .upload-discord-copy { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 220px; line-height: 1.4; }
+    .upload-discord-icon { flex-shrink: 0; color: var(--discord-ink); }
 
     /* Share Links, Table Pagers & Missing-Player Notice */
     .copy-link-btn { gap: 5px; }

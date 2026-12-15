@@ -9,12 +9,13 @@
 **Unofficial community analytics dashboard for Just Volleyball (`4v4` & `5v5`, up to 1 CPU per team).**
 
 [![Live Site](https://img.shields.io/badge/Live_Site-orangew--2.github.io-45d05e?style=flat-square&logo=githubpages&logoColor=white)](https://orangew-2.github.io/jvb-stats/)
+[![Discord](https://img.shields.io/badge/Discord-Just_Volleyball_Stats-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/3jnJx8TZR7)
 [![Rebuild and Deploy](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml)
 [![CI](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Cloudflare Workers & R2](https://img.shields.io/badge/Cloudflare-Workers_%26_R2-f38020?style=flat-square&logo=cloudflare&logoColor=white)](worker/index.js)
 
-[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
+[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Discord](https://discord.gg/3jnJx8TZR7) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
 
 </div>
 
@@ -52,7 +53,10 @@ Uploading new match history triggers an automatic site rebuild (debounced with a
 
 ### Option 2: Windows `.bat` Collector
 
-Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.1`, which also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or share it directly with OrangeW.
+Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.1`, which also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or share it in the [Just Volleyball Stats Discord](https://discord.gg/3jnJx8TZR7).
+
+> [!NOTE]
+> Have questions about uploading, want update alerts, or want to report a bug? Join the [Just Volleyball Stats Discord](https://discord.gg/3jnJx8TZR7).
 
 ### Play-by-Play Data Sources
 
@@ -143,3 +147,7 @@ Run the Python and Node test suites:
 pytest -q
 node --test tests/test_worker.mjs tests/test_upload_client.mjs
 ```
+
+---
+
+<sub>Unofficial fan project by OrangeW. Portions of this codebase were written with AI coding assistance.</sub>
