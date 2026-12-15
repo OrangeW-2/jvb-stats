@@ -506,21 +506,27 @@ def compute_libero_engine(
 
         va_indices = np.flatnonzero(va_m)
         if len(va_indices) > 0:
-            xv_va = [
-                (threats[i]["x_vtch"] if threats[i]["x_vtch"] is not None else threats[i]["x_reach"] + [0.0, 0.0, 0.0])
-                for i in va_indices
-            ]
-            vt_va = np.clip(vt_reg.predict(np.asarray(xv_va, dtype=np.float64)), 0.0, 1.0) if vt_reg is not None else np.full(len(va_indices), g_vt)
+            # Evaluate threat-only V_tch(T) without toucher-conditional prior_touches
+            # so reach credit (is_touched - p_reach) * V_tch(T) stays zero-centered.
+            xv_th = np.asarray([threats[i]["x_reach"] + [0.0, 0.0, 0.0] for i in va_indices], dtype=np.float64)
+            vt_th_arr = np.clip(vt_reg.predict(xv_th), 0.0, 1.0) if vt_reg is not None else np.full(len(va_indices), g_vt)
+            touched_pos = [pos for pos, i in enumerate(va_indices) if threats[i]["is_touched"] == 1]
+            vt_touched_map: dict[int, float] = {}
+            if touched_pos and vt_reg is not None:
+                xv_tch = np.asarray([threats[va_indices[pos]]["x_vtch"] for pos in touched_pos], dtype=np.float64)
+                vt_tch = np.clip(vt_reg.predict(xv_tch), 0.0, 1.0)
+                vt_touched_map = {pos: float(vt_tch[k]) for k, pos in enumerate(touched_pos)}
             for pos, idx in enumerate(va_indices):
                 t = threats[idx]
                 pr = float(p_va[pos])
-                vt = float(vt_va[pos])
+                vt_th = float(vt_th_arr[pos])
                 if t["is_touched"] == 1:
                     va_val = v_pg_phase[(t["pass_grade"], t["phase"])]
-                    sc = (1.0 - pr) * vt
+                    vt = vt_touched_map.get(pos, g_vt)
+                    sc = (1.0 - pr) * vt_th
                     qc = va_val - vt
                 else:
-                    sc = -pr * vt
+                    sc = -pr * vt_th
                     qc = 0.0
                 save_arr[idx] = sc
                 qual_arr[idx] = qc
