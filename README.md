@@ -1,86 +1,145 @@
+<div align="center">
+
+<a href="https://orangew-2.github.io/jvb-stats/">
+  <img src="og-image.png" alt="Just Volleyball Stats" width="760" />
+</a>
+
 # Just Volleyball Stats
 
-Static analytics site for Just Volleyball (`4v4` and `5v5`, at most 1 CPU per team). Computes Elo, Bradley-Terry MMR, Box BPM, Markov EPA, Rally RAPM, VPM, V-WAR, and role ratings (Libero, Setter, Spiker, Server, Blocker) across Simple and Full views.
+**Unofficial community analytics dashboard for Just Volleyball (`4v4` & `5v5`, up to 1 CPU per team).**
 
-Current role models:
+[![Live Site](https://img.shields.io/badge/Live_Site-orangew--2.github.io-45d05e?style=flat-square&logo=githubpages&logoColor=white)](https://orangew-2.github.io/jvb-stats/)
+[![Rebuild and Deploy](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml)
+[![CI](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Cloudflare Workers & R2](https://img.shields.io/badge/Cloudflare-Workers_%26_R2-f38020?style=flat-square&logo=cloudflare&logoColor=white)](worker/index.js)
 
-- **Setter S-Eff:** latent-archetype empirical-Bayes blend of 50% standardized set-delivery delta and 50% Attackable Set% (K=2), with a pre-event style prior. The legacy delivery rating remains visible as a secondary field.
-- **Spiker A-Eff:** existing context-centered attack EPA headline. **A-Arch** adds the archetype-EB predictive blend (K=5) as an auxiliary rating and chart/table option.
-- Both archetype ratings use 5-fold session-grouped out-of-fold event values and affine display scaling to preserve the legacy rating ranges.
+[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
 
-Live site: https://orangew-2.github.io/jvb-stats/
+</div>
 
-## Repository Structure
+---
 
-- `src/`: Python ingestion, Bronze archive (`bronze_archive.py`), Silver SQLite compaction (`corpus_db.py`), Gold split exporter (`gold_export.py`), role/extra metric computation, R2 sync (`r2_sync.py`), and static site builder (`build_site.py`).
-- `web/`: Frontend HTML template, CSS, and dashboard JavaScript modules bundled into `index.html` or split Gold output (`_site/`).
-- `scripts/`: Standalone tools (`collect_just_volleyball_data.bat` player collector and `monitor_refreshes.py` refresh watcher).
-- `worker/`: Cloudflare Worker (`index.js`, `wrangler.toml`) for browser `.zip` uploads, R2 storage, and GitHub Actions dispatch.
-- `tests/`: Automated Python (`pytest`) and Node (`node --test`) verification suites.
-- `data/`: Local/submitted `.zip` bundles (`data/submissions/`) and local PBP archive (`data/pbp_archive.json.gz`, gitignored).
-- `.cache/`: Local parser caches and refresh monitor state/log (gitignored).
-- `index.html`, `favicon.svg`: Built standalone static site output.
+## Analytics & Role Models
+
+All leaderboards, match histories, and role evaluations are built from `4v4` and `5v5` matches with at most `1` CPU per team across **Simple** and **Full** views.
+
+| Category | Metrics & Models | Notes |
+| :--- | :--- | :--- |
+| **Overall Impact & Ratings** | Elo, Bradley-Terry MMR, Box BPM, Markov EPA, Rally RAPM, VPM, V-WAR | Full match timelines, head-to-head comparison, and formula sandbox |
+| **Setter** (`S-Eff`) | Latent-archetype empirical-Bayes blend (`50%` standardized set-delivery delta + `50%` Attackable Set%, `K=2`) | Uses a pre-event style prior; legacy delivery rating stays visible as a secondary field |
+| **Spiker** (`A-Eff`, `A-Arch`) | Context-centered attack EPA (`A-Eff`) + archetype-EB predictive blend (`A-Arch`, `K=5`) | Excludes 2nd-touch setter dumps (`attack`, `tip`); stuff-blocked swings count as errors |
+| **Libero** (`L-Eff`) | Pass efficiency & defensive RAPM (`OAA` + `Def-RAPM`) | Neutralizes opponent blocks off clean first contacts as missed jumpsets |
+| **Server & Blocker** (`SP-Eff`, `Blk-Eff`) | Jump/float serve pressure, ace/error rates, stuff/in-play blocking EPA | Blocker excludes `.vbr`-only rallies (`~25-30%` of non-combo blocks lack slot IDs) |
+
+> [!NOTE]
+> Both **Setter `S-Eff`** and **Spiker `A-Arch`** use 5-fold session-grouped out-of-fold event values with affine display scaling so legacy rating ranges remain comparable.
+
+---
 
 ## Submitting Player Data
 
-The live site triggers an automatic rebuild on each new upload (2-minute dispatch debounce, capped at 8 auto-rebuilds per hour) and falls back to a scheduled rebuild every 4 hours.
+Uploading new match history triggers an automatic site rebuild (debounced with a 2-minute cooldown, capped at `8` auto-rebuilds per hour), with a scheduled fallback every `4` hours.
 
-**Option 1 (browser folder upload):**
+### Option 1: In-Browser Folder Upload
 
-1. Open https://orangew-2.github.io/jvb-stats/ and click **Upload Data**.
-2. Copy `%APPDATA%\Godot\app_userdata\volleyball` and open or drop the `volleyball` folder (select the full `volleyball` folder, not just `data`, so `.vbr` replays are included for play-by-play).
-3. Your browser strips chat logs, cosmetic configs, settings, Steam tokens, and 3D replay pose frames locally before uploading the resulting `.zip`.
+1. Open the [Live Dashboard](https://orangew-2.github.io/jvb-stats/) and click **Upload Data**.
+2. Paste `%APPDATA%\Godot\app_userdata\volleyball` (or open your Proton userdata folder on Steam Deck / Linux) and drop the **`volleyball`** folder.
+3. Click upload. The dashboard packages and validates your bundle right in the browser.
 
-**Option 2 (Windows `.bat` collector):**
+> [!TIP]
+> Select the full **`volleyball`** folder rather than only `data` so `.vbr` replays are included for play-by-play role stats. Your browser strips chat logs, cosmetic configs, settings, Steam tokens, and 3D pose frames locally before sending anything.
 
-Run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.1`, also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or send it directly to OrangeW.
+### Option 2: Windows `.bat` Collector
 
-## Play-by-Play Sources
+Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.1`, which also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or share it directly with OrangeW.
 
-Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by `src/vbr_pbp.py` (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive.
+### Play-by-Play Data Sources
 
-Both the browser uploader and collector `v1.1` keep only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames). Blocker metrics ignore `src == "vbr"` rallies because ~25-30% of non-combo blocks have no slot ID.
+Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by [`src/vbr_pbp.py`](src/vbr_pbp.py) (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive. Both the browser uploader and collector `v1.1` store only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames).
 
-## Local Build and Tests
+---
 
-Requirements: Python 3.12+ with dependencies from [`requirements.txt`](requirements.txt) (`numpy`, `scipy`, `scikit-learn`, `zstandard`, `boto3`), plus Node.js 20+ for `src/r2_sync.py verify` and JS tests.
+## Architecture
+
+The project runs on a `$0` serverless Medallion lakehouse backed by Cloudflare Workers, Cloudflare R2, and GitHub Pages.
+
+```mermaid
+flowchart LR
+  U["Browser Uploader / Collector .bat"] -->|"Scrubbed .zip (<=15 MB)"| W["Cloudflare Worker (worker/index.js)"]
+  W -->|"Rate limit, ZIP & manifest checks"| R2In["R2 submissions/"]
+  W -->|"workflow_dispatch (8/hr, 2m cooldown)"| GH["GitHub Actions (rebuild.yml)"]
+  R2In -->|"1. pull & validate-inbox"| Q["Poison-pill quarantine -> R2 rejected/"]
+  R2In -->|"2. build_site.py --split"| Gold["Gold split JSON + hashed assets (_site/)"]
+  Gold -->|"3. r2_sync.py verify"| Pages["GitHub Pages Deploy"]
+  R2In -->|"4. compact (ETag CAS)"| Silver["Silver SQLite (corpus/jvb.sqlite.zst)"]
+  R2In -->|"4. archive (If-None-Match)"| Bronze["Bronze Archive (archive/YYYY-MM/)"]
+```
+
+| Layer | R2 Prefix / Output | Responsibility |
+| :--- | :--- | :--- |
+| **Bronze** | `archive/YYYY-MM/` | Immutable content-addressed raw submission archive written with `If-None-Match: *` |
+| **Silver** | `corpus/jvb.sqlite.zst` | Normalized, zstd-compressed SQLite corpus updated via ETag CAS + daily snapshots (`corpus/snapshots/`) |
+| **Gold** | `_site/` (`index.html`, `data/`, `assets/`) | Split bucketed JSON (`summary.json`, `players/`, `matches/`, `matches_index.json`), hashed JS/CSS, and SEO assets |
+
+<details>
+<summary><strong>Worker Safeguards & Recommended R2 Lifecycle Rules</strong></summary>
+
+- **Upload Worker ([`worker/index.js`](worker/index.js), [`worker/wrangler.toml`](worker/wrangler.toml)):** Enforces strict `Origin` checks, `3/60s` per-IP and `4/hr` per-SteamID rate limits, global pending-inbox caps (`250` objects / `500 MB`), ZIP local-header/overlap/manifest-count validation, SHA-256 deduplication (`dedupe/`), hashed-SID object keys under `submissions/`, and conditional ETag dispatch state (`meta/dispatch_state.json`).
+- **Recommended R2 lifecycle rules:** Configure automatic expiration on `dedupe/` (`30-90` days) and `rejected/` (`14-30` days) so deduplication markers and quarantined bundles do not grow indefinitely.
+- **CI/CD ([`rebuild.yml`](.github/workflows/rebuild.yml), [`ci.yml`](.github/workflows/ci.yml)):** `rebuild.yml` runs on pushes to `main` (ignoring docs/worker/test-only edits), Worker dispatches, a 4-hour cron fallback, or manual triggers. `ci.yml` runs `pytest`, `node --test`, and a `< 1,000`-line source check on pushes and PRs.
+
+</details>
+
+---
+
+## Repository Structure
+
+| Path | Description |
+| :--- | :--- |
+| [`src/`](src/) | Python ingestion, allowlist sanitization (`sanitize.py`), binary `.vbr` parser (`vbr_reader.py`), Bronze/Silver/Gold lakehouse modules, role metrics, and [`build_site.py`](src/build_site.py) |
+| [`web/`](web/) | HTML shell ([`template.html`](web/template.html)), base/simple stylesheets, and modular dashboard JS (`app_*.js`) |
+| [`worker/`](worker/) | Cloudflare Worker upload endpoint ([`index.js`](worker/index.js), [`wrangler.toml`](worker/wrangler.toml)) |
+| [`scripts/`](scripts/) | Windows data collector ([`collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat)) and refresh watcher ([`monitor_refreshes.py`](scripts/monitor_refreshes.py)) |
+| [`tests/`](tests/) | Python (`pytest`) and Node (`node --test`) automated verification suites |
+| [`data/`](data/) | Local/submitted `.zip` bundles (`data/submissions/`) and local PBP archive (`data/pbp_archive.json.gz`, gitignored) |
+| [`.github/workflows/`](.github/workflows/) | GitHub Actions rebuild/deploy and CI workflows |
+| Root static files | Standalone [`index.html`](index.html), [`favicon.svg`](favicon.svg), [`og-image.png`](og-image.png), [`apple-touch-icon.png`](apple-touch-icon.png), [`robots.txt`](robots.txt), [`sitemap.xml`](sitemap.xml), [`manifest.webmanifest`](manifest.webmanifest) |
+
+---
+
+## Local Development & Testing
+
+**Prerequisites:** Python `3.12+` and Node.js `20+` (for `verify` and JS tests).
+
+Install Python dependencies from [`requirements.txt`](requirements.txt):
 
 ```powershell
 pip install -r requirements.txt
 ```
 
-Build standalone `index.html` from local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`), `data/pbp_archive.json.gz`, and any bundles in `data/submissions/`:
+Build standalone [`index.html`](index.html) using local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`), `data/pbp_archive.json.gz`, and `data/submissions/`:
 
 ```powershell
 python src/build_site.py
 ```
 
-Build Gold split output (`_site/index.html` + `data/*.json`) strictly from `data/submissions/` and `data/pbp_archive.json.gz` without local userdata:
+Build production-style Gold split output (`_site/index.html` + `data/*.json` + `assets/*`) strictly from `data/submissions/` and `data/pbp_archive.json.gz`:
 
 ```powershell
 python src/build_site.py --no-local --split --out _site/index.html
 ```
 
-Verify inline/split JavaScript syntax, privacy scrubbing, match floors, and OOF role-delta centering:
+Verify JavaScript syntax, privacy scrubbing, schema integrity, match floors, and OOF role-delta centering:
 
 ```powershell
 python src/r2_sync.py verify --html index.html
+python src/r2_sync.py verify --html _site/index.html
 ```
 
-Run the test suites:
+Run the Python and Node test suites:
 
 ```powershell
 pytest -q
 node --test tests/test_worker.mjs tests/test_upload_client.mjs
 ```
-
-## Upload Worker and Lakehouse CI Pipeline
-
-- `worker/index.js`: Cloudflare Worker that enforces origin checks, IP and per-SID hourly rate limits, global pending-inbox caps, ZIP structural/local-header/overlap checks, `manifest.json` count and timestamp validation, SHA-256 deduplication (`dedupe/`), hashed-SID R2 keys under `submissions/`, and conditional ETag CAS + 2-minute cooldown dispatch to `.github/workflows/rebuild.yml` (`meta/dispatch_state.json`).
-- **Recommended R2 lifecycle rules:** configure automatic object expiration on `dedupe/` (e.g. 30-90 days) and `rejected/` (e.g. 14-30 days) so deduplication markers and quarantined bundles do not grow unbounded.
-- **Medallion lakehouse (`src/r2_sync.py`, `src/bronze_archive.py`, `src/corpus_db.py`, `src/gold_export.py`):**
-  - **Bronze (`archive/`):** immutable content-addressed raw submission archive.
-  - **Silver (`corpus/jvb.sqlite.zst`):** zstd-compressed SQLite corpus compacted incrementally from validated pending `submissions/`, with `validate-inbox` quarantining invalid uploads to `rejected/` prior to site build.
-  - **Gold (`_site/`):** split static JSON buckets (`data/summary.json`, `data/matches_index.json`, `data/players/`, `data/matches/`) + shell `index.html`.
-- `.github/workflows/rebuild.yml`: runs on push to `main` (ignoring docs/worker/test-only edits), Worker dispatch, 4-hour schedule, or manual dispatch to pull R2 state, run `validate-inbox`, build Gold split `_site/`, run `src/r2_sync.py verify`, compact into Silver SQLite, and deploy to GitHub Pages.
-- `.github/workflows/ci.yml`: runs `pytest`, `node --test`, and the `< 1,000`-line source check on pushes and pull requests to `main`.
