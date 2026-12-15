@@ -606,28 +606,28 @@
     {
       title: "Spiking & setting",
       items: [
-        ["Spiker Eff", "Attacking Efficiency", "Overall attacking value per 100 swings (spikes and tips). 0.0 is average; higher means more points generated per swing."],
-        ["Kill % / Hitting %", "Scoring & Efficiency", "Kill % is how often a swing scores a point. Hitting % (True Hit %) subtracts attack errors (outs, net faults, and stuff blocks) from kills to measure net efficiency."],
-        ["Tip % / Error %", "Shot Mix & Mistakes", "Tip % is the share of swings that are soft tips or dinks instead of full spikes. Error % is how often a swing loses the rally outright."],
-        ["Setter Eff", "Setting Efficiency", "Overall setting quality, blending how often sets lead to clean team attacks with how well teammates score off them."],
-        ["Attackable % / Team Hit", "Set Quality Splits", "Attackable % is the share of sets that give a teammate a clean swing (or a scoring 2nd-touch dump). Team Hit is how efficiently teammates hit off those sets."],
-        ["Assist %", "Set-to-Point Rate", "Share of a setter's sets that directly turn into a point for their team in box-score matches."]
+        ["Spiker Eff", "Attacking Impact", "Overall attacking points added per 100 swings (spikes and tips). 0.0 is average; higher means more points generated per swing."],
+        ["Swing Share / Kills / 100R", "Attacking Workload & Scoring", "Swing Share is the percent of their team's swings a player takes. Kills / 100R is how many attack points they score per 100 rallies played."],
+        ["Kill % / Error %", "Finishing & Mistakes", "Kill % is how often a swing scores a point. Error % is how often a swing goes out, hits the net, or gets blocked for a point loss (lower is better)."],
+        ["Setter Eff", "Setting Impact", "Overall setting quality per 100 sets, based on how often sets create clean attacks and turn into points. 0.0 is average."],
+        ["Set Share / Attackable %", "Setting Workload & Quality", "Set Share is the percent of their team's sets a player handles. Attackable % is how often a set gives a teammate a clean swing (or scores on a dump)."],
+        ["Assist %", "Set-to-Point Rate", "How often a setter's set leads straight to a teammate's point in box-score games."]
       ]
     },
     {
       title: "Defense, serving & blocking",
       items: [
-        ["Libero Eff", "Defensive Efficiency", "Overall first-contact and defense rating combining serve-receive, floor digs, saving tough balls, and emergency 2nd-touch play."],
-        ["Clean Pass % / In-System %", "Passing Quality", "Clean Pass % is how often a pass stays playable without an error. In-System % is how often a pass sets up a clean team attack."],
-        ["Coverage / Serve-Rcv / Floor Dig", "Defensive Sub-Skills", "Coverage tracks saving tough kills or aces that usually hit the floor untouched. Serve-Rcv grades passing opponent serves, and Floor Dig grades digging attacks and tips."],
-        ["Serve Eff / Opp In-Sys %", "Serving Pressure", "Serve Eff rates overall pressure from the service line (Ace % minus Fault % plus disrupting passes). Opp In-Sys % is how often opponents still get a clean attack (lower is better). Float % tracks float vs. jump serves."],
-        ["Block Eff / Stuff %", "Net Blocking", "Block Eff rates touched blocks at the net. Stuff % is blocks that score right away, and In-Play % is blocks deflected safely so your team can keep playing."]
+        ["Libero Eff", "Defensive Impact", "Overall defensive rating combining serve passing, spike digging, and saving tough balls. 0.0 is average; higher is better."],
+        ["Pass Share / Error %", "Passing Workload & Mistakes", "Pass Share is the percent of their team's passes and digs a player handles. Error % is how often a pass or dig loses the point right away (lower is better)."],
+        ["Receives / Digs", "Serve Passing & Floor Digs (0-100)", "Scores out of 100 comparing a Libero against other qualified Liberos (50 = average). Receives grades passing serves; Digs grades digging spikes and tips."],
+        ["Serve Eff / Disrupt %", "Serving Pressure", "Serve Eff rates overall pressure from the service line (0.0 = average). Disrupt % is how often a received serve stops the other team from getting a clean attack."],
+        ["Block Eff / Blocks / 100R", "Net Blocking", "Block Eff rates touched blocks at the net (0.0 = average). Blocks / 100R is how many blocks a player touches per 100 rallies; Stuff % wins points outright while In-Play % keeps the ball alive."]
       ]
     },
     {
       title: "Player card & match terms",
       items: [
-        ["Qualified / Small Sample", "Leaderboard Minimums", "Players need at least 100 recorded rallies (plus a minimum touch count per role) to qualify for official rankings. Smaller samples still show on player cards."],
+        ["Qualified / Small Sample", "Leaderboard Minimums", "Players need at least 100 recorded rallies for the main leaderboard, plus higher role-specific rally and touch minimums for role tabs. Smaller samples still show on player cards."],
         ["Primary / Hybrid / Spot", "Role Share", "Shows whether a player spends most of their rallies in that role (Primary) or splits time across multiple roles (Hybrid or Spot)."],
         ["PBP / Box Stats", "Data Sources", "PBP (play-by-play) tracks every touch in recorded matches. Box stats are end-of-match totals (pts, spk, blk, dig, rcv, set, ast, ace) shown per 100 rallies (/100R)."],
         ["Performance Trend", "Recent 10-Game Form", "Looks at a player's last 10 matches to show whether their recent win rate and rating change are climbing, steady, or cooling."],

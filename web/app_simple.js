@@ -17,89 +17,90 @@
       label: "Spiker", short: "SPK", advTab: "spiker", color: "var(--role-spiker)", ink: "var(--role-spiker)", src: roleSpikers,
       eff: r => (100 * r.sum_epa) / (r.att + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Spikers (min 100 rallies, 20 swings) ranked by Expected Points Added per 100 attacks.",
+      desc: "Qualified Spikers (min 250 rallies, 50 swings) ranked by scoring impact per 100 swings.",
       primaryStat: r => `${fmt(r.kill_pct, 1)}% kills`,
-      detail: r => `${r.att.toLocaleString()} swings · ${fmt(r.true_hit, 3)} hitting · ${fmt(r.err_pct, 1)}% errors`,
-      tip: "Attacking output and efficiency across spikes and tips.",
+      detail: r => `${r.att.toLocaleString()} swings · ${fmt(r.att_share, 1)}% of team · ${fmt(r.err_pct, 1)}% errors`,
+      tip: "How well this player scores on spikes and tips.",
       sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.att.toLocaleString()} swings (${plur(r.spk, "spike")}, ${plur(r.tip, "tip")})`,
-      podiumStat: r => `${fmt(r.kill_pct, 1)}% kills · ${fmt(r.true_hit, 3)} hit`,
+      podiumStat: r => `${fmt(r.kill_pct, 1)}% kills · ${fmt(r.err_pct, 1)}% err`,
       cols: [
-        { lbl: "Spiker Eff", sortKey: "eff", tip: "Expected points added per 100 attacks above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Kill %", sortKey: "kill_pct", tip: "True kills divided by total attacks", val: r => fmt(r.kill_pct, 1) + "%" },
-        { lbl: "Hitting %", sortKey: "true_hit", tip: "True hitting efficiency: (Kills minus errors) / swings", val: r => fmt(r.true_hit, 3) },
-        { lbl: "Error %", sortKey: "err_pct", tip: "Out-of-bounds, net, or stuff-blocked swing rate", val: r => fmt(r.err_pct, 1) + "%" },
-        { lbl: "Tip %", sortKey: "tip_pct", tip: "Share of swings that are tips rather than full spikes", val: r => fmt(r.tip_pct, 1) + "%" }
+        { lbl: "Spiker Eff", sortKey: "eff", tip: "Attacking points added per 100 swings compared to an average player (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Swing Share", sortKey: "att_share", tip: "Percent of their team's swings taken by this player", val: r => fmt(r.att_share, 1) + "%" },
+        { lbl: "Kill %", sortKey: "kill_pct", tip: "How often a swing scores a point", val: r => fmt(r.kill_pct, 1) + "%" },
+        { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a swing goes out, hits the net, or gets blocked for a point loss (lower is better)", val: r => fmt(r.err_pct, 1) + "%" },
+        { lbl: "Kills / 100R", sortKey: "kills_100r", sortVal: r => r.att_per_r * r.kill_pct, tip: "Attack kills scored per 100 rallies played (combines volume and finishing)", val: r => fmt(r.att_per_r * r.kill_pct, 1) }
       ]
     },
     setter: {
       label: "Setter", short: "SET", advTab: "setter", color: "var(--role-setter)", ink: "var(--role-setter)", src: roleSetters,
       eff: r => r.s_eff,
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Setters (min 100 rallies, 35 actions) ranked by latent-archetype empirical-Bayes delivery efficiency.",
+      desc: "Qualified Setters (min 250 rallies, 100 sets) ranked by how often their sets create clean, scoring swings.",
       primaryStat: r => `${fmt(r.att_pct, 1)}% attackable`,
-      detail: r => `${r.act.toLocaleString()} sets · ${fmt(r.tm_hit, 3)} team hitting · ${fmt(r.err_pct, 1)}% errors`,
-      tip: "How often sets put attackers into clean scoring swings.",
-      sub: r => `${r.is_primary ? "Primary" : "Spot"} · ${r.act.toLocaleString()} actions${r.dumps ? ` (${plur(r.dumps, "dump")})` : ""}`,
-      podiumStat: r => `${fmt(r.att_pct, 1)}% attackable · ${fmt(r.tm_hit, 3)} team hit`,
+      detail: r => `${r.act.toLocaleString()} sets · ${fmt(r.set_share, 1)}% of team · ${fmt(r.err_pct, 1)}% errors`,
+      tip: "How often sets give teammates clean swings that turn into points.",
+      sub: r => `${r.is_primary ? "Primary" : "Spot"} · ${r.act.toLocaleString()} sets${r.dumps ? ` (${plur(r.dumps, "dump")})` : ""}`,
+      podiumStat: r => `${fmt(r.att_pct, 1)}% attackable · ${fmt(r.err_pct, 1)}% err`,
       cols: [
-        { lbl: "Setter Eff", sortKey: "eff", tip: "Latent-archetype empirical-Bayes set-delivery rating", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Attackable %", sortKey: "att_pct", tip: "Sets leading directly to a team swing or scoring dump", val: r => fmt(r.att_pct, 1) + "%" },
-        { lbl: "Team Hit", sortKey: "tm_hit", tip: "Team hitting efficiency on swings off this setter's sets", val: r => fmt(r.tm_hit, 3) },
-        { lbl: "Assist %", sortKey: "box_ast_pct", tip: "Box-score assist conversion per set", val: r => r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-" },
-        { lbl: "Error %", sortKey: "err_pct", tip: "Terminal setting or dump error rate", val: r => fmt(r.err_pct, 1) + "%" }
+        { lbl: "Setter Eff", sortKey: "eff", tip: "Setting impact per 100 sets compared to an average setter (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Set Share", sortKey: "set_share", tip: "Percent of their team's sets handled by this player", val: r => fmt(r.set_share, 1) + "%" },
+        { lbl: "Attackable %", sortKey: "att_pct", tip: "How often a set gives a teammate a clean swing (or scores on a dump)", val: r => fmt(r.att_pct, 1) + "%" },
+        { lbl: "Assist %", sortKey: "box_ast_pct", tip: "How often a set leads straight to a teammate's point in box-score games", val: r => r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-" },
+        { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a set or dump loses the point right away (lower is better)", val: r => fmt(r.err_pct, 1) + "%" }
       ]
     },
     libero: {
       label: "Libero", short: "LIB", advTab: "libero", color: "var(--role-libero)", ink: "var(--role-libero-ink)", src: roleLiberos,
       eff: getLiberoEff,
-      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Liberos (min 100 rallies, 40 first contacts) ranked by first-contact pass quality on serve-receives and floor digs.",
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(68px,0.65fr))",
+      desc: "Qualified Liberos (min 300 rallies, 75 passes) ranked by overall passing and digging impact.",
       primaryStat: r => `${fmt(r.clean, 1)}% clean passes`,
-      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · Cov ${fmt(r.cov_oaa, 1, true)} · ${fmt(r.in_sys, 1)}% in-system · ${fmt(r.sec_pct, 1)}% 2nd-touch`,
-      tip: "Coverage, serve-receive, floor dig, and non-spiker second-touch impact.",
-      sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.fc_n.toLocaleString()} passes (${r.sr_n} SR, ${r.dig_n} digs) · ${fmt(r.err_pct, 1)}% err`,
-      podiumStat: r => `${fmt(r.clean, 1)}% clean · Cov ${fmt(r.cov_oaa, 1, true)}`,
+      detail: r => `${r.fc_n.toLocaleString()} passes (${r.sr_n} rec, ${r.dig_n} digs) · ${fmt(r.fc_share, 1)}% of team · ${fmt(r.err_pct, 1)}% errors`,
+      tip: "How well this player passes serves, digs spikes, and covers the court.",
+      sub: r => `${r.is_primary ? "Primary" : "Hybrid"} · ${r.fc_n.toLocaleString()} passes (${r.sr_n} rec, ${r.dig_n} digs)`,
+      podiumStat: r => `${fmt(r.fc_share, 1)}% share · ${fmt(r.err_pct, 1)}% err`,
       cols: [
-        { lbl: "Libero Eff", sortKey: "eff", tip: "Composite OAA + Two-Way + Defensive RAPM points saved per 100 threats", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Coverage", sortKey: "cov_oaa", tip: "Saves Above Expected from preventing untouched kills and aces (Cov-OAA)", val: r => fmt(r.cov_oaa, 1, true) },
-        { lbl: "In-System %", sortKey: "in_sys", tip: "Passes leading directly to a clean team attack", val: r => fmt(r.in_sys, 1) + "%" },
-        { lbl: "Serve-Rcv", sortKey: "sr_eff", tip: "Serve-receive Outs Above Average (SR-OAA)", val: r => fmt(r.sr_eff, 1, true) },
-        { lbl: "Floor Dig", sortKey: "dig_eff", tip: "Floor-dig Outs Above Average off attacks, tips, dumps, and block covers (Dig-OAA)", val: r => fmt(r.dig_eff, 1, true) }
+        { lbl: "Libero Eff", sortKey: "eff", tip: "Overall defensive impact from passing serves, digging spikes, and covering the court (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Pass Share", sortKey: "fc_share", tip: "Percent of their team's passes and digs handled by this player", val: r => fmt(r.fc_share, 1) + "%" },
+        { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a pass or dig loses the point right away (lower is better)", val: r => fmt(r.err_pct, 1) + "%" },
+        { lbl: "Receives", sortKey: "sr_eff", tip: "Score out of 100 for passing opponent serves, compared to other qualified Liberos (50 = average)", val: r => fmtLibScore(r.sr_eff, sLibSrVals) },
+        { lbl: "Digs", sortKey: "dig_eff", tip: "Score out of 100 for digging opponent spikes and tips, compared to other qualified Liberos (50 = average)", val: r => fmtLibScore(r.dig_eff, sLibDigVals) }
       ]
     },
     srv: {
       label: "Server", short: "SRV", advTab: "specialists", color: "var(--role-server)", ink: "var(--role-server)", src: specServers,
       eff: r => (100 * r.sum_d) / (r.n + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Servers (min 100 rallies, 25 serves) ranked by scoring pressure created from the service line.",
+      desc: "Qualified Servers (min 300 rallies, 35 serves) ranked by pressure and points created from the service line.",
       primaryStat: r => `${fmt(r.ace_pct, 1)}% aces`,
       detail: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float) · ${fmt(r.err_pct, 1)}% faults`,
-      tip: "Direct aces and tough serve pressure against opposing passers.",
+      tip: "How well this player scores aces and disrupts opposing passers.",
       sub: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float)`,
-      podiumStat: r => `${fmt(r.ace_pct, 1)}% aces`,
+      podiumStat: r => `${fmt(r.ace_pct, 1)}% aces · ${fmt(r.err_pct, 1)}% fault`,
       cols: [
-        { lbl: "Serve Eff", sortKey: "eff", tip: "Serve pressure points per 100 serves above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Ace %", sortKey: "ace_pct", tip: "Direct aces plus serves forcing a failed pass", val: r => fmt(r.ace_pct, 1) + "%" },
-        { lbl: "Fault %", sortKey: "err_pct", tip: "Serve error percentage", val: r => fmt(r.err_pct, 1) + "%" },
-        { lbl: "Opp In-Sys %", sortKey: "opp_g3_pct", tip: "Opponent in-system attack rate allowed off serve (lower is better)", val: r => fmt(r.opp_g3_pct, 1) + "%" },
-        { lbl: "Float %", sortKey: "flt_pct", tip: "Share of serves that are float serves", val: r => fmt(r.flt_pct, 1) + "%" }
+        { lbl: "Serve Eff", sortKey: "eff", tip: "Serving impact per 100 serves compared to an average server (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Ace %", sortKey: "ace_pct", tip: "How often a serve scores an ace or forces an unplayable pass", val: r => fmt(r.ace_pct, 1) + "%" },
+        { lbl: "Fault %", sortKey: "err_pct", asc: true, tip: "How often a serve goes out or into the net (lower is better)", val: r => fmt(r.err_pct, 1) + "%" },
+        { lbl: "Disrupt %", sortKey: "disrupt_pct", sortVal: r => r.opp_g3_pct !== null ? (100 - r.opp_g3_pct) : null, tip: "How often a received serve stops the other team from getting a clean attack", val: r => r.opp_g3_pct !== null ? fmt(100 - r.opp_g3_pct, 1) + "%" : "-" },
+        { lbl: "Aces / 100R", sortKey: "aces_100r", sortVal: r => (r.n / Math.max(1, r.rallies)) * r.ace_pct, tip: "Aces and forced failed passes scored per 100 rallies played", val: r => fmt((r.n / Math.max(1, r.rallies)) * r.ace_pct, 1) }
       ]
     },
     blk: {
       label: "Blocker", short: "BLK", advTab: "specialists", color: "var(--role-blocker)", ink: "var(--role-blocker)", src: specBlockers,
       eff: r => (100 * r.sum_d) / (r.n + 25),
-      gridCols: "minmax(180px,1.6fr) repeat(4, minmax(76px,0.75fr))",
-      desc: "Qualified Blockers (min 100 rallies, 15 blocks) ranked by net block impact shutting down attacks or keeping balls playable.",
+      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      desc: "Qualified Blockers (min 100 rallies, 15 blocks) ranked by impact stuffing swings or slowing balls down at the net.",
       primaryStat: r => `${fmt(r.stuff_pct, 1)}% stuff blocks`,
       detail: r => `${r.n.toLocaleString()} blocks · ${fmt(r.inplay_pct, 1)}% kept in play`,
-      tip: "Net blocks winning the rally outright or slowing swings for defenders.",
+      tip: "How well this player stuffs spikes or slows them down for defenders.",
       sub: r => `${r.n.toLocaleString()} blocks across ${r.rallies.toLocaleString()} rallies`,
       podiumStat: r => `${fmt(r.stuff_pct, 1)}% stuff`,
       cols: [
-        { lbl: "Block Eff", sortKey: "eff", tip: "Block points added per 100 net blocks above human baseline", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Stuff %", sortKey: "stuff_pct", tip: "Blocks winning the point outright", val: r => fmt(r.stuff_pct, 1) + "%" },
-        { lbl: "In-Play %", sortKey: "inplay_pct", tip: "Blocks deflected safely to keep play alive", val: r => fmt(r.inplay_pct, 1) + "%" },
-        { lbl: "Error %", sortKey: "err_pct", tip: "Blocks tooled out or resulting in an immediate point loss", val: r => fmt(r.err_pct, 1) + "%" }
+        { lbl: "Block Eff", sortKey: "eff", tip: "Blocking impact per 100 blocks compared to an average blocker (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Blocks / 100R", sortKey: "blk_100r", sortVal: r => (100 * r.n) / Math.max(1, r.rallies), tip: "Blocks touched per 100 rallies played", val: r => fmt((100 * r.n) / Math.max(1, r.rallies), 1) },
+        { lbl: "Stuff %", sortKey: "stuff_pct", tip: "How often a block wins the point right away", val: r => fmt(r.stuff_pct, 1) + "%" },
+        { lbl: "In-Play %", sortKey: "inplay_pct", tip: "How often a block slows the ball down safely so teammates can play it", val: r => fmt(r.inplay_pct, 1) + "%" },
+        { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a block gets hit out of bounds or loses the point right away (lower is better)", val: r => fmt(r.err_pct, 1) + "%" }
       ]
     }
   };
@@ -116,6 +117,9 @@
       rankByKey: new Map(sorted.map((r, i) => [pKey(r.name, r.id), i + 1]))
     };
   });
+  const sLibSrVals = sortedNums(ROLE_STORE.libero.sorted.map(r => r.sr_eff));
+  const sLibDigVals = sortedNums(ROLE_STORE.libero.sorted.map(r => r.dig_eff));
+  const fmtLibScore = (v, vals) => (v === null || v === undefined || Number.isNaN(v)) ? "-" : `${sPct(v, vals)}/100`;
 
   const sQualVpmVals = sortedNums(qualPlayers.map(p => p.vpm));
   const sQualRapmVals = sortedNums(qualPlayers.map(p => p.rapm));
@@ -359,22 +363,22 @@
       bSpk ? {
         badge: ROLE_CFG.spiker.short, lbl: "#1 spiker", color: ROLE_CFG.spiker.color, ink: ROLE_CFG.spiker.ink,
         val: bSpk.name, name: bSpk.name, id: bSpk.id,
-        sub: `${fmt(bSpk.kill_pct, 1)}% kills · ${fmt(bSpk.true_hit, 3)} hit · ${bSpk.att.toLocaleString()} swings`,
-        tip: "Top qualified Spiker by attacking Expected Points Added",
+        sub: `${fmt(bSpk.kill_pct, 1)}% kills · ${fmt(bSpk.err_pct, 1)}% err · ${bSpk.att.toLocaleString()} swings`,
+        tip: "Top qualified Spiker by attacking impact",
         mmr_idx: bSpk.mmr_idx, advTab: "spiker"
       } : null,
       bSet ? {
         badge: ROLE_CFG.setter.short, lbl: "#1 setter", color: ROLE_CFG.setter.color, ink: ROLE_CFG.setter.ink,
         val: bSet.name, name: bSet.name, id: bSet.id,
-        sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.tm_hit, 3)} team hit`,
-        tip: "Top qualified Setter by setting pass-to-attack quality",
+        sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.set_share, 1)}% of team sets`,
+        tip: "Top qualified Setter by setting impact",
         mmr_idx: bSet.mmr_idx, advTab: "setter"
       } : null,
       bLib ? {
         badge: ROLE_CFG.libero.short, lbl: "#1 libero", color: ROLE_CFG.libero.color, ink: ROLE_CFG.libero.ink,
         val: bLib.name, name: bLib.name, id: bLib.id,
-        sub: `${fmt(bLib.clean, 1)}% clean · ${fmt(bLib.in_sys, 1)}% in-system`,
-        tip: "Top qualified Libero on serve-receives and floor digs",
+        sub: `${fmt(bLib.fc_share, 1)}% pass share · ${fmt(bLib.err_pct, 1)}% errors`,
+        tip: "Top qualified Libero by passing and digging impact",
         mmr_idx: bLib.mmr_idx, advTab: "libero"
       } : null
     ].filter(Boolean);
@@ -592,16 +596,18 @@
     document.getElementById("s-role-desc").textContent = cfg.desc;
 
     const q = state.simpleRoleSearch.trim().toLowerCase();
-    const sk = cfg.cols.some(c => c.sortKey === state.simpleRoleSort.key) ? state.simpleRoleSort.key : "eff";
+    const sortCol = cfg.cols.find(c => c.sortKey === state.simpleRoleSort.key) || cfg.cols[0];
+    const sk = sortCol.sortKey;
     const sd = state.simpleRoleSort.dir;
     const allRows = st.sorted.map((r, idx) => ({ r, rk: idx + 1, eff: cfg.eff(r) }));
     const filtered = allRows.filter(x => !q || x.r.name.toLowerCase().includes(q));
-    const getSortV = x => sk === "eff" ? x.eff : x.r[sk];
+    const getSortV = x => sk === "eff" ? x.eff : (sortCol.sortVal ? sortCol.sortVal(x.r, x.eff) : x.r[sk]);
     filtered.sort((a, b) => {
       const va = getSortV(a), vb = getSortV(b);
-      if (va == null && vb == null) return a.rk - b.rk;
-      if (va == null) return 1;
-      if (vb == null) return -1;
+      const na = va == null || Number.isNaN(va), nb = vb == null || Number.isNaN(vb);
+      if (na && nb) return a.rk - b.rk;
+      if (na) return 1;
+      if (nb) return -1;
       return (va - vb) * sd || (a.rk - b.rk);
     });
     const shown = filtered.slice(0, state.simpleRoleLimit);
@@ -629,8 +635,8 @@
         </button>`).join("");
       listEl.innerHTML = headHtml + rowsHtml;
       listEl.querySelectorAll("[data-rsort]").forEach(btn => btn.addEventListener("click", () => {
-        const k = btn.dataset.rsort;
-        state.simpleRoleSort = state.simpleRoleSort.key === k ? { key: k, dir: -state.simpleRoleSort.dir } : { key: k, dir: -1 };
+        const k = btn.dataset.rsort, col = cfg.cols.find(c => c.sortKey === k);
+        state.simpleRoleSort = state.simpleRoleSort.key === k ? { key: k, dir: -state.simpleRoleSort.dir } : { key: k, dir: col && col.asc ? 1 : -1 };
         renderSimpleRoles();
       }));
       listEl.querySelectorAll("[data-ri]").forEach(btn => btn.addEventListener("click", () => {

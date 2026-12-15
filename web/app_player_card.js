@@ -241,9 +241,9 @@
     const defSpan = matchCardRows ? "" : ' style="grid-column:1 / -1;"';
     return `<div class="pc-stat-grid">
       ${matchesBlock}
-      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-spiker);">offense</div>${kvRows([["kill %", sp ? `${fmt(sp.kill_pct, 1)}%` : "-"], ["true hit %", sp ? fmt(sp.true_hit, 3) : "-"], ["pts / 100r", br ? fmt(br.pts, 1) : "-"], ["spikes / 100r", br ? fmt(br.spk, 1) : "-"]])}</div>
-      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-setter);">setting &amp; net</div>${kvRows([["attackable %", st ? `${fmt(st.att_pct, 1)}%` : "-"], ["team hit %", st ? fmt(st.tm_hit, 3) : "-"], ["blocks / 100r", br ? fmt(br.blk, 1) : "-"], ["aces / 100r", br ? fmt(br.ace, 1) : "-"]])}</div>
-      <div class="pc-stat-card"${defSpan}><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">defense</div>${kvRows([["clean pass %", lb ? `${fmt(lb.clean, 1)}%` : "-", lb && lb.clean >= 94 ? "pos" : ""], ["in-system %", lb ? `${fmt(lb.in_sys, 1)}%` : "-"], ["digs / 100r", br ? fmt(br.dig, 1) : "-"], ["receives / 100r", br ? fmt(br.rcv, 1) : "-"]])}</div>
+      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-spiker);">offense</div>${kvRows([["kill %", sp ? `${fmt(sp.kill_pct, 1)}%` : "-"], ["error %", sp ? `${fmt(sp.err_pct, 1)}%` : "-"], ["pts / 100r", br ? fmt(br.pts, 1) : "-"], ["spikes / 100r", br ? fmt(br.spk, 1) : "-"]])}</div>
+      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-setter);">setting &amp; net</div>${kvRows([["attackable %", st ? `${fmt(st.att_pct, 1)}%` : "-"], ["set share", st ? `${fmt(st.set_share, 1)}%` : "-"], ["blocks / 100r", br ? fmt(br.blk, 1) : "-"], ["aces / 100r", br ? fmt(br.ace, 1) : "-"]])}</div>
+      <div class="pc-stat-card"${defSpan}><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">defense</div>${kvRows([["clean pass %", lb ? `${fmt(lb.clean, 1)}%` : "-", lb && lb.clean >= 94 ? "pos" : ""], ["pass share", lb ? `${fmt(lb.fc_share, 1)}%` : "-"], ["digs / 100r", br ? fmt(br.dig, 1) : "-"], ["receives / 100r", br ? fmt(br.rcv, 1) : "-"]])}</div>
     </div>`;
   }
 
