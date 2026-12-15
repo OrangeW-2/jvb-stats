@@ -70,8 +70,8 @@ def compute_specialist_metrics(
         v_pg = v_pg_by_rally[ri]
         std_epas = oof_std_epas[ri]
         # `.vbr` reconstruction cannot attribute ~25-30% of non-combo blocks to a
-        # slot, which biases Stuff% / Blk-Eff, so Blocker metrics stay `.vbtsess`-only.
-        block_ok = r.get("src", "vbtsess") != "vbr"
+        # slot, which biases Stuff% / Blk-Eff, so Blocker metrics skip `src == "vbr"`.
+        block_ok = r.get("src", "archive") != "vbr"
         for i, c in enumerate(cs):
             k = c.get("key")
             if not rm._is_human(k):

@@ -1,6 +1,6 @@
 """Events-only `.vbr` play-by-play (PBP) reconstruction for Just Volleyball.
 
-Rebuilds contact-only rally telemetry (the `.vbtsess` PBP schema) from the
+Rebuilds contact-only rally telemetry from the
 `events` variant array of a `.vbr` replay, without touching the 30 fps 3D pose
 frames. The output feeds `build_site.py`, `role_metrics.py`, and
 `extra_metrics.py` unchanged and is tagged `"src": "vbr"`.

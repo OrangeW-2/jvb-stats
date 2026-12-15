@@ -868,7 +868,6 @@ def build_site(
     pbp_data = ing.extract_pbp_rallies(
         local_root, include_local, sid_latest, name_to_sid,
         archive_path=pbp_archive_path, submissions_dir=submissions_dir,
-        vbt_cache_path=ROOT_DIR / ".cache" / "vbt_cache.json.gz",
     )
     rallies = [
         r for r in pbp_data["rallies"]

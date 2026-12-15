@@ -522,7 +522,7 @@ def match_from_vbr_parsed(
             ts = mtime_ts
 
     # Apply chronological seat events so mid-match joins/rejoins match final
-    # profiles.json and .vbtsess rosters. Keep unreplaced leavers (bot=True)
+    # profiles.json and archived rosters. Keep unreplaced leavers (bot=True)
     # credited in their original slot, but vacate that slot if the same player
     # later rejoins a different slot.
     final_slots = [
@@ -889,10 +889,10 @@ def verify_and_deduplicate(
         if not sess_cands:
             continue
         sm = min(sess_cands, key=lambda s: abs(s.ts - vm.ts))
-        had_conflict = _check_authoritative_pair(sm, vm, "vbr<->vbtsess", overlaps, allow_low_trust_set0=True)
+        had_conflict = _check_authoritative_pair(sm, vm, "vbr<->sess", overlaps, allow_low_trust_set0=True)
         if had_conflict and (vm.vbr_rank[0] < 3 or not _matches_any_profile(vm, prof_recs)):
             prefer_sess_ids.add(sm.source_id)
-        overlaps["vbr_vbtsess"] += 1
+        overlaps["vbr_sess"] += 1
 
     matched_vbr_ids: set[str] = set()
     matched_sess_ids: set[str] = set()
@@ -934,9 +934,9 @@ def verify_and_deduplicate(
 
             s_cands.sort(key=_s_key)
             sm = s_cands[0]
-            _check_authoritative_pair(pm, sm, "profiles<->vbtsess", overlaps)
+            _check_authoritative_pair(pm, sm, "profiles<->sess", overlaps)
             matched_sess_ids.add(sm.source_id)
-            overlaps["profiles_vbtsess"] += 1
+            overlaps["profiles_sess"] += 1
 
     merged: list[MatchRecord] = []
     emitted_ids: set[str] = set()
@@ -995,4 +995,4 @@ def verify_and_deduplicate(
 
 
 
-from vbt_ingest import extract_pbp_rallies, load_vbtsess_matches  # noqa: E402,F401
+from pbp_ingest import extract_pbp_rallies  # noqa: E402,F401

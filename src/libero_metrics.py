@@ -1,4 +1,4 @@
-"""Next-generation VBT-agnostic Libero rating engine.
+"""Next-generation contact-only Libero rating engine.
 
 Combines:
 1. Phase-stratified DataVolley pass-grade values V(g, phase) across Serve-Receive,

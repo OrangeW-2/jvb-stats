@@ -39,10 +39,6 @@ VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
 })
 VBR_PBP_PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
-VBT_KEEP_META = frozenset({
-    "online", "practice", "set_points", "sets_to_win", "team_size", "stage", "match_seed",
-})
-VBTSESS_MATCH_EVENTS = frozenset({"rally_end", "slot_assign", "slot_release", "side_switch"})
 MAX_ZIP_PROFILE_BYTES = 16 * 1024 * 1024
 MAX_ZIP_VBR_JSON_BYTES = 80 * 1024 * 1024
 MAX_ZIP_VBR_RAW_BYTES = 32 * 1024 * 1024
@@ -188,11 +184,6 @@ def iter_json_gz_vbr_entries(submissions_dir: pathlib.Path | None) -> list[tuple
                 item.get("events") if isinstance(item.get("events"), list) else [],
             ))
     return out
-
-
-def iter_json_gz_vbtsess_entries(submissions_dir: pathlib.Path | None) -> list[dict]:
-    """Deprecated: `.vbtsess` (mod telemetry) ingestion is disabled."""
-    return []
 
 
 def iter_json_gz_pbp_rallies(submissions_dir: pathlib.Path | None) -> list[dict]:
@@ -456,56 +447,11 @@ def _scrub_vbr_entry(
     }
 
 
-def _scrub_vbtsess_event(ev: dict[str, Any]) -> dict[str, Any] | None:
-    et = ev.get("type")
-    if et not in VBTSESS_MATCH_EVENTS:
-        return None
-    if et == "rally_end":
-        return {"t": ev.get("t", 0), "type": et, "winner": ev.get("winner", 0)}
-    if et == "slot_assign":
-        ent = ev.get("entity") if isinstance(ev.get("entity"), dict) else {}
-        return {"t": ev.get("t", 0), "type": et, "slot": ev.get("slot", -1), "entity": {"side": int(ent.get("side", 0))}}
-    if et == "slot_release":
-        return {"t": ev.get("t", 0), "type": et, "slot": ev.get("slot", -1)}
-    out: dict[str, Any] = {"t": ev.get("t", 0), "type": et, "slot": ev.get("slot", -1)}
-    if "side" in ev:
-        out["side"] = ev["side"]
-    return out
-
-
-def _scrub_vbtsess_entry(fname: str, mtime_s: float, ts_val: float, ent: dict[str, Any]) -> dict[str, Any]:
-    hdr = ent.get("hdr") or {}
-    clean_events = [ce for ev in (ent.get("events") or []) if isinstance(ev, dict) and (ce := _scrub_vbtsess_event(ev))]
-    return {
-        "name": fname,
-        "mtime": mtime_s,
-        "ts": ts_val,
-        "ent": {
-            "first_world": ent.get("first_world"),
-            "hdr": {
-                "meta": {k: v for k, v in (hdr.get("meta") or {}).items() if k in VBT_KEEP_META},
-                "entities": [
-                    {
-                        "slot": e.get("slot", -1),
-                        "side": int(e["side"]),
-                        "name": str(e.get("name", "")),
-                        "is_bot": bool(e.get("is_bot", False)),
-                    }
-                    for e in (hdr.get("entities") or [])
-                    if isinstance(e, dict) and "side" in e
-                ],
-            },
-            "events": clean_events,
-        },
-    }
-
-
 def cmd_seed(args: argparse.Namespace) -> int:
     """Scrub local baseline data and upload baseline/*.zip, local_*.json.gz, and pbp_archive.json.gz to R2."""
-    # Always import ingest before vbt_ingest/vbr_pbp to avoid circular import errors.
+    # Always import ingest before pbp_ingest/vbr_pbp to avoid circular import errors.
     import ingest as ing  # noqa: PLC0415
     import vbr_pbp  # noqa: PLC0415
-    import vbt_ingest  # noqa: PLC0415
 
     local_root = args.local_root
     subs_dir = args.submissions
@@ -534,8 +480,6 @@ def cmd_seed(args: argparse.Namespace) -> int:
             meta, slots, events = ing.read_vbr_file_meta_slots_events(p, keep_event_kinds=keep_kinds)
             vbr_entries.append(_scrub_vbr_entry(p.name, pst.st_mtime, meta, slots, events))
 
-    vbt_entries: list[dict[str, Any]] = []
-
     active_prof = (profiles_list[2] if len(profiles_list) >= 3 else profiles_list[0]) if profiles_list else {}
     first_pr = (active_prof.get("profiles") or [{}])[0] if isinstance(active_prof.get("profiles"), list) else {}
     local_doc = {
@@ -547,7 +491,6 @@ def cmd_seed(args: argparse.Namespace) -> int:
         },
         "profiles": profiles_list,
         "vbr_replays": vbr_entries,
-        "vbtsess_entries": vbt_entries,
     }
     assert_no_forbidden_keys(local_doc)
     local_gz = gzip.compress(json.dumps(local_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), mtime=0)
@@ -570,7 +513,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
 
     print(
         f"Seeded R2 bucket {client.bucket}: local_orangew={len(local_gz):,}B "
-        f"({len(profiles_list)} profiles, {len(vbr_entries)} vbr, {len(vbt_entries)} vbtsess), "
+        f"({len(profiles_list)} profiles, {len(vbr_entries)} vbr), "
         f"pbp_archive={pbp_archive.stat().st_size:,}B, zips uploaded={uploaded_zips} skipped={skipped_zips}"
     )
     return 0
@@ -604,7 +547,7 @@ def _rally_session_key(r: dict[str, Any]) -> str:
 def _rally_session_rank(rs: list[dict[str, Any]]) -> tuple[int, int]:
     if not rs:
         return (-1, 0)
-    return (1 if rs[0].get("src", "vbtsess") == "vbtsess" else 0, len(rs))
+    return (1 if rs[0].get("src", "archive") != "vbr" else 0, len(rs))
 
 
 def cmd_pull(args: argparse.Namespace) -> int:

@@ -35,7 +35,6 @@ TRUSTED_GZIP_NAMES = frozenset({"community_corpus.json.gz", "pbp_archive.json.gz
 COUNT_TABLES = (
     "profile_matches",
     "vbr_replays",
-    "vbtsess_entries",
     "pbp_sessions",
     "pbp_rallies",
     "recent_uploads",
@@ -64,13 +63,6 @@ CREATE TABLE IF NOT EXISTS vbr_replays (
     meta_json TEXT NOT NULL,
     slots_json TEXT NOT NULL,
     events_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS vbtsess_entries (
-    name TEXT PRIMARY KEY,
-    mtime REAL NOT NULL,
-    ent_json TEXT NOT NULL,
-    ts REAL
 );
 
 CREATE TABLE IF NOT EXISTS pbp_sessions (
@@ -129,7 +121,7 @@ def _raw_match_richness(m: dict[str, Any]) -> tuple[int, int, int, int]:
 def _pbp_rank(src: str, count: int) -> tuple[int, int]:
     if count <= 0:
         return (-1, 0)
-    return (1 if src == "vbtsess" else 0, count)
+    return (1 if src != "vbr" else 0, count)
 
 
 def _open_existing_db(db_path: pathlib.Path) -> sqlite3.Connection:
@@ -283,26 +275,6 @@ def _stage_vbr_item(
         staged[rkey] = (vbr_ts, cleaned)
 
 
-def _stage_vbtsess_item(
-    item: dict[str, Any],
-    staged: dict[str, tuple[float, float | None, dict[str, Any]]],
-) -> None:
-    name = str(item.get("name") or "").strip()
-    ent = item.get("ent")
-    if not name or not isinstance(ent, dict):
-        return
-    mtime = float(item.get("mtime") or 0.0)
-    ts_val = float(item["ts"]) if item.get("ts") is not None else None
-    scrubbed = r2_sync._scrub_vbtsess_entry(name, mtime, ts_val or 0.0, ent)
-    clean_ent = scrubbed["ent"]
-    if ent.get("skip"):
-        clean_ent["skip"] = ent["skip"]
-    clean_ent = r2_sync._strip_forbidden_keys(clean_ent)
-    prev = staged.get(name)
-    if prev is None or len(clean_ent.get("events") or []) > len(prev[2].get("events") or []):
-        staged[name] = (mtime, ts_val, clean_ent)
-
-
 def _stage_pbp_list(
     rallies: list[Any],
     staged: dict[str, list[dict[str, Any]]],
@@ -354,8 +326,6 @@ def ingest_bundle(
                 "profile_matches_updated": 0,
                 "vbr_added": 0,
                 "vbr_updated": 0,
-                "vbtsess_added": 0,
-                "vbtsess_updated": 0,
                 "pbp_sessions_updated": 0,
                 "pbp_rallies_total": 0,
                 "recent_uploads_added": 0,
@@ -363,7 +333,6 @@ def ingest_bundle(
 
     staged_profiles: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]] = {}
     staged_vbr: dict[str, tuple[float, dict[str, Any]]] = {}
-    staged_vbtsess: dict[str, tuple[float, float | None, dict[str, Any]]] = {}
     staged_pbp: dict[str, list[dict[str, Any]]] = {}
     staged_uploads: dict[tuple[str, str], tuple[str, str]] = {}
 
@@ -441,7 +410,6 @@ def ingest_bundle(
         for item in doc.get("vbr_replays") or []:
             if isinstance(item, dict):
                 _stage_vbr_item(item, f"{path.name}.vbr", collected_ts, staged_vbr)
-        # Legacy `vbtsess_entries` are ignored (vanilla `.vbr` + `profiles.json` only).
         raw_pbp = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
         if isinstance(raw_pbp, list):
             _stage_pbp_list(raw_pbp, staged_pbp)
@@ -454,13 +422,11 @@ def ingest_bundle(
     r2_sync.assert_no_forbidden_keys({
         "profile_matches": [m for _, _, m in staged_profiles.values()],
         "vbr_replays": [v for _, v in staged_vbr.values()],
-        "vbtsess_entries": [ent for _, _, ent in staged_vbtsess.values()],
         "pbp_rallies": list(staged_pbp.values()),
     })
 
     profile_added = profile_updated = 0
     vbr_added = vbr_updated = 0
-    vbtsess_added = vbtsess_updated = 0
     pbp_sessions_updated = 0
     uploads_added = 0
     now_iso = _utc_now_iso()
@@ -534,29 +500,10 @@ def ingest_bundle(
                 )
                 vbr_updated += 1
 
-        for name, (mtime, ts_val, ent) in staged_vbtsess.items():
-            ev_count = len(ent.get("events") or [])
-            ent_json = _dumps_compact(ent)
-            row = conn.execute("SELECT ent_json FROM vbtsess_entries WHERE name = ?", (name,)).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO vbtsess_entries (name, mtime, ent_json, ts) VALUES (?, ?, ?, ?)",
-                    (name, float(mtime), ent_json, ts_val),
-                )
-                vbtsess_added += 1
-            else:
-                old_ent = json.loads(row[0])
-                if ev_count > len(old_ent.get("events") or []):
-                    conn.execute(
-                        "UPDATE vbtsess_entries SET mtime = ?, ent_json = ?, ts = ? WHERE name = ?",
-                        (float(mtime), ent_json, ts_val, name),
-                    )
-                    vbtsess_updated += 1
-
         for sk, rs in staged_pbp.items():
             if not rs:
                 continue
-            src = str(rs[0].get("src") or "vbtsess")
+            src = str(rs[0].get("src") or "archive")
             new_rank = _pbp_rank(src, len(rs))
             row = conn.execute(
                 "SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?",
@@ -606,8 +553,6 @@ def ingest_bundle(
         "profile_matches_updated": profile_updated,
         "vbr_added": vbr_added,
         "vbr_updated": vbr_updated,
-        "vbtsess_added": vbtsess_added,
-        "vbtsess_updated": vbtsess_updated,
         "pbp_sessions_updated": pbp_sessions_updated,
         "pbp_rallies_total": pbp_rallies_total,
         "recent_uploads_added": uploads_added,
@@ -684,11 +629,6 @@ def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dic
         )
         for fname, mtime_ts, meta_json, slots_json, events_json in rows
     ]
-
-
-def iter_sqlite_vbtsess_entries(db_path: pathlib.Path) -> list[dict[str, Any]]:
-    """Deprecated: `.vbtsess` (mod telemetry) ingestion is disabled."""
-    return []
 
 
 def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:

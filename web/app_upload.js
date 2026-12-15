@@ -13,7 +13,7 @@
   const PROFILE_KEEP_KEYS = ["name", "uid", "level", "xp", "stats"];
   const PBP_SFX = new Set(["spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"]);
   const PRESENCE_KINDS = new Set(["bigspike", "fx_impact", "combo_burst", "shock"]);
-  const SKIP_DIRS = new Set(["cache", "shader_cache", "vbt", "logs", "match_logs", "vulkan", "prof"]);
+  const SKIP_DIRS = new Set(["cache", "shader_cache", "logs", "match_logs", "vulkan", "prof"]);
 
   const utf8Enc = new TextEncoder();
   const utf8Dec = new TextDecoder("utf-8", { fatal: true });

@@ -36,19 +36,9 @@ Run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball
 
 ## Play-by-Play Sources
 
-Play-by-play (PBP) rallies come from two sources:
-
-1. `.vbtsess` VBT recordings (full contact telemetry). A `.vbtsess` recording always wins for a given `match_seed`.
-2. `.vbr` replay contact events, reconstructed by `src/vbr_pbp.py` when no `.vbtsess` recording exists (`"src": "vbr"`).
+Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by `src/vbr_pbp.py` (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive.
 
 Both the browser uploader and collector `v1.1` keep only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames). Blocker metrics ignore `src == "vbr"` rallies because ~25-30% of non-combo blocks have no slot ID.
-
-Check `.vbr` reconstruction against local `.vbtsess` recordings:
-
-```powershell
-python scripts/vbr_pbp_bench.py                                 # Gate 1: correlation table
-python scripts/vbr_pbp_bench.py --collector-zip <bundle.zip>    # Gate 2: v1.1 round-trip
-```
 
 ## Local Build
 

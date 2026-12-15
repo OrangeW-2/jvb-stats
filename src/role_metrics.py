@@ -592,7 +592,7 @@ def compute_role_metrics(
             L = len(cs)
             std_epas = oof_std_epas[r_idx]
             is_rec = r["ts"] >= rec_cutoff
-            block_ok = r.get("src", "vbtsess") != "vbr"
+            block_ok = r.get("src", "archive") != "vbr"
 
             for k in set(r["team_pos"] + r["team_neg"]):
                 if _is_human(k):
