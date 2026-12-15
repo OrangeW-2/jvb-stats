@@ -116,6 +116,7 @@
     <!-- SIMPLE MODE WORKSPACE (NEW DEFAULT) -->
     <div id="simple-root" class="simple-root">
       <section id="simple-home" class="simple-panel">
+        <div id="s-welcome-guide" class="panel welcome-guide hidden" role="region" aria-label="First-time user guide"></div>
         <div id="s-home-kpis" class="s-kpi-grid"></div>
         <div class="grid-12">
           <div class="panel col-7">
@@ -706,6 +707,8 @@
           <span class="footer-sep" aria-hidden="true">&middot;</span>
           <button id="footer-about" type="button" class="quick-link">About</button>
           <span class="footer-sep" aria-hidden="true">&middot;</span>
+          <button id="footer-guide" type="button" class="quick-link">Quick guide</button>
+          <span class="footer-sep" aria-hidden="true">&middot;</span>
           <button id="footer-glossary" type="button" class="quick-link">Open metric glossary</button>
           <span class="footer-sep" aria-hidden="true">&middot;</span>
           <button type="button" class="quick-link" data-open-upload>Upload data</button>
@@ -755,6 +758,11 @@
       <div id="match-modal-body" class="upload-body"></div>
     </div>
   </div>
+
+  <!-- First-Time Spotlight Tour -->
+  <div id="tour-shield" class="tour-shield hidden" aria-hidden="true"></div>
+  <div id="tour-ring" class="tour-ring hidden" aria-hidden="true"></div>
+  <div id="tour-popover" class="tour-popover hidden" role="dialog" aria-modal="false" aria-labelledby="tour-title" aria-describedby="tour-body"></div>
 
   __BODY_SCRIPTS__
 </body>

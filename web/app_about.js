@@ -28,7 +28,10 @@
       <div class="panel">
         <div class="between">
           <h2>about just volleyball stats</h2>
-          ${isAdv ? `<button id="about-back-adv" type="button" class="btn btn-sm">back to dashboard</button>` : ""}
+          <div class="row">
+            <button id="about-start-tour" type="button" class="btn btn-sm btn-primary">take 5-step tour</button>
+            ${isAdv ? `<button id="about-back-adv" type="button" class="btn btn-sm">back to dashboard</button>` : ""}
+          </div>
         </div>
         <p class="prose">
           Just Volleyball Stats is an <strong>unofficial, fan-made</strong> leaderboard and player tracker for <em>Just Volleyball</em>, created by <strong>OrangeW</strong>. It is not affiliated with, sponsored by, or endorsed by <strong>temkosoft</strong>, the developer of <em>Just Volleyball</em>. The game, its name, art, and trademarks belong to their creators.
@@ -122,6 +125,8 @@
       </div>`;
 
     bindCopyDiscord(el);
+    const tourBtn = document.getElementById("about-start-tour");
+    if (tourBtn) tourBtn.addEventListener("click", () => startSimpleTour(tourBtn));
     const backBtn = document.getElementById("about-back-adv");
     if (backBtn) backBtn.addEventListener("click", () => switchTab(backTarget));
     const upBtn = document.getElementById("about-open-upload");
@@ -137,6 +142,263 @@
     else switchTab("about", opts);
   }
 
+  // FIRST-TIME WELCOME GUIDE & 5-STEP SIMPLE TOUR
+  const GUIDE_DISMISSED_KEY = "jv_guide_dismissed";
+  const TOUR_STEPS = [
+    {
+      sel: "#main-search-wrap",
+      title: "Search any player",
+      body: "Start by finding yourself or a teammate. Type a Steam name or last 4 digits (or press / anywhere) to open their Player Card."
+    },
+    {
+      sel: "#nav-tabs-simple",
+      title: "Switch between Simple pages",
+      body: "Browse Home for overall leaders and recent lobbies, Player Card for match logs and duos, Role Leaders for position ranks, and Head-to-Head for 1v1 comparisons."
+    },
+    {
+      sel: "#simple-home .grid-12 > .panel:first-child",
+      title: "Top players & recent matches",
+      body: "Flip between Overall Impact (VPM) and All Players (MMR), click any player row to inspect their card, or open a recent match on the right for the full lobby recap."
+    },
+    {
+      sel: "#mode-toggle",
+      title: "Simple vs Advanced & Glossary",
+      body: "Stay in Simple for clean summaries, or switch to Advanced for scatter plots, Elo timelines, and formula sliders. Open Glossary anytime if a stat term is unfamiliar."
+    },
+    {
+      sel: "#open-upload",
+      title: "Upload your matches",
+      body: "Stats come from community uploads. If your lobbies are missing, click Upload Data and drop your volleyball folder: your browser strips chat, settings, and tokens locally before sending."
+    }
+  ];
+
+  const tourShieldEl = document.getElementById("tour-shield");
+  const tourRingEl = document.getElementById("tour-ring");
+  const tourPopoverEl = document.getElementById("tour-popover");
+  let activeTourSteps = [];
+  let tourIndex = -1;
+  let tourTriggerEl = null;
+  let tourSettleTimer = 0;
+
+  function dismissWelcomeGuide() {
+    storageSet(GUIDE_DISMISSED_KEY, "1");
+    const box = document.getElementById("s-welcome-guide");
+    if (box) box.classList.add("hidden");
+  }
+
+  function getVisibleTourSteps() {
+    return TOUR_STEPS.filter(step => {
+      const el = document.querySelector(step.sel);
+      if (!el || el.closest(".hidden")) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  }
+
+  function positionTour() {
+    if (tourIndex < 0 || tourIndex >= activeTourSteps.length || !tourRingEl || !tourPopoverEl) return;
+    const step = activeTourSteps[tourIndex];
+    const target = document.querySelector(step.sel);
+    if (!target) { endTour({ dismissGuide: false }); return; }
+    const rect = target.getBoundingClientRect();
+    const pad = 6;
+    const rx = Math.max(4, rect.left - pad);
+    const ry = Math.max(4, rect.top - pad);
+    const rw = Math.min(window.innerWidth - rx - 4, rect.width + pad * 2);
+    const rh = Math.min(window.innerHeight - ry - 4, rect.height + pad * 2);
+    tourRingEl.style.left = `${rx}px`;
+    tourRingEl.style.top = `${ry}px`;
+    tourRingEl.style.width = `${Math.max(24, rw)}px`;
+    tourRingEl.style.height = `${Math.max(24, rh)}px`;
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw > 640) {
+      const popW = tourPopoverEl.offsetWidth || 360;
+      const popH = tourPopoverEl.offsetHeight || 190;
+      const left = Math.max(12, Math.min(vw - popW - 12, rect.left));
+      const roomBelow = vh - (rect.bottom + 14);
+      const roomAbove = rect.top - 14;
+      let top;
+      if (roomBelow >= popH + 12 || roomBelow >= roomAbove) {
+        top = Math.min(vh - popH - 12, rect.bottom + 14);
+      } else {
+        top = Math.max(12, rect.top - popH - 14);
+      }
+      top = Math.max(12, Math.min(vh - popH - 12, top));
+      tourPopoverEl.style.left = `${left}px`;
+      tourPopoverEl.style.top = `${top}px`;
+    } else {
+      tourPopoverEl.style.left = "";
+      tourPopoverEl.style.top = "";
+    }
+  }
+
+  const onTourViewportChange = rafThrottle(() => positionTour());
+
+  function onTourKeydown(e) {
+    if (tourIndex < 0) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      endTour({ dismissGuide: true });
+    } else if (e.key === "ArrowRight") {
+      if (tourIndex + 1 < activeTourSteps.length) showTourStep(tourIndex + 1);
+    } else if (e.key === "ArrowLeft") {
+      if (tourIndex > 0) showTourStep(tourIndex - 1);
+    }
+  }
+
+  function endTour({ dismissGuide = true } = {}) {
+    tourIndex = -1;
+    activeTourSteps = [];
+    if (tourSettleTimer) { clearTimeout(tourSettleTimer); tourSettleTimer = 0; }
+    if (tourShieldEl) tourShieldEl.classList.add("hidden");
+    if (tourRingEl) tourRingEl.classList.add("hidden");
+    if (tourPopoverEl) tourPopoverEl.classList.add("hidden");
+    window.removeEventListener("scroll", onTourViewportChange, true);
+    window.removeEventListener("resize", onTourViewportChange);
+    document.removeEventListener("keydown", onTourKeydown);
+    if (dismissGuide) dismissWelcomeGuide();
+    if (tourTriggerEl && tourTriggerEl.isConnected) {
+      try { tourTriggerEl.focus({ preventScroll: true }); } catch (_) { tourTriggerEl.focus(); }
+    }
+    tourTriggerEl = null;
+  }
+
+  function showTourStep(idx) {
+    if (!tourPopoverEl || idx < 0 || idx >= activeTourSteps.length) { endTour({ dismissGuide: true }); return; }
+    tourIndex = idx;
+    const step = activeTourSteps[idx];
+    const target = document.querySelector(step.sel);
+    if (!target) { endTour({ dismissGuide: true }); return; }
+
+    const isFirst = idx === 0;
+    const isLast = idx === activeTourSteps.length - 1;
+    tourPopoverEl.innerHTML = `
+      <div class="tour-pop-head">
+        <span class="tour-step-count">Step ${idx + 1} of ${activeTourSteps.length}</span>
+        <button id="tour-skip" type="button" class="btn btn-sm">skip</button>
+      </div>
+      <h3 id="tour-title">${esc(step.title)}</h3>
+      <p id="tour-body" class="tour-pop-body">${esc(step.body)}</p>
+      <div class="tour-pop-actions">
+        <button id="tour-back" type="button" class="btn btn-sm"${isFirst ? " disabled" : ""}>back</button>
+        <button id="tour-next" type="button" class="btn btn-sm btn-primary">${isLast ? "done" : "next"}</button>
+      </div>`;
+
+    const skipBtn = document.getElementById("tour-skip");
+    const backBtn = document.getElementById("tour-back");
+    const nextBtn = document.getElementById("tour-next");
+    if (skipBtn) skipBtn.addEventListener("click", () => endTour({ dismissGuide: true }));
+    if (backBtn) backBtn.addEventListener("click", () => { if (tourIndex > 0) showTourStep(tourIndex - 1); });
+    if (nextBtn) nextBtn.addEventListener("click", () => {
+      if (tourIndex + 1 < activeTourSteps.length) showTourStep(tourIndex + 1);
+      else endTour({ dismissGuide: true });
+    });
+
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center", inline: "nearest" });
+    positionTour();
+    if (tourSettleTimer) clearTimeout(tourSettleTimer);
+    tourSettleTimer = setTimeout(positionTour, reducedMotion ? 0 : 260);
+    if (nextBtn) {
+      try { nextBtn.focus({ preventScroll: true }); } catch (_) { nextBtn.focus(); }
+    }
+  }
+
+  function startSimpleTour(triggerEl = null) {
+    if (!tourShieldEl || !tourRingEl || !tourPopoverEl) return;
+    if (state.viewMode !== "simple") setViewMode("simple", { persist: false, syncUrl: false, keepScroll: true });
+    if (state.simpleTab !== "home") switchSimpleTab("home", { skipUrl: true, keepScroll: true });
+    activeTourSteps = getVisibleTourSteps();
+    if (!activeTourSteps.length) return;
+    tourTriggerEl = triggerEl || document.activeElement;
+    tourShieldEl.classList.remove("hidden");
+    tourRingEl.classList.remove("hidden");
+    tourPopoverEl.classList.remove("hidden");
+    window.addEventListener("scroll", onTourViewportChange, true);
+    window.addEventListener("resize", onTourViewportChange);
+    document.addEventListener("keydown", onTourKeydown);
+    showTourStep(0);
+  }
+
+  function initWelcomeGuide() {
+    const box = document.getElementById("s-welcome-guide");
+    if (!box) return;
+    if (!hasPbp || storageGet(GUIDE_DISMISSED_KEY, "") === "1") {
+      box.classList.add("hidden");
+      return;
+    }
+    box.innerHTML = `
+      <div class="welcome-head">
+        <div class="welcome-copy">
+          <h2>New to Just Volleyball Stats?</h2>
+          <p class="muted prose">Here is a quick overview of what you can explore in Simple mode.</p>
+        </div>
+        <div class="welcome-actions">
+          <button id="welcome-tour-btn" type="button" class="btn btn-sm btn-primary">take 5-step tour</button>
+          <button id="welcome-dismiss-btn" type="button" class="btn btn-sm">dismiss</button>
+        </div>
+      </div>
+      <div class="welcome-grid">
+        <button type="button" class="welcome-step" data-welcome-act="search">
+          <span class="welcome-step-top"><span class="welcome-num">1</span><span>Find yourself</span></span>
+          <span class="welcome-desc">Type your Steam name above (or press /) to open your Player Card, match log, and top teammates.</span>
+        </button>
+        <button type="button" class="welcome-step" data-welcome-act="roles">
+          <span class="welcome-step-top"><span class="welcome-num">2</span><span>Check leaderboards</span></span>
+          <span class="welcome-desc">Browse Home for top overall players and recent lobbies, or Role Leaders for Spiker, Setter, Libero, Server, and Blocker ranks.</span>
+        </button>
+        <button type="button" class="welcome-step" data-welcome-act="compare">
+          <span class="welcome-step-top"><span class="welcome-num">3</span><span>Compare 1v1</span></span>
+          <span class="welcome-desc">Open Head-to-Head to place any two players side by side across ratings, role grades, and direct record.</span>
+        </button>
+        <button type="button" class="welcome-step" data-welcome-act="upload">
+          <span class="welcome-step-top"><span class="welcome-num">4</span><span>Add missing matches</span></span>
+          <span class="welcome-desc">Drop your volleyball folder in Upload Data. Chat logs, settings, and tokens are stripped in your browser first.</span>
+        </button>
+      </div>
+      <div class="welcome-foot">
+        <span>Want metric definitions or full analytical charts?</span>
+        <div class="quick-links">
+          <button id="welcome-glossary-btn" type="button" class="quick-link">Open stats guide</button>
+          <span aria-hidden="true">&middot;</span>
+          <button id="welcome-adv-btn" type="button" class="quick-link">Switch to Advanced</button>
+        </div>
+      </div>`;
+    box.classList.remove("hidden");
+
+    const tourBtn = document.getElementById("welcome-tour-btn");
+    const dismissBtn = document.getElementById("welcome-dismiss-btn");
+    const glossBtn = document.getElementById("welcome-glossary-btn");
+    const advBtn = document.getElementById("welcome-adv-btn");
+    if (tourBtn) tourBtn.addEventListener("click", () => startSimpleTour(tourBtn));
+    if (dismissBtn) dismissBtn.addEventListener("click", dismissWelcomeGuide);
+    if (glossBtn) glossBtn.addEventListener("click", () => { const el = document.getElementById("open-glossary"); if (el) el.click(); });
+    if (advBtn) advBtn.addEventListener("click", () => setViewMode("advanced"));
+
+    box.querySelectorAll("[data-welcome-act]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.welcomeAct;
+        if (act === "search") {
+          const inp = document.getElementById("main-player-search");
+          if (inp) { inp.scrollIntoView({ behavior: "smooth", block: "center" }); inp.focus(); }
+        } else if (act === "roles") {
+          switchSimpleTab("roles");
+        } else if (act === "compare") {
+          switchSimpleTab("compare");
+        } else if (act === "upload") {
+          const trigger = document.getElementById("open-upload");
+          if (trigger) trigger.click();
+        }
+      });
+    });
+  }
+
+  if (tourShieldEl) tourShieldEl.addEventListener("click", () => endTour({ dismissGuide: true }));
+  const footerGuideBtn = document.getElementById("footer-guide");
+  if (footerGuideBtn) footerGuideBtn.addEventListener("click", () => startSimpleTour(footerGuideBtn));
   const footerAboutBtn = document.getElementById("footer-about");
   if (footerAboutBtn) footerAboutBtn.addEventListener("click", () => openAboutPage());
   bindCopyDiscord(document.querySelector(".site-footer") || document);
+  initWelcomeGuide();
