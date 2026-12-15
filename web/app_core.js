@@ -216,11 +216,19 @@
   }
 
   function switchTab(tabName, opts = {}) {
+    if (state.tab && state.tab !== "about") state.prevAdvTab = state.tab;
     state.tab = tabName;
     document.querySelectorAll("#nav-tabs-advanced .tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tabName ? "true" : "false"));
     document.querySelectorAll("#advanced-root .tab-panel").forEach(p => p.classList.add("hidden"));
-    document.getElementById("tab-" + state.tab).classList.remove("hidden");
-    renderActiveTab();
+    const aboutEl = document.getElementById("page-about");
+    if (tabName === "about") {
+      if (aboutEl) { aboutEl.classList.remove("hidden"); if (typeof renderAboutPage === "function") renderAboutPage(); }
+    } else {
+      if (aboutEl) aboutEl.classList.add("hidden");
+      const targetPanel = document.getElementById("tab-" + state.tab);
+      if (targetPanel) targetPanel.classList.remove("hidden");
+      renderActiveTab();
+    }
     if (!opts.keepScroll && state.viewMode === "advanced") window.scrollTo(0, 0);
     if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: !opts.replaceUrl });
   }
@@ -287,7 +295,7 @@
     { key: "sr_eff", label: "SR-OAA (Serve-Receive / 100 SR Threats)", zero: true },
     { key: "dig_eff", label: "Dig-OAA (Floor Hard-Dig / 100 Attack Threats)", zero: true },
     { key: "sp_eff", label: "SP-Eff (Serve Pressure / 100 Srv)", zero: true },
-    { key: "blk_eff", label: "Blk-Eff (Blocking / 100 Blk)", zero: true },
+    ...((SITE_DATA.specialists && SITE_DATA.specialists.blockers && SITE_DATA.specialists.blockers.length) ? [{ key: "blk_eff", label: "Blk-Eff (Blocking / 100 Blk)", zero: true }] : []),
     { key: "rec_vpm", label: "Last 7d VPM (Pts / 100 Rallies)", zero: true },
     { key: "rec_veff", label: "Last 7d V-Eff (EPA / 100 Touches)", zero: true }
   ];

@@ -167,138 +167,8 @@ def load_vbtsess_matches(
     vbt_cache_path: pathlib.Path | None = None,
     submissions_dir: pathlib.Path | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
-    entries: list[dict] = []
-    if include_local and local_root and (local_root / "vbt").exists() and zstd is not None:
-        entries.extend(_load_local_vbtsess_entries(local_root, vbt_cache_path))
-    seen_names = {item["name"] for item in entries}
-    for item in r2_sync.iter_json_gz_vbtsess_entries(submissions_dir):
-        if item["name"] not in seen_names:
-            seen_names.add(item["name"])
-            entries.append(item)
-    if not entries:
-        return [], {}
-    records: list[MatchRecord] = []
-    stats = Counter()
-
-    for item in entries:
-        stats["total_files"] += 1
-        ent = item["ent"]
-        skip = ent.get("skip")
-        if skip:
-            stats[f"skipped_{skip}"] += 1
-            continue
-        first_world = ent.get("first_world")
-        if not first_world or tuple(first_world) != (0, 0, 0, 0):
-            stats["skipped_midmatch_join"] += 1
-            continue
-
-        hdr = ent["hdr"]
-        meta = hdr.get("meta", {})
-        rally_ends = []
-        slot_events: list[dict] = []
-        for ev in ent["events"]:
-            et = ev.get("type")
-            if et == "rally_end":
-                rally_ends.append(ev)
-            elif et in ("slot_assign", "slot_release", "side_switch"):
-                slot_events.append(ev)
-
-        sp = int(meta.get("set_points", 15))
-        stw = int(meta.get("sets_to_win", 2))
-        pol = 1
-        sA = sB = setsA = setsB = 0
-        for ev in rally_ends:
-            w = int(ev.get("winner", 0))
-            if w == 0:
-                continue
-            if w * pol == 1:
-                sA += 1
-            else:
-                sB += 1
-            if (sA >= sp or sB >= sp) and abs(sA - sB) >= 2:
-                if sA > sB:
-                    setsA += 1
-                else:
-                    setsB += 1
-                sA = sB = 0
-                if setsA < stw and setsB < stw:
-                    pol *= -1
-
-        if not ((setsA == stw or setsB == stw) and sA == 0 and sB == 0 and setsA <= stw and setsB <= stw):
-            stats["skipped_incomplete"] += 1
-            continue
-
-        swap_factor = (-1) ** (setsA + setsB - 1)
-        # Departed slots stop flipping on subsequent side_switch events, leaving
-        # hdr["entities"] frozen at their pre-switch side; track polarity per slot.
-        ev_pol = 1
-        last_sw_t = -(10**9)
-        active_sides: dict[int, int] = {}
-        slot_pol: dict[int, int] = {}
-        for _, ev in sorted(enumerate(slot_events), key=lambda x: (int(x[1].get("t", 0)), x[0])):
-            et = ev.get("type")
-            t = int(ev.get("t", 0))
-            if et == "slot_assign":
-                sl = int(ev.get("slot", -1))
-                ent = ev.get("entity") or {}
-                if sl >= 0 and ent:
-                    active_sides[sl] = int(ent.get("side", 0))
-                    slot_pol[sl] = ev_pol
-            elif et == "slot_release":
-                active_sides.pop(int(ev.get("slot", -1)), None)
-            elif et == "side_switch":
-                if _is_global_side_switch(ev, active_sides) and t - last_sw_t > SIDE_SWITCH_COOLDOWN_TICKS:
-                    ev_pol *= -1
-                    for asl in list(active_sides):
-                        active_sides[asl] = -active_sides[asl]
-                        slot_pol[asl] = ev_pol
-                    last_sw_t = t
-
-        team_a, team_b = [], []
-        names_a, names_b = set(), set()
-        for ent in hdr.get("entities", []):
-            sl = int(ent.get("slot", -1))
-            init_side = int(ent["side"]) * slot_pol.get(sl, swap_factor)
-            rname = str(ent.get("name", "")).strip()
-            is_bot = bool(ent.get("is_bot", False))
-            key, _ = _ing.resolve_player_key(rname, None, is_bot, sid_latest_name, name_to_sid)
-            base_nm, _ = _ing.strip_cpu_suffix(rname)
-            if init_side == 1:
-                team_a.append(key)
-                if key != _ing.CPU_KEY:
-                    names_a.add(base_nm)
-            else:
-                team_b.append(key)
-                if key != _ing.CPU_KEY:
-                    names_b.add(base_nm)
-
-        fname = item["name"]
-        if item.get("ts") is not None:
-            ts = float(item["ts"])
-        else:
-            stem_parts = pathlib.PurePosixPath(fname).stem.split("_")
-            ts = dt.datetime.strptime(f"{stem_parts[0]}_{stem_parts[1]}", "%Y-%m-%d_%H-%M-%S").timestamp()
-            ts = max(ts, item["mtime"])
-        ts_z = int(meta.get("team_size", 0))
-        records.append(
-            _ing.MatchRecord(
-                source="vbtsess",
-                source_id=fname,
-                ts=ts,
-                mode=f"{ts_z}v{ts_z}" if ts_z else "",
-                stage=str(meta.get("stage", "")),
-                team_a=team_a,
-                team_b=team_b,
-                winner="A" if setsA > setsB else "B",
-                sets_a=setsA,
-                sets_b=setsB,
-                seed=meta.get("match_seed"),
-                raw_names_a=names_a,
-                raw_names_b=names_b,
-            )
-        )
-        stats["kept"] += 1
-    return records, dict(stats)
+    # `.vbtsess` (mod telemetry) ingestion is disabled; site uses vanilla `.vbr` + `profiles.json` only.
+    return [], {}
 
 
 
@@ -659,24 +529,9 @@ def extract_pbp_rallies(
     submissions_dir: pathlib.Path | None = None,
     vbt_cache_path: pathlib.Path | None = None,
 ) -> dict:
+    """Extract contact-only PBP rallies from `.vbr` replays and existing contact archives (no `.vbtsess` parsing)."""
     stats = Counter()
-    candidates: dict[str, list[tuple[int, str, float, dict, list[dict]]]] = defaultdict(list)
     comm_rallies: list[dict] = []
-
-    if include_local and local_root and (local_root / "vbt").exists() and zstd is not None:
-        for item in _load_local_vbtsess_entries(local_root, vbt_cache_path):
-            ent = item["ent"]
-            if ent.get("skip"):
-                stats["skipped_offline_or_practice"] += 1
-                continue
-            hdr = ent["hdr"]
-            evs = ent["events"]
-            stats["online_files"] += 1
-            seed = hdr.get("meta", {}).get("match_seed")
-            fname = item["name"]
-            dedup_key = f"seed_{seed}" if seed is not None else f"file_{fname}"
-            re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")
-            candidates[dedup_key].append((re_cnt, fname, item["mtime"], hdr, evs))
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
@@ -687,30 +542,14 @@ def extract_pbp_rallies(
                         if info.is_dir() or norm.endswith("/"):
                             continue
                         nm_low = norm.lower()
-                        if nm_low.endswith(".vbtsess") and zstd is not None:
-                            try:
-                                raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
-                                res = _read_vbtsess_stream(io.BytesIO(raw))
-                                if res is None:
-                                    continue
-                                hdr, evs = res
-                                stats["zip_vbtsess_files"] += 1
-                                seed = hdr.get("meta", {}).get("match_seed")
-                                fname = pathlib.PurePosixPath(norm).name
-                                dedup_key = f"seed_{seed}" if seed is not None else f"file_{fname}"
-                                zts = dt.datetime(*info.date_time).timestamp()
-                                re_cnt = sum(1 for e in evs if e.get("type") == "rally_end")
-                                candidates[dedup_key].append((re_cnt, fname, zts, hdr, evs))
-                            except Exception:
-                                continue
-                        elif "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
+                        if "pbp" in nm_low and (nm_low.endswith(".json") or nm_low.endswith(".json.gz")):
                             try:
                                 raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
                                 if nm_low.endswith(".gz"):
                                     raw = r2_sync.read_gzip_bytes_limited(raw, r2_sync.MAX_ZIP_PBP_BYTES)
                                 doc = json.loads(raw.decode("utf-8"))
                                 rs = doc.get("rallies", []) if isinstance(doc, dict) else []
-                                comm_rallies.extend(rs)
+                                comm_rallies.extend(r for r in rs if isinstance(r, dict))
                                 stats["zip_pbp_json_files"] += 1
                             except Exception:
                                 continue
@@ -719,40 +558,21 @@ def extract_pbp_rallies(
 
     comm_rallies.extend(r2_sync.iter_json_gz_pbp_rallies(submissions_dir))
 
-    selected = []
-    for lst in candidates.values():
-        lst.sort(key=lambda x: x[0], reverse=True)
-        selected.append(lst[0])
-        if len(lst) > 1:
-            stats["deduped_seed_copies"] += len(lst) - 1
-
-    rallies_out: list[dict] = []
-    contact_ok = contact_mismatch = 0
-    for _, fname, session_ts, hdr, evs in sorted(selected, key=lambda x: x[1]):
-        rs, ok_n, mis_n = _parse_session_rallies(fname, session_ts, hdr, evs, sid_latest, name_to_sid, stats)
-        rallies_out.extend(rs)
-        contact_ok += ok_n
-        contact_mismatch += mis_n
-
-    checked = contact_ok + contact_mismatch
-    if checked and (contact_mismatch / checked) > 0.05:
-        raise AssertionError(f"Contact side mismatch rate too high: {contact_mismatch}/{checked}")
-
     archived: list[dict] = []
     if archive_path is not None and archive_path.exists():
         with gzip.open(archive_path, "rt", encoding="utf-8") as gf:
             archived = json.load(gf).get("rallies", [])
 
-    vbtsess_seeds = {r.get("seed") for r in rallies_out if r.get("seed") is not None}
     archived_vbt_seeds = {
         r.get("seed") for r in (*archived, *comm_rallies)
         if r.get("seed") is not None and r.get("src", "vbtsess") == "vbtsess"
     }
     vbr_rallies = _collect_vbr_pbp_rallies(
         local_root, include_local, submissions_dir, sid_latest, name_to_sid,
-        vbtsess_seeds, archived_vbt_seeds, stats,
+        set(), archived_vbt_seeds, stats,
     )
 
+    rallies_out: list[dict] = []
     if comm_rallies:
         rallies_out = _merge_rallies_by_session(comm_rallies, rallies_out)
     if vbr_rallies:

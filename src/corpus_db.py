@@ -441,9 +441,7 @@ def ingest_bundle(
         for item in doc.get("vbr_replays") or []:
             if isinstance(item, dict):
                 _stage_vbr_item(item, f"{path.name}.vbr", collected_ts, staged_vbr)
-        for item in doc.get("vbtsess_entries") or []:
-            if isinstance(item, dict):
-                _stage_vbtsess_item(item, staged_vbtsess)
+        # Legacy `vbtsess_entries` are ignored (vanilla `.vbr` + `profiles.json` only).
         raw_pbp = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
         if isinstance(raw_pbp, list):
             _stage_pbp_list(raw_pbp, staged_pbp)
@@ -689,25 +687,12 @@ def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dic
 
 
 def iter_sqlite_vbtsess_entries(db_path: pathlib.Path) -> list[dict[str, Any]]:
-    """Return scrubbed vbtsess entries sorted deterministically by name."""
-    conn = _open_existing_db(db_path)
-    try:
-        rows = conn.execute(
-            "SELECT name, mtime, ts, ent_json FROM vbtsess_entries ORDER BY name"
-        ).fetchall()
-    finally:
-        conn.close()
-    out: list[dict[str, Any]] = []
-    for name, mtime, ts_val, ent_json in rows:
-        item: dict[str, Any] = {"name": name, "mtime": float(mtime), "ent": json.loads(ent_json)}
-        if ts_val is not None:
-            item["ts"] = float(ts_val)
-        out.append(item)
-    return out
+    """Deprecated: `.vbtsess` (mod telemetry) ingestion is disabled."""
+    return []
 
 
 def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
-    """Return all PBP rally dicts ordered deterministically by (session_key, rally_idx)."""
+    """Return all archived contact-only PBP rally dicts ordered deterministically by (session_key, rally_idx)."""
     conn = _open_existing_db(db_path)
     try:
         rows = conn.execute(

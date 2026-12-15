@@ -787,8 +787,7 @@ def build_site(
     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
     prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
     vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz")
-    sess_recs, _ = ing.load_vbtsess_matches(local_root, include_local, sid_latest, name_to_sid, vbt_cache_path=ROOT_DIR / ".cache" / "vbt_cache.json.gz", submissions_dir=submissions_dir)
-    matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, sess_recs)
+    matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
     matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
     display_names = {CPU_KEY: "[CPU]"}

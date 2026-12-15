@@ -191,18 +191,8 @@ def iter_json_gz_vbr_entries(submissions_dir: pathlib.Path | None) -> list[tuple
 
 
 def iter_json_gz_vbtsess_entries(submissions_dir: pathlib.Path | None) -> list[dict]:
-    """Extract scrubbed .vbtsess match entries from Silver jvb.sqlite (if present) and *.json.gz bundles."""
-    import corpus_db
-
-    out: list[dict] = []
-    db_path = corpus_db.find_corpus_db(submissions_dir)
-    if db_path is not None:
-        out.extend(corpus_db.iter_sqlite_vbtsess_entries(db_path))
-    for _, doc in iter_json_gz_docs(submissions_dir):
-        for item in doc.get("vbtsess_entries") or []:
-            if isinstance(item, dict) and isinstance(item.get("ent"), dict) and item.get("name"):
-                out.append(item)
-    return out
+    """Deprecated: `.vbtsess` (mod telemetry) ingestion is disabled."""
+    return []
 
 
 def iter_json_gz_pbp_rallies(submissions_dir: pathlib.Path | None) -> list[dict]:
@@ -545,13 +535,6 @@ def cmd_seed(args: argparse.Namespace) -> int:
             vbr_entries.append(_scrub_vbr_entry(p.name, pst.st_mtime, meta, slots, events))
 
     vbt_entries: list[dict[str, Any]] = []
-    for item in vbt_ingest._load_local_vbtsess_entries(local_root, ROOT_DIR / ".cache" / "vbt_cache.json.gz"):
-        ent = item["ent"]
-        if ent.get("skip") or tuple(ent.get("first_world") or ()) != (0, 0, 0, 0):
-            continue
-        stem_parts = pathlib.PurePosixPath(item["name"]).stem.split("_")
-        stem_ts = dt.datetime.strptime(f"{stem_parts[0]}_{stem_parts[1]}", "%Y-%m-%d_%H-%M-%S").timestamp()
-        vbt_entries.append(_scrub_vbtsess_entry(item["name"], item["mtime"], max(stem_ts, item["mtime"]), ent))
 
     active_prof = (profiles_list[2] if len(profiles_list) >= 3 else profiles_list[0]) if profiles_list else {}
     first_pr = (active_prof.get("profiles") or [{}])[0] if isinstance(active_prof.get("profiles"), list) else {}

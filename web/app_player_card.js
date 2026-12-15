@@ -884,8 +884,8 @@
       : (opts.fromInit && (savedMode === "simple" || savedMode === "advanced") ? savedMode : "simple");
 
     const qRole = (sp.get("role") || "").trim().toLowerCase();
-    if (ROLE_CFG[qRole]) state.simpleRole = qRole;
-    if (qRole === "srv" || qRole === "blk") {
+    if (ROLE_CFG[qRole] && (qRole !== "blk" || hasBlockers)) state.simpleRole = qRole;
+    if (qRole === "srv" || (qRole === "blk" && hasBlockers)) {
       state.specMode = qRole;
       const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
       if (sB && bB) {
@@ -916,8 +916,8 @@
     if (bHit.pbpIdx >= 0) { state.cmpB = bHit.pbpIdx; const el = document.getElementById("cmp-b"); if (el) el.value = String(bHit.pbpIdx); }
 
     const qTab = (sp.get("tab") || "").trim().toLowerCase();
-    const validSimple = ["home", "player", "roles", "compare"];
-    const validAdv = ["scatter", "spiker", "setter", "libero", "specialists", "compare", "profile", "engine"];
+    const validSimple = ["home", "player", "roles", "compare", "about"];
+    const validAdv = ["scatter", "spiker", "setter", "libero", "specialists", "compare", "profile", "engine", "about"];
     let advTab = null;
     if (mode === "simple") {
       state.simpleTab = validSimple.includes(qTab) ? qTab : (pHit.mmrIdx >= 0 || pHit.pbpIdx >= 0 ? "player" : (hasPbp ? "home" : "player"));

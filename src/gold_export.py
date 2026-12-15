@@ -21,6 +21,7 @@ ASSET_FILES: tuple[tuple[str, str], ...] = (
     ("__APP_VIEWS_JS__", "app_views.js"),
     ("__APP_UPLOAD_JS__", "app_upload.js"),
     ("__APP_SIMPLE_JS__", "app_simple.js"),
+    ("__APP_ABOUT_JS__", "app_about.js"),
     ("__APP_PLAYER_CARD_JS__", "app_player_card.js"),
 )
 

@@ -575,6 +575,7 @@
   // ROLE LEADERS TAB (MULTI-METRIC PER ROLE)
   function renderSimpleRoles() {
     if (!hasPbp) return;
+    if (!hasBlockers && state.simpleRole === "blk") state.simpleRole = "spiker";
     const roleKey = ROLE_CFG[state.simpleRole] ? state.simpleRole : "spiker";
     const cfg = ROLE_CFG[roleKey], st = ROLE_STORE[roleKey];
     document.querySelectorAll("#s-role-tabs [data-srole]").forEach(btn => {
@@ -753,6 +754,7 @@
     else if (state.simpleTab === "player") renderSimplePlayer();
     else if (state.simpleTab === "roles") renderSimpleRoles();
     else if (state.simpleTab === "compare") renderSimpleCompare();
+    else if (state.simpleTab === "about" && typeof renderAboutPage === "function") renderAboutPage();
   }
 
   function switchSimpleTab(tabName, opts = {}) {
@@ -760,7 +762,14 @@
     state.simpleTab = tabName;
     document.querySelectorAll("#nav-tabs-simple .tab-btn").forEach(b => b.setAttribute("aria-selected", b.dataset.simpleTab === tabName ? "true" : "false"));
     document.querySelectorAll("#simple-root .simple-panel").forEach(p => p.classList.add("hidden"));
-    document.getElementById("simple-" + tabName).classList.remove("hidden");
+    const aboutEl = document.getElementById("page-about");
+    if (tabName === "about") {
+      if (aboutEl) aboutEl.classList.remove("hidden");
+    } else {
+      if (aboutEl) aboutEl.classList.add("hidden");
+      const panelEl = document.getElementById("simple-" + tabName);
+      if (panelEl) panelEl.classList.remove("hidden");
+    }
     renderSimpleActiveTab();
     if (!opts.keepScroll) window.scrollTo(0, 0);
     if (!opts.skipUrl) syncUrlState({ push: !opts.replaceUrl });
@@ -840,7 +849,8 @@
         if (pB) { state.cmpB = pB.idx; document.getElementById("cmp-b").value = pB.idx; }
       }
       if (!targetTab) {
-        if (state.simpleTab === "player") advTab = state.simplePbpOnlyIdx >= 0 ? "scatter" : "profile";
+        if (state.simpleTab === "about") advTab = "about";
+        else if (state.simpleTab === "player") advTab = state.simplePbpOnlyIdx >= 0 ? "scatter" : "profile";
         else if (state.simpleTab === "compare") advTab = "compare";
         else if (state.simpleTab === "roles") {
           if (state.simpleRole === "srv" || state.simpleRole === "blk") {
@@ -862,10 +872,11 @@
       if (plA && plA.mmr_idx >= 0) state.simpleCmpA = plA.mmr_idx;
       if (plB && plB.mmr_idx >= 0) state.simpleCmpB = plB.mmr_idx;
 
-      if (state.tab === "profile") { state.simplePbpOnlyIdx = -1; state.simpleTab = "player"; }
+      if (state.tab === "about") state.simpleTab = "about";
+      else if (state.tab === "profile") { state.simplePbpOnlyIdx = -1; state.simpleTab = "player"; }
       else if (state.tab === "compare") state.simpleTab = "compare";
       else if (["spiker", "setter", "libero"].includes(state.tab)) { state.simpleTab = "roles"; state.simpleRole = state.tab; }
-      else if (state.tab === "specialists") { state.simpleTab = "roles"; state.simpleRole = state.specMode === "blk" ? "blk" : "srv"; }
+      else if (state.tab === "specialists") { state.simpleTab = "roles"; state.simpleRole = (state.specMode === "blk" && hasBlockers) ? "blk" : "srv"; }
       else state.simpleTab = hasPbp ? "home" : "player";
     }
 
@@ -914,3 +925,7 @@
   window.addEventListener("popstate", () => applyUrlState(window.location.search, { fromPop: true }));
 
   if (!hasPbp) ["home", "roles"].forEach(t => document.querySelector(`[data-simple-tab="${t}"]`).classList.add("hidden"));
+  if (!hasBlockers) {
+    const blkTab = document.querySelector('#s-role-tabs [data-srole="blk"]');
+    if (blkTab) blkTab.classList.add("hidden");
+  }

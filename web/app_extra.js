@@ -126,6 +126,18 @@
     p.blk_eff = bl ? (100 * bl.sum_d) / (bl.n + 25) : null;
   });
 
+  const hasBlockers = specBlockers.length > 0;
+  if (!hasBlockers) {
+    const bBtn = document.getElementById("r-spec-mode-blk");
+    if (bBtn) bBtn.classList.add("hidden");
+    const specTabBtn = document.querySelector('#nav-tabs-advanced [data-tab="specialists"]');
+    if (specTabBtn) specTabBtn.textContent = "serve";
+    const specH2 = document.querySelector("#tab-specialists h2");
+    if (specH2) specH2.textContent = "Serve pressure";
+    const specSub = document.getElementById("spec-sub");
+    if (specSub) specSub.textContent = "DataVolley receive-disruption serve pressure (SP-Eff).";
+  }
+
   Object.assign(state, {
     specMode: "srv", specMSrv: 40, specMBlk: 25, specUnqual: false, specErr: true, specDimLow: false, specRecent: false,
     specSearch: "", specSelSrv: 0, specSelBlk: 0,
@@ -135,6 +147,7 @@
   function renderSpecialistsTab() {
     if (!hasPbp || !SPEC) return;
     const sm = SPEC.meta;
+    if (!hasBlockers && state.specMode === "blk") state.specMode = "srv";
     const isSrv = state.specMode === "srv";
     const mS = isSrv ? state.specMSrv : state.specMBlk;
     const mSld = document.getElementById("r-spec-m-slider");
@@ -353,8 +366,10 @@
       card("Setter S-Eff (Arch EB)", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
       card("Libero L-Eff", lb, o => (100 * o.sum_delta) / (o.fc_n + 40), lb ? (rm.lib_sigma || 16) / Math.sqrt(lb.fc_n + 40) : 0, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
       card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
-      card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })
+      ...(hasBlockers ? [card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
     ];
+    el.classList.toggle("ledger-5", hasBlockers);
+    el.classList.toggle("ledger-4", !hasBlockers);
     el.innerHTML = cards.map((c, ci) => `
       <div class="ledger-item ${c.tab ? "is-clickable" : ""}" data-doss="${ci}">
         <div class="muted">${esc(c.lbl)}</div>
