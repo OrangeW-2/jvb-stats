@@ -693,6 +693,7 @@
         <button id="upload-copy-path" type="button" class="btn btn-sm">Copy path</button>
       </div>
       <p class="muted prose">Copy the path above, paste it into the folder dialog, and confirm. Your browser may warn about reading the whole folder, but only scrubbed match histories and replay contacts are read locally and uploaded.</p>
+      <p class="muted prose">Each upload only contains your last ~75 matches of replay data because Just Volleyball automatically clears older <code>.vbr</code> replays. Uploading periodically helps keep your history complete.</p>
     </div>
     <label id="upload-folder-drop" class="upload-drop" for="upload-folder">
       <input id="upload-folder" type="file" webkitdirectory multiple />

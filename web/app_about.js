@@ -60,7 +60,7 @@
         <div class="panel">
           <h3>How the data works</h3>
           <p class="prose muted">
-            When you play <em>Just Volleyball</em>, the game saves your match history (<code>profiles.json</code>) and recent replays (<code>.vbr</code> files) on your PC.
+            When you play <em>Just Volleyball</em>, the game saves your match history (<code>profiles.json</code>) and recent replays (<code>.vbr</code> files) on your PC. Because Just Volleyball automatically clears older <code>.vbr</code> replays, each upload only contains your last ~75 matches of replay data.
           </p>
           <p class="prose muted">
             Players share those files with the <strong>Upload Data</strong> button. Everything is cleaned in your browser before uploading: no chat logs, settings, keybinds, Steam tokens, or 3D replay video data.
