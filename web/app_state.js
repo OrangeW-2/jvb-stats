@@ -1,0 +1,246 @@
+  // SHARED STATE HELPERS, SANITIZATION, STORAGE, CLIPBOARD, FETCH & MODALS
+  const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  const INVIS_NAME_RE = /[\u0000-\u001F\u007F-\u009F\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g;
+  const BIDI_CTRL_RE = /[\u202A-\u202E\u2066-\u2069\u061C\u200E\u200F\x00-\x1f\x7f]/g;
+
+  function safeName(name, sid4) {
+    const raw = String(name ?? "");
+    const vis = raw.replace(INVIS_NAME_RE, "").trim();
+    if (!vis) return sid4 ? `Unnamed (${sid4})` : "Unnamed";
+    return raw.replace(BIDI_CTRL_RE, "").trim();
+  }
+
+  function storageGet(key, fallback = null) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function storageSet(key, val) {
+    try {
+      localStorage.setItem(key, String(val));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  const _copyTimers = new WeakMap();
+  const _copyOrigLabel = new WeakMap();
+
+  async function copyText(text, btnEl, labelEl, copiedMsg = "Copied") {
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (_) {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = !!document.execCommand("copy");
+        ta.remove();
+      } catch (_) {}
+    }
+    const target = labelEl || btnEl;
+    if (target) {
+      if (!_copyOrigLabel.has(target)) _copyOrigLabel.set(target, target.textContent);
+      const prevTimer = _copyTimers.get(target);
+      if (prevTimer) clearTimeout(prevTimer);
+      target.textContent = ok ? copiedMsg : "Copy failed";
+      if (btnEl && ok) btnEl.classList.add("is-copied");
+      const tid = setTimeout(() => {
+        target.textContent = _copyOrigLabel.get(target) ?? "";
+        if (btnEl) btnEl.classList.remove("is-copied");
+        _copyTimers.delete(target);
+      }, 1600);
+      _copyTimers.set(target, tid);
+    }
+    return ok;
+  }
+
+  function debounce(fn, waitMs = 150) {
+    let tid = 0;
+    return function (...args) {
+      if (tid) clearTimeout(tid);
+      const ctx = this;
+      tid = setTimeout(() => {
+        tid = 0;
+        fn.apply(ctx, args);
+      }, waitMs);
+    };
+  }
+
+  function rafThrottle(fn) {
+    let rafId = 0;
+    let lastArgs = null;
+    let lastThis = null;
+    return function (...args) {
+      lastArgs = args;
+      lastThis = this;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const a = lastArgs;
+        const ctx = lastThis;
+        lastArgs = null;
+        lastThis = null;
+        fn.apply(ctx, a);
+      });
+    };
+  }
+
+  async function fetchJsonWithTimeout(url, timeoutMs = 15000) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timedOut = false;
+    const tid = ctrl ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs) : 0;
+    try {
+      const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+      try {
+        return await res.json();
+      } catch (parseErr) {
+        const msg = parseErr && parseErr.message ? parseErr.message : String(parseErr);
+        throw new Error(`Invalid JSON from ${url}: ${msg}`);
+      }
+    } catch (err) {
+      if (timedOut || (err && err.name === "AbortError")) {
+        throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s fetching ${url}`);
+      }
+      throw err instanceof Error ? err : new Error(String(err));
+    } finally {
+      if (tid) clearTimeout(tid);
+    }
+  }
+
+  function showDataSkewBanner() {
+    const banner = document.getElementById("data-skew-banner");
+    if (banner) banner.classList.remove("hidden");
+    const reloadBtn = document.getElementById("data-skew-reload");
+    if (reloadBtn && !reloadBtn.dataset.boundReload) {
+      reloadBtn.dataset.boundReload = "1";
+      reloadBtn.addEventListener("click", () => window.location.reload());
+    }
+  }
+
+  const _modalReturnFocus = new WeakMap();
+  const _modalTrapBound = new WeakSet();
+  const MODAL_FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  function isAnyModalOpen() {
+    return !!document.querySelector(".modal-bg:not(.hidden)");
+  }
+
+  function _getModalFocusables(modalEl) {
+    return Array.from(modalEl.querySelectorAll(MODAL_FOCUSABLE_SEL))
+      .filter(el => el.offsetParent !== null || el === document.activeElement);
+  }
+
+  function openModal(modalEl, focusTarget = null) {
+    if (!modalEl) return;
+    const wasHidden = modalEl.classList.contains("hidden");
+    if (wasHidden && document.activeElement && typeof document.activeElement.focus === "function") {
+      _modalReturnFocus.set(modalEl, document.activeElement);
+    }
+    if (!_modalTrapBound.has(modalEl)) {
+      _modalTrapBound.add(modalEl);
+      modalEl.addEventListener("keydown", e => {
+        if (e.key !== "Tab" || modalEl.classList.contains("hidden")) return;
+        const focusables = _getModalFocusables(modalEl);
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !modalEl.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !modalEl.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      });
+    }
+    modalEl.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    const target = focusTarget || _getModalFocusables(modalEl)[0] || modalEl;
+    if (target) {
+      if (target === modalEl && !modalEl.hasAttribute("tabindex")) modalEl.setAttribute("tabindex", "-1");
+      if (typeof target.focus === "function") target.focus({ preventScroll: true });
+    }
+  }
+
+  function closeModal(modalEl) {
+    if (!modalEl) return;
+    modalEl.classList.add("hidden");
+    if (!isAnyModalOpen()) document.body.style.overflow = "";
+    const prev = _modalReturnFocus.get(modalEl);
+    _modalReturnFocus.delete(modalEl);
+    if (prev && prev.isConnected && typeof prev.focus === "function") {
+      prev.focus({ preventScroll: true });
+    }
+  }
+
+  function bindKeyActivate(el, fn) {
+    if (!el || el.dataset.boundKeyAct) return;
+    el.dataset.boundKeyAct = "1";
+    el.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fn(e);
+      }
+    });
+  }
+
+  function getLiberoEff(lb) {
+    if (!lb) return null;
+    return lb.l_eff_base !== undefined && lb.l_eff_base !== null ? lb.l_eff_base : (lb.l_eff ?? null);
+  }
+
+  function svgEl(tag, attrs = {}, text = null) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (text !== null) el.textContent = text;
+    return el;
+  }
+
+  function fmt(v, d = 2, plus = false) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "-";
+    const s = Number(v).toFixed(d);
+    return (plus && Number(v) > 0) ? "+" + s : s;
+  }
+
+  function fmtStreak(st) {
+    if (!st) return "-";
+    return st > 0 ? `${st}W` : `${Math.abs(st)}L`;
+  }
+
+  function placeTooltip(el, e, maxW = 270, maxH = 150) {
+    const left = Math.max(8, Math.min(window.innerWidth - maxW - 8, e.clientX + 14));
+    const top = Math.max(8, Math.min(window.innerHeight - maxH - 8, e.clientY - 18));
+    el.style.left = left + "px";
+    el.style.top = top + "px";
+  }

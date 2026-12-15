@@ -145,6 +145,19 @@ def _extract_submitted_at_utc(raw_bytes: bytes, raw_name: str) -> str | None:
     return None
 
 
+def verify_etag_md5(etag: Any, raw_bytes: bytes, key: str) -> None:
+    """Verify single-part ETag matches MD5 of raw_bytes when an ETag is returned."""
+    if etag is None:
+        return
+    clean_etag = str(etag).strip().strip('"')
+    if clean_etag and "-" not in clean_etag:
+        expected_md5 = hashlib.md5(raw_bytes).hexdigest()
+        if clean_etag.lower() != expected_md5.lower():
+            raise RuntimeError(
+                f"ETag/MD5 mismatch for {key!r}: expected {expected_md5}, got {clean_etag!r}"
+            )
+
+
 def archive_bytes(
     client: Any,
     raw_bytes: bytes,
@@ -155,6 +168,8 @@ def archive_bytes(
     dry_run: bool = False,
 ) -> tuple[str, bool]:
     """Idempotently archive raw bundle bytes under archive/YYYY-MM/ with immutability and size verification."""
+    from r2_sync import R2PreconditionError
+
     archive_key = build_archive_key(raw_bytes, raw_name, submitted_at_utc=submitted_at_utc)
     month_prefix = f"{archive_key.rsplit('/', 1)[0]}/"
     index = client.list_prefix(month_prefix) if existing_index is None else existing_index
@@ -169,7 +184,31 @@ def archive_bytes(
         return archive_key, False
 
     if not dry_run:
-        client.put_bytes(archive_key, raw_bytes, _content_type_for_name(archive_key))
+        try:
+            etag = client.put_bytes(
+                archive_key,
+                raw_bytes,
+                _content_type_for_name(archive_key),
+                if_none_match="*",
+            )
+        except R2PreconditionError:
+            remote = client.list_prefix(archive_key)
+            stored_size = remote.get(archive_key)
+            if stored_size != len(raw_bytes):
+                raise RuntimeError(
+                    f"Bronze archive immutability violation after precondition race for {archive_key!r}: "
+                    f"stored size {stored_size!r} != incoming size {len(raw_bytes)}"
+                )
+            existing_raw = client.get_bytes(archive_key)
+            if hashlib.sha256(existing_raw).digest() != hashlib.sha256(raw_bytes).digest():
+                raise RuntimeError(
+                    f"Bronze archive SHA-256 mismatch after precondition race for {archive_key!r}"
+                )
+            if existing_index is not None:
+                existing_index[archive_key] = len(raw_bytes)
+            return archive_key, False
+
+        verify_etag_md5(etag, raw_bytes, archive_key)
         remote = client.list_prefix(archive_key)
         stored_size = remote.get(archive_key)
         if stored_size != len(raw_bytes):

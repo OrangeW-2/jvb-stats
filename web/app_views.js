@@ -1,19 +1,23 @@
   // TAB 3: UNIVERSAL PLAYER PROFILE & MATCHUPS
   const profSelect = document.getElementById("prof-select");
   const profFilter = document.getElementById("prof-filter");
+  let _profFilterLast = null;
   function populateProfileSelect(filter = "") {
+    if (!profSelect) return;
     const q = filter.trim().toLowerCase();
     const sorted = [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr);
     const list = sorted.filter(p => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
-    profSelect.innerHTML = "";
-    list.forEach(p => profSelect.add(new Option(`${p.name} ${p.id} (${p.gp} GP · ${p.bt_mmr.toFixed(0)} MMR)`, p.idx)));
+    const frag = document.createDocumentFragment();
+    list.forEach(p => frag.appendChild(new Option(`${p.name} ${p.id} (${p.gp} GP · ${p.bt_mmr.toFixed(0)} MMR)`, p.idx)));
+    profSelect.replaceChildren(frag);
+    _profFilterLast = q;
     if (list.length && !list.some(p => p.idx === state.profileIdx)) {
       state.profileIdx = list[0].idx;
+      state.profLogLimit = 25;
       state.profSelectedGame = list[0].timeline ? Math.max(0, list[0].timeline.length - 1) : -1;
     }
     profSelect.value = String(state.profileIdx);
   }
-  populateProfileSelect();
 
   function computeMatchupsFor(mmrIdx) {
     const pl = mmrPlayers[mmrIdx];
@@ -45,7 +49,188 @@
     return idxs.map(x => x < 0 ? "[CPU]" : mmrPlayers[x].name).join(", ") || "-";
   }
 
+  const profLogBody = document.getElementById("prof-match-log");
+  if (profLogBody && !profLogBody.dataset.boundLog) {
+    profLogBody.dataset.boundLog = "1";
+    const pickLogRow = tr => {
+      if (!tr || tr.dataset.gi === undefined) return;
+      selectProfileGame(Number(tr.dataset.gi));
+    };
+    profLogBody.addEventListener("click", e => pickLogRow(e.target.closest("tr[data-gi]")));
+    profLogBody.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        const tr = e.target.closest("tr[data-gi]");
+        if (tr) { e.preventDefault(); pickLogRow(tr); }
+      }
+    });
+  }
+
+  function updateMatchInspector(pl, selIdx) {
+    const insEl = document.getElementById("match-inspector");
+    if (!insEl) return;
+    const tl = pl && pl.timeline;
+    const gm = tl && tl[selIdx] ? tl[selIdx] : null;
+    const needGrades = !!(gm && IS_SPLIT_DATA && MATCH_GRADES[String(gm.matchIdx)] === undefined);
+    insEl.innerHTML = gm ? `
+      <div class="between" style="margin-bottom:6px;">
+        <b class="row" style="gap:6px;">Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})${gm.ranked ? `<span class="ranked-tag">ranked</span>` : ""}</b>
+        <span class="tabnum ${gm.won ? "pos" : "neg"}" style="font-weight:700;">
+          ${gm.won ? "WIN" : "LOSS"} ${esc(gm.setsStr)} · Elo ${gm.elo.toFixed(1)} (${gm.delta >= 0 ? "+" : ""}${gm.delta.toFixed(1)})
+        </span>
+      </div>
+      <div class="grid-2 muted">
+        <div><b style="color:var(--ink);">Teammates:</b> ${esc(formatPlayerList(gm.mates))}</div>
+        <div><b style="color:var(--ink);">Opponents:</b> ${esc(formatPlayerList(gm.opps))}</div>
+      </div>
+      ${needGrades ? `<div class="muted" style="margin-top:8px;">Loading match grade sheet...</div>` : (typeof renderMatchGradeSheetHtml === "function" ? renderMatchGradeSheetHtml(gm.matchIdx) : "")}` : `<span class="muted">No matches recorded.</span>`;
+    if (gm && !needGrades && typeof wireMatchGradeClicks === "function") wireMatchGradeClicks(insEl);
+    if (needGrades) {
+      const wantMatch = gm.matchIdx;
+      const wantPlayerIdx = pl.idx;
+      ensureMatchData(wantMatch).then(() => {
+        if (state.viewMode !== "advanced" || state.tab !== "profile" || state.profileIdx !== wantPlayerIdx) return;
+        const curPl = mmrPlayers[state.profileIdx];
+        const curTl = curPl && curPl.timeline;
+        const curIdx = state.profSelectedGame < 0 ? Math.max(0, (curTl ? curTl.length : 1) - 1) : Math.min(state.profSelectedGame, Math.max(0, (curTl ? curTl.length : 1) - 1));
+        if (curTl && curTl[curIdx] && curTl[curIdx].matchIdx === wantMatch) updateMatchInspector(curPl, curIdx);
+      }).catch(err => {
+        if (state.viewMode !== "advanced" || state.tab !== "profile" || state.profileIdx !== wantPlayerIdx) return;
+        const curPl = mmrPlayers[state.profileIdx];
+        const curTl = curPl && curPl.timeline;
+        const curIdx = state.profSelectedGame < 0 ? Math.max(0, (curTl ? curTl.length : 1) - 1) : Math.min(state.profSelectedGame, Math.max(0, (curTl ? curTl.length : 1) - 1));
+        if (!curTl || !curTl[curIdx] || curTl[curIdx].matchIdx !== wantMatch) return;
+        const msg = err && err.message ? err.message : String(err);
+        insEl.innerHTML = insEl.innerHTML.replace(
+          /<div class="muted" style="margin-top:8px;">Loading match grade sheet\.\.\.<\/div>/,
+          `<div class="neg" style="margin-top:8px;">Failed to load match grade sheet (${esc(msg)}). <button type="button" class="btn btn-sm" id="ins-retry-grades">Retry</button></div>`
+        );
+        const rBtn = document.getElementById("ins-retry-grades");
+        if (rBtn) rBtn.addEventListener("click", () => updateMatchInspector(curPl, curIdx));
+      });
+    }
+  }
+
+  function selectProfileGame(gi) {
+    const pl = mmrPlayers[state.profileIdx];
+    if (!pl || !pl.timeline || !pl.timeline.length) return;
+    const clamped = Math.max(0, Math.min(gi, pl.timeline.length - 1));
+    state.profSelectedGame = clamped;
+
+    const svg = document.getElementById("elo-svg");
+    if (svg) {
+      const prevDot = svg.querySelector("circle[data-dot-gi].is-sel-dot");
+      if (prevDot) {
+        prevDot.classList.remove("is-sel-dot");
+        prevDot.setAttribute("r", "4");
+        prevDot.setAttribute("stroke", "var(--surface)");
+        prevDot.setAttribute("stroke-width", "1.2");
+      }
+      const nextDot = svg.querySelector(`circle[data-dot-gi="${clamped}"]`);
+      if (nextDot) {
+        nextDot.classList.add("is-sel-dot");
+        nextDot.setAttribute("r", "6");
+        nextDot.setAttribute("stroke", "var(--ink)");
+        nextDot.setAttribute("stroke-width", "2");
+        const halo = document.getElementById("elo-sel-halo");
+        if (halo) {
+          halo.setAttribute("cx", nextDot.getAttribute("cx"));
+          halo.setAttribute("cy", nextDot.getAttribute("cy"));
+        }
+      }
+    }
+
+    updateMatchInspector(pl, clamped);
+
+    if (profLogBody) {
+      profLogBody.querySelectorAll("tr[data-gi]").forEach(tr => {
+        const isCur = Number(tr.dataset.gi) === clamped;
+        tr.classList.toggle("is-selected", isCur);
+        tr.classList.toggle("is-active", isCur);
+      });
+    }
+  }
+
+  function renderProfileMatchups(pl) {
+    if (!pl || !pl.timeline) return;
+    document.getElementById("matchups-title").textContent = `Shared games with ${pl.name}`;
+    const mSvg = document.getElementById("matchups-svg");
+    mSvg.innerHTML = "";
+    let mList = computeMatchupsFor(pl.idx).filter(d => d.shared >= state.minShared);
+    mList.sort((a, b) => state.matchupSort === "with" ? (b.withTot - a.withTot || b.shared - a.shared) : state.matchupSort === "vs" ? (b.vsTot - a.vsTot || b.shared - a.shared) : (b.shared - a.shared || b.bt_mmr - a.bt_mmr));
+    mList = mList.slice(0, 14);
+    if (!mList.length) {
+      mSvg.appendChild(svgEl("text", { x: 320, y: 195, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 13 }, `No players with >= ${state.minShared} shared games.`));
+      return;
+    }
+
+    const rowH = 25, mH = 44 + mList.length * rowH + 14;
+    mSvg.setAttribute("viewBox", `0 0 640 ${mH}`);
+    const cx0 = 395, maxHalf = 108, maxTot = Math.max(...mList.map(d => Math.max(d.withTot, d.vsTot)), 1);
+    const sc = v => (v / maxTot) * maxHalf;
+    mSvg.appendChild(svgEl("text", { x: cx0 - 12, y: 20, "text-anchor": "end", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, "As teammate (W-L)"));
+    mSvg.appendChild(svgEl("text", { x: cx0 + 12, y: 20, "text-anchor": "start", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, "As opponent (W-L)"));
+    mSvg.appendChild(svgEl("line", { x1: cx0, y1: 30, x2: cx0, y2: mH - 12, stroke: "var(--ink-muted)", "stroke-dasharray": "3,3", "stroke-opacity": 0.55 }));
+
+    mList.forEach((d, i) => {
+      const y = 38 + i * rowH;
+      const shortNm = d.name.length > 14 ? d.name.slice(0, 13) + "…" : d.name;
+      const nmEl = svgEl("text", { x: 186, y: y + 14, "text-anchor": "end", fill: "var(--link)", "font-size": 12, "font-weight": 500, role: "button", tabindex: "0", style: "cursor:pointer;" }, `${shortNm} (${d.bt_mmr.toFixed(0)})`);
+      const act = () => openPlayerProfile(d.idx);
+      nmEl.addEventListener("click", act);
+      bindKeyActivate(nmEl, act);
+      mSvg.appendChild(nmEl);
+
+      const wwW = sc(d.ww), wlW = sc(d.wl), vwW = sc(d.vw), vlW = sc(d.vl);
+      if (wwW) mSvg.appendChild(svgEl("rect", { x: cx0 - 6 - wwW, y: y + 3, width: wwW, height: 14, fill: "var(--pos)", rx: 2 }));
+      if (wlW) mSvg.appendChild(svgEl("rect", { x: cx0 - 6 - wwW - wlW, y: y + 3, width: wlW, height: 14, fill: "var(--neg)", rx: 2 }));
+      if (d.withTot) mSvg.appendChild(svgEl("text", { x: cx0 - 12 - wwW - wlW, y: y + 14, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 12 }, `${d.ww}-${d.wl}`));
+
+      if (vwW) mSvg.appendChild(svgEl("rect", { x: cx0 + 6, y: y + 3, width: vwW, height: 14, fill: "var(--pos)", rx: 2 }));
+      if (vlW) mSvg.appendChild(svgEl("rect", { x: cx0 + 6 + vwW, y: y + 3, width: vlW, height: 14, fill: "var(--neg)", rx: 2 }));
+      if (d.vsTot) mSvg.appendChild(svgEl("text", { x: cx0 + 12 + vwW + vlW, y: y + 14, fill: "var(--ink-muted)", "font-size": 12 }, `${d.vw}-${d.vl}`));
+    });
+  }
+
+  function renderProfileMatchLog(tl, selIdx) {
+    if (!profLogBody) return;
+    const revTl = [...tl].reverse();
+    const shown = revTl.slice(0, state.profLogLimit);
+    profLogBody.innerHTML = shown.map(g => {
+      const gi = g.gno - 1;
+      const isCur = gi === selIdx;
+      return `<tr class="clickable ${isCur ? "is-selected is-active" : ""}" data-gi="${gi}" tabindex="0">
+        <td class="left muted">${g.gno}</td>
+        <td class="left">${esc(g.ts.slice(5))}</td>
+        <td class="left">${esc(g.mode)} ${esc(g.stage)}${g.ranked ? ` <span class="ranked-tag">ranked</span>` : ""}</td>
+        <td class="right"><b class="${g.won ? "pos" : "neg"}">${g.won ? "W" : "L"}</b></td>
+        <td class="right">${esc(g.setsStr)}</td>
+        <td class="right">${g.elo.toFixed(1)}</td>
+      </tr>`;
+    }).join("");
+
+    const moreEl = document.getElementById("prof-log-more");
+    if (moreEl) {
+      const rem = revTl.length - shown.length;
+      if (revTl.length > 25) {
+        moreEl.innerHTML = `<div class="row" style="gap:8px;margin-top:8px;justify-content:center;">
+          ${rem > 0 ? `<button type="button" class="btn btn-sm" id="prof-log-step-btn">Show 25 more</button><button type="button" class="btn btn-sm btn-ghost" id="prof-log-all-btn">Show all (${revTl.length})</button>` : ""}
+          ${state.profLogLimit > 25 ? `<button type="button" class="btn btn-sm btn-ghost" id="prof-log-less-btn">Collapse to 25</button>` : ""}
+        </div>`;
+        const stepB = document.getElementById("prof-log-step-btn");
+        const allB = document.getElementById("prof-log-all-btn");
+        const lessB = document.getElementById("prof-log-less-btn");
+        const curSel = () => state.profSelectedGame < 0 ? Math.max(0, tl.length - 1) : Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
+        if (stepB) stepB.addEventListener("click", () => { state.profLogLimit = Math.min(revTl.length, state.profLogLimit + 25); renderProfileMatchLog(tl, curSel()); });
+        if (allB) allB.addEventListener("click", () => { state.profLogLimit = revTl.length; renderProfileMatchLog(tl, curSel()); });
+        if (lessB) lessB.addEventListener("click", () => { state.profLogLimit = 25; renderProfileMatchLog(tl, curSel()); });
+      } else {
+        moreEl.innerHTML = "";
+      }
+    }
+  }
+
   function renderProfile() {
+    if (profSelect && !profSelect.options.length) populateProfileSelect(profFilter ? profFilter.value : "");
     const pl = mmrPlayers[state.profileIdx];
     if (!pl) return;
     const pbp = pbpByMmrIdx.get(pl.idx);
@@ -56,7 +241,7 @@
       cmpBtn.onclick = () => {
         state.cmpA = pbp.idx;
         if (state.cmpB === pbp.idx && players.length > 1) state.cmpB = pbp.idx === 0 ? 1 : 0;
-        cmpA.value = state.cmpA; cmpB.value = state.cmpB;
+        populateCompareSelects();
         switchTab("compare");
       };
     } else {
@@ -87,7 +272,9 @@
       document.getElementById("prof-traj-sub").textContent = `Loading chronological matches for ${pl.name}...`;
       document.getElementById("elo-svg").innerHTML = "";
       document.getElementById("match-inspector").innerHTML = `<span class="muted">Loading match history...</span>`;
-      document.getElementById("prof-match-log").innerHTML = `<tr><td colspan="6" class="muted">Loading matches...</td></tr>`;
+      if (profLogBody) profLogBody.innerHTML = `<tr><td colspan="6" class="muted">Loading matches...</td></tr>`;
+      const logMoreEl = document.getElementById("prof-log-more");
+      if (logMoreEl) logMoreEl.innerHTML = "";
       document.getElementById("matchups-title").textContent = `Shared games with ${pl.name}`;
       document.getElementById("matchups-svg").innerHTML = "";
       ensurePlayerData(pl.idx).then(() => {
@@ -102,7 +289,12 @@
         if (state.viewMode === "advanced" && state.tab === "profile") renderProfile();
       }).catch(err => {
         if (state.profileIdx === pl.idx) {
-          document.getElementById("prof-traj-sub").textContent = `Failed to load match history (${err.message}).`;
+          const msg = err && err.message ? err.message : String(err);
+          document.getElementById("prof-traj-sub").textContent = `Failed to load match history (${msg}).`;
+          const insEl = document.getElementById("match-inspector");
+          insEl.innerHTML = `<span class="neg">Failed to load match history (${esc(msg)}).</span> <button type="button" class="btn btn-sm" id="prof-retry-btn">Retry</button>`;
+          const rBtn = document.getElementById("prof-retry-btn");
+          if (rBtn) rBtn.addEventListener("click", () => renderProfile());
         }
       });
       return;
@@ -170,23 +362,38 @@
 
     const selIdx = state.profSelectedGame < 0 ? Math.max(0, tl.length - 1) : Math.min(state.profSelectedGame, Math.max(0, tl.length - 1));
     let peakG = tl[0], lowG = tl[0];
+    const selHalo = svgEl("circle", {
+      id: "elo-sel-halo",
+      cx: tl[selIdx] ? sx(tl[selIdx].gno) : -20,
+      cy: tl[selIdx] ? sy(tl[selIdx].elo) : -20,
+      r: 10, fill: "var(--chart-1)", "fill-opacity": 0.18
+    });
+    svg.appendChild(selHalo);
+
     tl.forEach((g, i) => {
       if (g.elo > peakG.elo) peakG = g;
       if (g.elo < lowG.elo) lowG = g;
       const isSel = i === selIdx;
       const cx = sx(g.gno), cy = sy(g.elo);
-      if (isSel) {
-        svg.appendChild(svgEl("circle", { cx, cy, r: 10, fill: "var(--chart-1)", "fill-opacity": 0.18 }));
-      }
       svg.appendChild(svgEl("circle", {
+        "data-dot-gi": i,
+        class: isSel ? "is-sel-dot" : "",
         cx, cy, r: isSel ? 6 : 4,
         fill: g.won ? "var(--pos)" : "var(--neg)",
         stroke: isSel ? "var(--ink)" : "var(--surface)",
         "stroke-width": isSel ? 2 : 1.2
       }));
-      const hit = svgEl("circle", { cx, cy, r: 10, fill: "transparent", style: "cursor:pointer;" });
-      const pick = () => { state.profSelectedGame = i; renderProfile(); };
-      hit.addEventListener("mouseenter", pick); hit.addEventListener("click", pick);
+      const hit = svgEl("circle", {
+        "data-hit-gi": i, cx, cy, r: 10, fill: "transparent",
+        tabindex: "0", role: "button",
+        "aria-label": `Game #${g.gno}: ${g.won ? "Win" : "Loss"} ${g.setsStr}`,
+        style: "cursor:pointer;"
+      });
+      const pick = () => selectProfileGame(i);
+      hit.addEventListener("mouseenter", pick);
+      hit.addEventListener("focus", pick);
+      hit.addEventListener("click", pick);
+      bindKeyActivate(hit, pick);
       svg.appendChild(hit);
     });
 
@@ -204,93 +411,27 @@
       if (lowG.gno !== peakG.gno) placeTag(lowG, 18, "var(--neg)", `Low ${lowG.elo.toFixed(1)} (#${lowG.gno})`);
     }
 
-    const gm = tl[selIdx];
-    const insEl = document.getElementById("match-inspector");
-    const needGrades = !!(gm && IS_SPLIT_DATA && MATCH_GRADES[String(gm.matchIdx)] === undefined);
-    insEl.innerHTML = gm ? `
-      <div class="between" style="margin-bottom:6px;">
-        <b class="row" style="gap:6px;">Game #${gm.gno} · ${esc(gm.ts)} · ${esc(gm.mode)} (${esc(gm.stage)})${gm.ranked ? `<span class="ranked-tag">ranked</span>` : ""}</b>
-        <span class="tabnum ${gm.won ? "pos" : "neg"}" style="font-weight:700;">
-          ${gm.won ? "WIN" : "LOSS"} ${esc(gm.setsStr)} · Elo ${gm.elo.toFixed(1)} (${gm.delta >= 0 ? "+" : ""}${gm.delta.toFixed(1)})
-        </span>
-      </div>
-      <div class="grid-2 muted">
-        <div><b style="color:var(--ink);">Teammates:</b> ${esc(formatPlayerList(gm.mates))}</div>
-        <div><b style="color:var(--ink);">Opponents:</b> ${esc(formatPlayerList(gm.opps))}</div>
-      </div>
-      ${needGrades ? `<div class="muted" style="margin-top:8px;">Loading match grade sheet...</div>` : (typeof renderMatchGradeSheetHtml === "function" ? renderMatchGradeSheetHtml(gm.matchIdx) : "")}` : `<span class="muted">No matches recorded.</span>`;
-    if (gm && !needGrades && typeof wireMatchGradeClicks === "function") wireMatchGradeClicks(insEl);
-    if (needGrades) {
-      const wantMatch = gm.matchIdx;
-      ensureMatchData(wantMatch).then(() => {
-        const curPl = mmrPlayers[state.profileIdx];
-        const curTl = curPl && curPl.timeline;
-        const curIdx = state.profSelectedGame < 0 ? Math.max(0, (curTl ? curTl.length : 1) - 1) : Math.min(state.profSelectedGame, Math.max(0, (curTl ? curTl.length : 1) - 1));
-        if (state.viewMode === "advanced" && state.tab === "profile" && curTl && curTl[curIdx] && curTl[curIdx].matchIdx === wantMatch) renderProfile();
-      }).catch(() => {});
-    }
-
-    // Match Log table
-    document.getElementById("prof-match-log").innerHTML = [...tl].reverse().map(g => `
-      <tr class="clickable ${g.gno - 1 === selIdx ? "is-selected" : ""}" data-gi="${g.gno - 1}">
-        <td class="left muted">${g.gno}</td>
-        <td class="left">${esc(g.ts.slice(5))}</td>
-        <td class="left">${esc(g.mode)} ${esc(g.stage)}${g.ranked ? ` <span class="ranked-tag">ranked</span>` : ""}</td>
-        <td class="right"><b class="${g.won ? "pos" : "neg"}">${g.won ? "W" : "L"}</b></td>
-        <td class="right">${esc(g.setsStr)}</td>
-        <td class="right">${g.elo.toFixed(1)}</td>
-      </tr>`).join("");
-    document.querySelectorAll("#prof-match-log tr").forEach(tr => tr.addEventListener("click", () => {
-      state.profSelectedGame = Number(tr.dataset.gi); renderProfile();
-    }));
-
-    // Matchups SVG
-    document.getElementById("matchups-title").textContent = `Shared games with ${pl.name}`;
-    const mSvg = document.getElementById("matchups-svg");
-    mSvg.innerHTML = "";
-    let mList = computeMatchupsFor(pl.idx).filter(d => d.shared >= state.minShared);
-    mList.sort((a, b) => state.matchupSort === "with" ? (b.withTot - a.withTot || b.shared - a.shared) : state.matchupSort === "vs" ? (b.vsTot - a.vsTot || b.shared - a.shared) : (b.shared - a.shared || b.bt_mmr - a.bt_mmr));
-    mList = mList.slice(0, 14);
-    if (!mList.length) {
-      mSvg.appendChild(svgEl("text", { x: 320, y: 195, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 13 }, `No players with >= ${state.minShared} shared games.`));
-      return;
-    }
-
-    const rowH = 25, mH = 44 + mList.length * rowH + 14;
-    mSvg.setAttribute("viewBox", `0 0 640 ${mH}`);
-    const cx0 = 395, maxHalf = 108, maxTot = Math.max(...mList.map(d => Math.max(d.withTot, d.vsTot)), 1);
-    const sc = v => (v / maxTot) * maxHalf;
-    mSvg.appendChild(svgEl("text", { x: cx0 - 12, y: 20, "text-anchor": "end", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, "As teammate (W-L)"));
-    mSvg.appendChild(svgEl("text", { x: cx0 + 12, y: 20, "text-anchor": "start", fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, "As opponent (W-L)"));
-    mSvg.appendChild(svgEl("line", { x1: cx0, y1: 30, x2: cx0, y2: mH - 12, stroke: "var(--ink-muted)", "stroke-dasharray": "3,3", "stroke-opacity": 0.55 }));
-
-    mList.forEach((d, i) => {
-      const y = 38 + i * rowH;
-      const shortNm = d.name.length > 14 ? d.name.slice(0, 13) + "…" : d.name;
-      const nmEl = svgEl("text", { x: 186, y: y + 14, "text-anchor": "end", fill: "var(--link)", "font-size": 12, "font-weight": 500, style: "cursor:pointer;" }, `${shortNm} (${d.bt_mmr.toFixed(0)})`);
-      nmEl.addEventListener("click", () => openPlayerProfile(d.idx));
-      mSvg.appendChild(nmEl);
-
-      const wwW = sc(d.ww), wlW = sc(d.wl), vwW = sc(d.vw), vlW = sc(d.vl);
-      if (wwW) mSvg.appendChild(svgEl("rect", { x: cx0 - 6 - wwW, y: y + 3, width: wwW, height: 14, fill: "var(--pos)", rx: 2 }));
-      if (wlW) mSvg.appendChild(svgEl("rect", { x: cx0 - 6 - wwW - wlW, y: y + 3, width: wlW, height: 14, fill: "var(--neg)", rx: 2 }));
-      if (d.withTot) mSvg.appendChild(svgEl("text", { x: cx0 - 12 - wwW - wlW, y: y + 14, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 12 }, `${d.ww}-${d.wl}`));
-
-      if (vwW) mSvg.appendChild(svgEl("rect", { x: cx0 + 6, y: y + 3, width: vwW, height: 14, fill: "var(--pos)", rx: 2 }));
-      if (vlW) mSvg.appendChild(svgEl("rect", { x: cx0 + 6 + vwW, y: y + 3, width: vlW, height: 14, fill: "var(--neg)", rx: 2 }));
-      if (d.vsTot) mSvg.appendChild(svgEl("text", { x: cx0 + 12 + vwW + vlW, y: y + 14, fill: "var(--ink-muted)", "font-size": 12 }, `${d.vw}-${d.vl}`));
-    });
+    updateMatchInspector(pl, selIdx);
+    renderProfileMatchLog(tl, selIdx);
+    renderProfileMatchups(pl);
   }
 
-  profFilter.addEventListener("input", e => { populateProfileSelect(e.target.value); renderProfile(); });
+  const onProfFilter = debounce(val => {
+    const prevIdx = state.profileIdx;
+    populateProfileSelect(val);
+    if (state.profileIdx !== prevIdx) state.profLogLimit = 25;
+    renderProfile();
+  }, 150);
+  profFilter.addEventListener("input", e => onProfFilter(e.target.value));
   profSelect.addEventListener("change", e => openPlayerProfile(Number(e.target.value)));
   document.getElementById("chk-rolling").addEventListener("change", e => { state.rollingWin = e.target.checked; renderProfile(); });
+  const renderMatchupsRaf = rafThrottle(() => renderProfileMatchups(mmrPlayers[state.profileIdx]));
   document.getElementById("min-shared").addEventListener("input", e => {
     state.minShared = Number(e.target.value);
     document.getElementById("min-shared-val").textContent = state.minShared;
-    renderProfile();
+    renderMatchupsRaf();
   });
-  document.getElementById("matchup-sort").addEventListener("change", e => { state.matchupSort = e.target.value; renderProfile(); });
+  document.getElementById("matchup-sort").addEventListener("change", e => { state.matchupSort = e.target.value; renderProfileMatchups(mmrPlayers[state.profileIdx]); });
 
   // TAB 4: METHODOLOGY & VALIDATION
   function renderEngine() {
@@ -546,15 +687,15 @@
     const sw = document.getElementById("glossary-mode-switch");
     if (sw) sw.addEventListener("click", () => { glossaryFullOverride = !glossaryFullOverride; renderGlossary(glossarySearch.value); });
   }
-  const openGlossary = () => { glossaryFullOverride = false; glossaryModal.classList.remove("hidden"); renderGlossary(glossarySearch.value); glossarySearch.focus(); };
+  const openGlossary = () => { glossaryFullOverride = false; renderGlossary(glossarySearch.value); openModal(glossaryModal, glossarySearch); };
   document.getElementById("open-glossary").addEventListener("click", openGlossary);
   document.getElementById("footer-glossary").addEventListener("click", openGlossary);
-  document.getElementById("close-glossary").addEventListener("click", () => glossaryModal.classList.add("hidden"));
-  glossaryModal.addEventListener("click", e => { if (e.target === glossaryModal) glossaryModal.classList.add("hidden"); });
+  document.getElementById("close-glossary").addEventListener("click", () => closeModal(glossaryModal));
+  glossaryModal.addEventListener("click", e => { if (e.target === glossaryModal) closeModal(glossaryModal); });
   glossarySearch.addEventListener("input", e => renderGlossary(e.target.value));
 
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && !glossaryModal.classList.contains("hidden")) glossaryModal.classList.add("hidden");
+    if (e.key === "Escape" && !glossaryModal.classList.contains("hidden")) closeModal(glossaryModal);
   });
 
   function renderActiveTab() {

@@ -1,0 +1,169 @@
+  // SHAREABLE URLS, HISTORY HYDRATION & ROUTER INIT
+  function encodePlayerParam(pl) {
+    if (!pl) return "";
+    const d = String(pl.id || "").replace(/\D/g, "");
+    return d ? `${pl.name}~${d}` : pl.name;
+  }
+
+  function findPlayerByParam(raw) {
+    const q = String(raw || "").trim();
+    if (!q) return { mmrIdx: -1, pbpIdx: -1 };
+    const tilde = q.lastIndexOf("~");
+    const namePart = tilde >= 0 ? q.slice(0, tilde) : q;
+    const digitPart = tilde >= 0 ? q.slice(tilde + 1).replace(/\D/g, "") : "";
+    const digitsOf = x => String(x.id || "").replace(/\D/g, "");
+    const matchIn = arr => {
+      if (digitPart) {
+        if (namePart) {
+          const hit = arr.find(x => x.name.toLowerCase() === namePart.toLowerCase() && digitsOf(x).endsWith(digitPart));
+          if (hit) return hit;
+        }
+        const digitHits = arr.filter(x => digitsOf(x) === digitPart || (digitPart.length >= 4 && digitsOf(x).endsWith(digitPart)));
+        if (digitHits.length === 1) return digitHits[0];
+      }
+      const low = q.toLowerCase();
+      return arr.find(x => x.name === q) || arr.find(x => x.name.toLowerCase() === low) || arr.find(x => String(x.id || "").toLowerCase().endsWith(low)) || null;
+    };
+    const m = matchIn(mmrPlayers);
+    if (m) return { mmrIdx: m.idx, pbpIdx: pbpByMmrIdx.has(m.idx) ? pbpByMmrIdx.get(m.idx).idx : -1 };
+    const p = matchIn(players);
+    if (p) return { mmrIdx: p.mmr_idx, pbpIdx: p.idx };
+    return { mmrIdx: -1, pbpIdx: -1 };
+  }
+
+  function updateDocumentTitle() {
+    const base = "Just Volleyball Stats";
+    const isSimple = state.viewMode === "simple";
+    const tab = isSimple ? state.simpleTab : state.tab;
+    if ((isSimple && tab === "player") || (!isSimple && tab === "profile")) {
+      const pl = (isSimple && state.simplePbpOnlyIdx >= 0) ? players[state.simplePbpOnlyIdx] : mmrPlayers[state.profileIdx];
+      document.title = pl ? `${pl.name} - ${base}` : base;
+    } else if (tab === "compare") {
+      const aPl = isSimple ? mmrPlayers[state.simpleCmpA] : players[state.cmpA];
+      const bPl = isSimple ? mmrPlayers[state.simpleCmpB] : players[state.cmpB];
+      document.title = (aPl && bPl) ? `${aPl.name} vs ${bPl.name} - ${base}` : base;
+    } else {
+      document.title = base;
+    }
+  }
+
+  function syncUrlState({ push = true } = {}) {
+    updateDocumentTitle();
+    try {
+      const url = new URL(window.location.href);
+      const sp = new URLSearchParams();
+      const isSimple = state.viewMode === "simple";
+      const tab = isSimple ? state.simpleTab : state.tab;
+      sp.set("mode", state.viewMode);
+      sp.set("tab", tab);
+      if (isSimple && tab === "roles") sp.set("role", state.simpleRole);
+      else if (!isSimple && tab === "specialists") sp.set("role", state.specMode);
+      if (isSimple && tab === "player") {
+        const pl = state.simplePbpOnlyIdx >= 0 ? players[state.simplePbpOnlyIdx] : mmrPlayers[state.profileIdx];
+        if (pl) sp.set("p", encodePlayerParam(pl));
+        if (state.pcTab === "matches" || state.pcTab === "roles" || state.pcTab === "duos") sp.set("sub", state.pcTab);
+      } else if (!isSimple && tab === "profile") {
+        if (mmrPlayers[state.profileIdx]) sp.set("p", encodePlayerParam(mmrPlayers[state.profileIdx]));
+      }
+      if (tab === "compare") {
+        const aPl = isSimple ? mmrPlayers[state.simpleCmpA] : players[state.cmpA];
+        const bPl = isSimple ? mmrPlayers[state.simpleCmpB] : players[state.cmpB];
+        if (aPl) sp.set("a", encodePlayerParam(aPl));
+        if (bPl) sp.set("b", encodePlayerParam(bPl));
+      }
+      if (state.openMatchIdx >= 0) sp.set("match", String(state.openMatchIdx));
+      const nextSearch = "?" + sp.toString();
+      if (window.location.search === nextSearch) return;
+      url.search = nextSearch;
+      window.history[push ? "pushState" : "replaceState"](null, "", url.toString());
+    } catch (_) {}
+  }
+
+  function applyUrlState(searchStr, opts = {}) {
+    const sp = new URLSearchParams(searchStr || "");
+    const qMode = (sp.get("mode") || "").trim().toLowerCase();
+    const savedMode = storageGet(VIEW_MODE_KEY, null);
+    const mode = (qMode === "simple" || qMode === "advanced")
+      ? qMode
+      : (opts.fromInit && (savedMode === "simple" || savedMode === "advanced") ? savedMode : "simple");
+
+    const qRole = (sp.get("role") || "").trim().toLowerCase();
+    if (hasOwn(ROLE_CFG, qRole) && (qRole !== "blk" || hasBlockers)) state.simpleRole = qRole;
+    if (qRole === "srv" || (qRole === "blk" && hasBlockers)) {
+      state.specMode = qRole;
+      const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
+      if (sB && bB) {
+        sB.classList.toggle("is-active", qRole === "srv"); sB.setAttribute("aria-pressed", String(qRole === "srv"));
+        bB.classList.toggle("is-active", qRole === "blk"); bB.setAttribute("aria-pressed", String(qRole === "blk"));
+      }
+    }
+
+    const qSub = (sp.get("sub") || "").trim().toLowerCase();
+    if (qSub === "matches" || qSub === "roles" || qSub === "duos") state.pcTab = qSub;
+
+    const rawP = (sp.get("p") || "").trim();
+    const pHit = findPlayerByParam(rawP);
+    const nfEl = document.getElementById("pc-not-found");
+    if (nfEl) {
+      if (rawP && pHit.mmrIdx < 0 && pHit.pbpIdx < 0) {
+        nfEl.textContent = `Player "${rawP}" was not found in the current leaderboard dataset.`;
+        nfEl.classList.remove("hidden");
+      } else {
+        nfEl.textContent = "";
+        nfEl.classList.add("hidden");
+      }
+    }
+
+    if (pHit.mmrIdx >= 0) {
+      if (state.profileIdx !== pHit.mmrIdx) state.profLogLimit = 25;
+      state.simplePbpOnlyIdx = -1;
+      state.profileIdx = pHit.mmrIdx;
+      const pl = mmrPlayers[pHit.mmrIdx];
+      state.profSelectedGame = pl.timeline ? Math.max(0, pl.timeline.length - 1) : -1;
+      const profSel = document.getElementById("prof-select");
+      if (profSel && profSel.options.length) profSel.value = String(pHit.mmrIdx);
+      const pbp = pbpByMmrIdx.get(pHit.mmrIdx);
+      state.pinned = pbp || null; state.pinnedMmr = pbp ? null : pl;
+    } else if (pHit.pbpIdx >= 0) {
+      state.simplePbpOnlyIdx = pHit.pbpIdx;
+      state.pinned = players[pHit.pbpIdx]; state.pinnedMmr = null;
+    }
+
+    const aHit = findPlayerByParam(sp.get("a")), bHit = findPlayerByParam(sp.get("b"));
+    if (aHit.mmrIdx >= 0) state.simpleCmpA = aHit.mmrIdx;
+    if (bHit.mmrIdx >= 0) state.simpleCmpB = bHit.mmrIdx;
+    if (aHit.pbpIdx >= 0) { state.cmpA = aHit.pbpIdx; const el = document.getElementById("cmp-a"); if (el && el.options.length) el.value = String(aHit.pbpIdx); }
+    if (bHit.pbpIdx >= 0) { state.cmpB = bHit.pbpIdx; const el = document.getElementById("cmp-b"); if (el && el.options.length) el.value = String(bHit.pbpIdx); }
+
+    const qTab = (sp.get("tab") || "").trim().toLowerCase();
+    const validSimple = ["home", "player", "roles", "compare", "about"];
+    const validAdv = ["scatter", "spiker", "setter", "libero", "specialists", "compare", "profile", "engine", "about"];
+    let advTab = null;
+    const hasPlayerParam = pHit.mmrIdx >= 0 || pHit.pbpIdx >= 0;
+    if (mode === "simple") {
+      state.simpleTab = validSimple.includes(qTab) ? qTab : (hasPlayerParam ? "player" : (hasPbp ? "home" : "player"));
+    } else {
+      advTab = validAdv.includes(qTab) ? qTab : (hasPlayerParam ? "profile" : (hasPbp ? "scatter" : "profile"));
+    }
+    setViewMode(mode, { persist: false, syncUrl: false, targetTab: advTab, fromInit: true, keepScroll: opts.fromInit || opts.fromPop });
+    updateDocumentTitle();
+
+    const rawMatch = (sp.get("match") ?? sp.get("m") ?? "").trim();
+    const matchNum = rawMatch !== "" && /^\d+$/.test(rawMatch) ? Number(rawMatch) : -1;
+    if (matchNum >= 0 && typeof openMatchModal === "function") openMatchModal(matchNum, { skipUrl: true });
+    else if (state.openMatchIdx >= 0 && typeof closeMatchModal === "function") closeMatchModal({ skipUrl: true });
+  }
+
+  document.querySelectorAll("#pc-subtabs [data-pc-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.pcTab = btn.dataset.pcTab;
+      renderSimplePlayer();
+      syncUrlState({ push: false });
+    });
+  });
+
+  window.addEventListener("popstate", () => applyUrlState(window.location.search, { fromPop: true }));
+
+  (function initViewMode() {
+    applyUrlState(window.location.search, { fromInit: true });
+  })();

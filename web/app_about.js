@@ -7,17 +7,10 @@
     root.querySelectorAll("[data-copy-discord]").forEach(btn => {
       if (btn.dataset.boundCopy) return;
       btn.dataset.boundCopy = "1";
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const handle = btn.dataset.copyDiscord || "OrangeW";
         const lbl = btn.querySelector("[data-discord-lbl]");
-        const orig = lbl ? lbl.textContent : "";
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(handle);
-        } catch (_) {}
-        if (lbl) {
-          lbl.textContent = `Copied "${handle}"`;
-          setTimeout(() => { lbl.textContent = orig; }, 1600);
-        }
+        copyText(handle, btn, lbl, `Copied "${handle}"`);
       });
     });
   }

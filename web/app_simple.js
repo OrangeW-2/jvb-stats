@@ -51,7 +51,7 @@
     },
     libero: {
       label: "Libero", short: "LIB", advTab: "libero", color: "var(--role-libero)", ink: "var(--role-libero-ink)", src: roleLiberos,
-      eff: r => r.l_eff_base,
+      eff: getLiberoEff,
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
       desc: "Qualified Liberos (min 100 rallies, 40 first contacts) ranked by first-contact pass quality on serve-receives and floor digs.",
       primaryStat: r => `${fmt(r.clean, 1)}% clean passes`,
@@ -287,7 +287,7 @@
     const parts = [];
     const partial = isPartialPbp(pl, pbp);
     if (pbp && pbp.qualified && !partial) {
-      const vpmRk = [...qualPlayers].sort((a, b) => b.vpm - a.vpm).findIndex(x => x.idx === pbp.idx) + 1;
+      const vpmRk = defRankMap.get(pbp.name + pbp.id) || 0;
       parts.push(`Ranked #${vpmRk} of ${qualPlayers.length} overall (Volleyball Plus-Minus ${fmt(pbp.vpm, 1, true)}) across ${pbp.rallies.toLocaleString()} rallies (${Math.round(pl.win_pct)}% win rate across ${pl.gp} games).`);
     } else {
       parts.push(`Ranked #${pl.rank} of ${mmrPlayers.length} players (${Math.round(pl.bt_mmr).toLocaleString()} Skill Rating, ${Math.round(pl.win_pct)}% win rate across ${pl.gp} games).`);
@@ -344,8 +344,7 @@
   // HOME TAB
   function renderSimpleHome() {
     if (!hasPbp) { renderSimplePlayer(); return; }
-    const qualSortedVpm = [...qualPlayers].sort((a, b) => b.vpm - a.vpm);
-    const topPlayer = qualSortedVpm[0];
+    const topPlayer = qualPlayers.find(p => defRankMap.get(p.name + p.id) === 1) || qualPlayers[0];
     const topRole = role => ROLE_STORE[role].sorted[0];
     const bSpk = topRole("spiker"), bSet = topRole("setter"), bLib = topRole("libero");
 
@@ -382,7 +381,7 @@
 
     const kpiEl = document.getElementById("s-home-kpis");
     kpiEl.innerHTML = kpiCards.map((c, i) => `
-      <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}" data-hkpi="${i}" title="${esc(c.tip)}">
+      <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}" data-hkpi="${i}" role="button" tabindex="0" title="${esc(c.tip)}">
         ${c.hero ? VB_WATERMARK_SVG : ""}
         <div class="s-kpi-head">
           <span class="role-badge ${c.hero ? "is-hero" : ""}" style="${c.hero ? "" : `background:${c.color};`}">${esc(c.badge)}</span>
@@ -393,7 +392,11 @@
       </div>`).join("");
     kpiEl.querySelectorAll("[data-hkpi]").forEach(el => {
       const c = kpiCards[Number(el.dataset.hkpi)];
-      if (c) el.addEventListener("click", () => openRoleRowOrProfile(c, c.advTab));
+      if (c) {
+        const act = () => openRoleRowOrProfile(c, c.advTab);
+        el.addEventListener("click", act);
+        bindKeyActivate(el, act);
+      }
     });
 
     const btnImp = document.getElementById("s-lb-impact-btn");
@@ -420,7 +423,10 @@
       const dups = dupNameSet(qualSorted);
       noteEl.textContent = `Ranked by ${sortMeta.name} across ${lbTotal} qualified players (min 100 rallies) · Role #1 to #3 badges color-coded`;
       lbList.classList.add("has-grid-head");
-      const headHtml = `<div class="s-lb-head"><span>player</span>${lbCols.map(c => `<button type="button" class="s-sort-hdr ${sk === c.key ? "is-active" : ""}" data-lbsort="${c.key}" title="${esc(c.tip)}">${esc(c.lbl)}${sk === c.key ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`).join("")}</div>`;
+      const headHtml = `<div class="s-lb-head"><span>player</span>${lbCols.map(c => {
+        const ariaSort = sk === c.key ? (sd < 0 ? "descending" : "ascending") : "none";
+        return `<button type="button" class="s-sort-hdr ${sk === c.key ? "is-active" : ""}" data-lbsort="${c.key}" aria-sort="${ariaSort}" title="${esc(c.tip)}">${esc(c.lbl)}${sk === c.key ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`;
+      }).join("")}</div>`;
       const rowsHtml = qualSorted.slice(0, state.simpleLbLimit).map((p, idx) => {
         const m = p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null;
         const badges = getTop3RoleBadges(pKey(p.name, p.id));
@@ -576,7 +582,7 @@
   function renderSimpleRoles() {
     if (!hasPbp) return;
     if (!hasBlockers && state.simpleRole === "blk") state.simpleRole = "spiker";
-    const roleKey = ROLE_CFG[state.simpleRole] ? state.simpleRole : "spiker";
+    const roleKey = hasOwn(ROLE_CFG, state.simpleRole) ? state.simpleRole : "spiker";
     const cfg = ROLE_CFG[roleKey], st = ROLE_STORE[roleKey];
     document.querySelectorAll("#s-role-tabs [data-srole]").forEach(btn => {
       const on = btn.dataset.srole === roleKey;
@@ -609,7 +615,10 @@
       listEl.innerHTML = `<p class="muted" style="padding:12px 4px;">No ${cfg.label.toLowerCase()}s match that filter.</p>`;
     } else {
       listEl.classList.add("has-grid-head");
-      const headHtml = `<div class="s-role-head"><span>${esc(cfg.label.toLowerCase())}</span>${cfg.cols.map(c => `<button type="button" class="s-sort-hdr ${sk === c.sortKey ? "is-active" : ""}" data-rsort="${c.sortKey}" title="${esc(c.tip)}">${esc(c.lbl.toLowerCase())}${sk === c.sortKey ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`).join("")}</div>`;
+      const headHtml = `<div class="s-role-head"><span>${esc(cfg.label.toLowerCase())}</span>${cfg.cols.map(c => {
+        const ariaSort = sk === c.sortKey ? (sd < 0 ? "descending" : "ascending") : "none";
+        return `<button type="button" class="s-sort-hdr ${sk === c.sortKey ? "is-active" : ""}" data-rsort="${c.sortKey}" aria-sort="${ariaSort}" title="${esc(c.tip)}">${esc(c.lbl.toLowerCase())}${sk === c.sortKey ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`;
+      }).join("")}</div>`;
       const rowsHtml = shown.map(({ r, eff }, idx) => `<button type="button" class="s-row s-role-row" data-ri="${idx}" title="Open ${esc(r.name)}'s Player Card">
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
@@ -650,11 +659,15 @@
     const selA = document.getElementById("s-cmp-a"), selB = document.getElementById("s-cmp-b");
     if (!selA || !selB) return;
     if (!selA.options.length) {
+      const fA = document.createDocumentFragment();
+      const fB = document.createDocumentFragment();
       [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr).forEach(p => {
         const lbl = `${p.name} (${p.gp} games · ${Math.round(p.bt_mmr)})`;
-        selA.add(new Option(lbl, p.idx));
-        selB.add(new Option(lbl, p.idx));
+        fA.appendChild(new Option(lbl, p.idx));
+        fB.appendChild(new Option(lbl, p.idx));
       });
+      selA.appendChild(fA);
+      selB.appendChild(fB);
     }
     selA.value = String(state.simpleCmpA);
     selB.value = String(state.simpleCmpB);
@@ -746,6 +759,7 @@
     const upEl = document.getElementById("s-cmp-upsell");
     upEl.innerHTML = upsellHtml("Want the full radar chart, advanced efficiency table, and all metrics side by side?", "switch to advanced", "compare");
     bindUpsellButtons(upEl);
+    if (typeof updateDocumentTitle === "function") updateDocumentTitle();
   }
 
   // SIMPLE NAVIGATION & MODE SWITCHER
@@ -772,7 +786,8 @@
     }
     renderSimpleActiveTab();
     if (!opts.keepScroll) window.scrollTo(0, 0);
-    if (!opts.skipUrl) syncUrlState({ push: !opts.replaceUrl });
+    if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: !opts.replaceUrl });
+    if (typeof updateDocumentTitle === "function") updateDocumentTitle();
   }
 
   function openSimplePlayer(mmrIdx, opts = {}) {
@@ -834,7 +849,7 @@
 
     if (!fromInit && mode === "advanced") {
       const profSel = document.getElementById("prof-select");
-      if (profSel) profSel.value = String(state.profileIdx);
+      if (profSel && profSel.options.length) profSel.value = String(state.profileIdx);
       const profPl = mmrPlayers[state.profileIdx];
       if (profPl && profPl.timeline) {
         const matchups = computeMatchupsFor(state.profileIdx);
@@ -845,8 +860,9 @@
 
       if (hasPbp) {
         const pA = pbpByMmrIdx.get(state.simpleCmpA), pB = pbpByMmrIdx.get(state.simpleCmpB);
-        if (pA) { state.cmpA = pA.idx; document.getElementById("cmp-a").value = pA.idx; }
-        if (pB) { state.cmpB = pB.idx; document.getElementById("cmp-b").value = pB.idx; }
+        if (pA) state.cmpA = pA.idx;
+        if (pB) state.cmpB = pB.idx;
+        if (typeof populateCompareSelects === "function") populateCompareSelects();
       }
       if (!targetTab) {
         if (state.simpleTab === "about") advTab = "about";
@@ -881,13 +897,13 @@
     }
 
     state.viewMode = mode;
-    if (persist) { try { localStorage.setItem(VIEW_MODE_KEY, mode); } catch (_) {} }
+    if (persist) storageSet(VIEW_MODE_KEY, mode);
 
     syncModeChrome();
     const navOpts = { skipUrl: true, replaceUrl: true, keepScroll: fromInit || keepScroll };
     if (mode === "simple") switchSimpleTab(state.simpleTab, navOpts);
     else switchTab(advTab, navOpts);
-    if (syncUrl) syncUrlState({ push: !fromInit && !replaceUrl });
+    if (syncUrl && typeof syncUrlState === "function") syncUrlState({ push: !fromInit && !replaceUrl });
   }
 
   document.getElementById("mode-btn-simple").addEventListener("click", () => { if (state.viewMode !== "simple") setViewMode("simple"); });
@@ -900,9 +916,7 @@
     if (state.simplePbpOnlyIdx >= 0) {
       state.cmpA = state.simplePbpOnlyIdx;
       if (state.cmpB === state.cmpA && players.length > 1) state.cmpB = players.find(p => p.idx !== state.cmpA).idx;
-      const elA = document.getElementById("cmp-a"), elB = document.getElementById("cmp-b");
-      if (elA) elA.value = String(state.cmpA);
-      if (elB) elB.value = String(state.cmpB);
+      if (typeof populateCompareSelects === "function") populateCompareSelects();
       setViewMode("advanced", { targetTab: "compare" });
       return;
     }
@@ -916,13 +930,20 @@
   });
   document.querySelectorAll("#s-role-tabs [data-srole]").forEach(btn => btn.addEventListener("click", () => {
     state.simpleRole = btn.dataset.srole; state.simpleRoleSort = { key: "eff", dir: -1 }; state.simpleRoleLimit = 15;
-    renderSimpleRoles(); syncUrlState({ push: false });
+    renderSimpleRoles(); if (typeof syncUrlState === "function") syncUrlState({ push: false });
   }));
-  document.getElementById("s-role-search").addEventListener("input", e => { state.simpleRoleSearch = e.target.value; renderSimpleRoles(); });
-  document.getElementById("s-cmp-a").addEventListener("change", e => { state.simpleCmpA = Number(e.target.value); renderSimpleCompare(); syncUrlState({ push: false }); });
-  document.getElementById("s-cmp-b").addEventListener("change", e => { state.simpleCmpB = Number(e.target.value); renderSimpleCompare(); syncUrlState({ push: false }); });
-  document.getElementById("s-cmp-swap").addEventListener("click", () => { const tmp = state.simpleCmpA; state.simpleCmpA = state.simpleCmpB; state.simpleCmpB = tmp; renderSimpleCompare(); syncUrlState({ push: false }); });
-  window.addEventListener("popstate", () => applyUrlState(window.location.search, { fromPop: true }));
+  const applySimpleRoleSearch = debounce(() => { state.simpleRoleLimit = 15; renderSimpleRoles(); }, 150);
+  document.getElementById("s-role-search").addEventListener("input", e => { state.simpleRoleSearch = e.target.value; applySimpleRoleSearch(); });
+  document.getElementById("s-cmp-a").addEventListener("change", e => { state.simpleCmpA = Number(e.target.value); renderSimpleCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); });
+  document.getElementById("s-cmp-b").addEventListener("change", e => { state.simpleCmpB = Number(e.target.value); renderSimpleCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); });
+  document.getElementById("s-cmp-swap").addEventListener("click", () => { const tmp = state.simpleCmpA; state.simpleCmpA = state.simpleCmpB; state.simpleCmpB = tmp; renderSimpleCompare(); if (typeof syncUrlState === "function") syncUrlState({ push: false }); });
+  const sCmpCopyBtn = document.getElementById("s-cmp-copy-link");
+  if (sCmpCopyBtn) {
+    sCmpCopyBtn.addEventListener("click", () => {
+      if (typeof syncUrlState === "function") syncUrlState({ push: false });
+      copyText(window.location.href, sCmpCopyBtn, null, "Copied link");
+    });
+  }
 
   if (!hasPbp) ["home", "roles"].forEach(t => document.querySelector(`[data-simple-tab="${t}"]`).classList.add("hidden"));
   if (!hasBlockers) {

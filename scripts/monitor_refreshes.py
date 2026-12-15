@@ -30,6 +30,7 @@ MAX_NEW_MATCHES_SHOWN = 15
 MAX_MOVERS_SHOWN = 12
 TOP_RANK_WATCH = 15
 SIGNIFICANT_BT_DRIFT = 5.0
+MAX_HTTP_BYTES = 50 * 1024 * 1024
 PS_TOAST_APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 
 META_COUNT_FIELDS = (
@@ -63,6 +64,13 @@ def _make_unique_keys(rows: list[list[Any]]) -> list[str]:
     return keys
 
 
+def _read_http_limited(resp: Any, url: str) -> bytes:
+    raw = resp.read(MAX_HTTP_BYTES + 1)
+    if len(raw) > MAX_HTTP_BYTES:
+        raise ValueError(f"HTTP response exceeded {MAX_HTTP_BYTES} bytes from {url}")
+    return raw
+
+
 def _parse_site_data(html: str) -> dict[str, Any] | None:
     match = re.search(r"const (?:INLINE_)?SITE_DATA = (\{.*?\});\s*\n", html, re.S)
     if match:
@@ -70,14 +78,18 @@ def _parse_site_data(html: str) -> dict[str, Any] | None:
         if not isinstance(data, dict) or not isinstance(data.get("meta"), dict):
             raise ValueError("Parsed SITE_DATA payload is missing expected meta object")
         return data
-    if re.search(r"const (?:INLINE_)?SITE_DATA = null;\s*\n", html):
+    if re.search(r"const (?:INLINE_)?SITE_DATA = null;\s*\n", html) or re.search(
+        r'<meta\s+name=["\']jvb-data-ver["\']|<script[^>]+src=["\']assets/app\.[^"\']+\.js', html, re.I
+    ):
         return None
     raise ValueError("Could not locate embedded SITE_DATA JSON payload in HTML")
 
 
 def _fetch_split_site_data(source: str, html: str, timeout_s: int = 20) -> dict[str, Any]:
     """Load data/summary.json and data/matches_index.json for Gold split-mode builds."""
-    ver_m = re.search(r'const DATA_VER = "([^"]*)";', html)
+    ver_m = re.search(r'<meta[^>]+name=["\']jvb-data-ver["\'][^>]+content=["\']([^"\']*)["\']', html, re.I)
+    if not ver_m:
+        ver_m = re.search(r'const DATA_VER = "([^"]*)";', html)
     qs = f"?v={urllib.parse.quote(ver_m.group(1))}" if (ver_m and ver_m.group(1)) else ""
     if re.match(r"^https?://", source, re.I):
         base = source if source.endswith("/") or "." in source.rsplit("/", 1)[-1] else source + "/"
@@ -85,7 +97,7 @@ def _fetch_split_site_data(source: str, html: str, timeout_s: int = 20) -> dict[
         def _get_json(rel: str) -> Any:
             url = urllib.parse.urljoin(base, rel + qs)
             with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs, method="GET"), timeout=timeout_s) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return json.loads(_read_http_limited(resp, url).decode("utf-8"))
         summary, m_idx = _get_json("data/summary.json"), _get_json("data/matches_index.json")
     else:
         data_dir = pathlib.Path(source).parent / "data"
@@ -178,7 +190,7 @@ def fetch_html_source(source: str, prev_http: dict[str, Any] | None = None, time
     req = urllib.request.Request(source, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            raw = resp.read()
+            raw = _read_http_limited(resp, source)
             html = raw.decode("utf-8")
             http_meta = {
                 "url": source,
@@ -197,16 +209,14 @@ def fetch_html_source(source: str, prev_http: dict[str, Any] | None = None, time
 
 def fetch_latest_actions_run(url: str = ACTIONS_RUNS_URL, timeout_s: int = 10) -> dict[str, Any]:
     """Query the latest rebuild.yml GitHub Actions run when a refresh is detected."""
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "jvb-stats-refresh-monitor/1.0",
-            "Accept": "application/vnd.github+json",
-        },
-    )
+    headers = {"User-Agent": "jvb-stats-refresh-monitor/1.0", "Accept": "application/vnd.github+json"}
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = json.loads(_read_http_limited(resp, url).decode("utf-8"))
         runs = payload.get("workflow_runs") or []
         completed = next((r for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"), None)
         active = runs[0] if runs and runs[0].get("status") in ("in_progress", "queued") else None
@@ -789,12 +799,14 @@ def send_windows_toast(title: str, body: str) -> None:
         check=True,
         capture_output=True,
         text=True,
+        timeout=15,
     )
 
 
 def send_discord_webhook(webhook_url: str, report: str) -> None:
     """Post a refresh changelog to a Discord webhook without triggering mentions."""
-    text = report if len(report) <= 1900 else report[:1880] + "\n... (truncated)"
+    safe_report = report.replace("```", "`` `")
+    text = safe_report if len(safe_report) <= 1900 else safe_report[:1880] + "\n... (truncated)"
     payload = json.dumps({
         "content": f"```text\n{text}\n```",
         "allowed_mentions": {"parse": []},
@@ -878,15 +890,15 @@ def run_single_check(args: argparse.Namespace) -> bool:
 
     report = format_report(diff, max_matches=args.max_matches, max_movers=args.max_movers)
     print(report)
+    webhook = args.discord_webhook or os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if webhook:
+        send_discord_webhook(webhook, report)
     append_history(log_path, report)
     save_state(state_path, curr_snap)
 
     if args.notify:
         title, body = format_toast_summary(diff)
         send_windows_toast(title, body)
-    webhook = args.discord_webhook or os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    if webhook:
-        send_discord_webhook(webhook, report)
     return True
 
 

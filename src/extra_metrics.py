@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import math
 import pathlib
+import sys
 import zipfile
 from collections import Counter, defaultdict
 from typing import Any
@@ -14,6 +14,7 @@ from scipy import sparse
 from scipy.linalg import cho_factor, solve_triangular
 
 import role_metrics as rm
+import sanitize
 
 RECENT_WINDOW_DAYS = 7
 SRV_EFF_SHRINK = 40.0
@@ -327,31 +328,10 @@ def compute_match_grade_sheets(
     return sheets
 
 
-OFFICIAL_RANK_TIERS = ("novice", "rookie", "amateur", "semi-pro", "pro", "all-star")
-NATIONAL_RANK_STEP = 18
-
-
-def _parse_rank_int(val: Any) -> int | None:
-    if val is None:
-        return None
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"Unexpected rank step type: {val!r}")
-    iv = int(round(val))
-    if abs(val - iv) > 1e-6 or iv < -1 or iv > NATIONAL_RANK_STEP:
-        raise ValueError(f"Out-of-range rank step: {val!r}")
-    return iv
-
-
-def _parse_rank_label(label: Any) -> int:
-    s = str(label or "").strip().lower()
-    if not s or s == "unranked":
-        return -1
-    if s == "national":
-        return NATIONAL_RANK_STEP
-    parts = s.rsplit(" ", 1)
-    if len(parts) == 2 and parts[0] in OFFICIAL_RANK_TIERS and parts[1] in ("1", "2", "3"):
-        return OFFICIAL_RANK_TIERS.index(parts[0]) * 3 + (3 - int(parts[1]))
-    raise ValueError(f"Unknown official rank label: {label!r}")
+OFFICIAL_RANK_TIERS = sanitize.OFFICIAL_RANK_TIERS
+NATIONAL_RANK_STEP = sanitize.NATIONAL_RANK_STEP
+_parse_rank_int = sanitize.validate_rank_int
+_parse_rank_label = sanitize.validate_rank_label
 
 
 def extract_official_ranks(
@@ -423,9 +403,13 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
             record(u)
 
     for zp in sorted(submissions_dir.glob("*.zip")):
-        with zipfile.ZipFile(zp, "r") as zf:
-            man_nm = r2_sync.find_zip_member(zf, "manifest.json")
-            if man_nm is not None:
-                record(json.loads(r2_sync.read_zip_member_limited(zf, man_nm, 262144).decode("utf-8")))
+        try:
+            with zipfile.ZipFile(zp, "r") as zf:
+                man_nm = r2_sync.find_zip_member(zf, "manifest.json")
+                if man_nm is not None:
+                    raw_man = r2_sync.read_zip_member_limited(zf, man_nm, 262144)
+                    record(sanitize.loads_strict_json(raw_man))
+        except Exception as exc:
+            print(f"WARN: Failed reading upload manifest from {zp}: {exc}", file=sys.stderr)
 
     return sorted(uploads.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))[-limit:]

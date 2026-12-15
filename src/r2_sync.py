@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import decimal
 import gzip
 import hashlib
 import io
@@ -12,41 +13,50 @@ import os
 import pathlib
 import posixpath
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from typing import Any
 
 SRC_DIR = pathlib.Path(__file__).resolve().parent
 ROOT_DIR = SRC_DIR.parent
 sys.path.insert(0, str(SRC_DIR))
+import sanitize  # noqa: E402
+from sanitize import FORBIDDEN_KEYS, assert_no_forbidden_keys, scrub_profile_blob  # noqa: E402
+
 DEFAULT_BUCKET = "jvb-stats-uploads"
-FORBIDDEN_KEYS = frozenset({
-    "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",
-    "settings", "ui_prefs", "steam_token", "token", "auth_token",
-    "password", "frames", "pose_frames", "poses",
-})
-PROFILE_KEEP_KEYS = ("name", "uid", "level", "xp", "stats")
-VBR_KEEP_META = frozenset({
-    "online", "practice", "home_sets", "away_sets", "team_size", "stage", "match_seed",
-    "recorded_at", "duration", "set_points", "sets_to_win", "home_score", "away_score",
-})
-VBR_PBP_SFX_ALLOW = frozenset({
-    "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
-})
-VBR_PBP_PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
 MAX_ZIP_PROFILE_BYTES = 16 * 1024 * 1024
 MAX_ZIP_VBR_JSON_BYTES = 80 * 1024 * 1024
 MAX_ZIP_VBR_RAW_BYTES = 32 * 1024 * 1024
 MAX_ZIP_PBP_BYTES = 32 * 1024 * 1024
 MAX_GZIP_DECOMP_BYTES = 80 * 1024 * 1024
 MAX_CORPUS_GZIP_DECOMP_BYTES = 1024 * 1024 * 1024
-
+QUARANTINE_EXCS = (
+    zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, ValueError, KeyError,
+    TypeError, IndexError, AttributeError, OverflowError, RecursionError, AssertionError,
+    struct.error, zlib.error, decimal.InvalidOperation, EOFError, OSError,
+)
+REQUIRED_STATIC_ASSETS = (
+    "favicon.svg", "og-image.png", "apple-touch-icon.png",
+    "robots.txt", "sitemap.xml", "manifest.webmanifest", "collect_just_volleyball_data.bat",
+)
 _JSON_GZ_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], list[tuple[pathlib.Path, dict]]] = {}
+
+
+class R2PreconditionError(RuntimeError):
+    """Raised on HTTP 412 / PreconditionFailed from conditional R2 writes."""
+
+
+class _R2NotFoundError(RuntimeError):
+    """Internal marker for HTTP 404 from R2."""
 
 
 def read_zip_member_limited(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
@@ -74,10 +84,7 @@ def iter_zip_profile_members(zf: zipfile.ZipFile) -> list[str]:
 
 def find_zip_member(zf: zipfile.ZipFile, target_posix: str) -> str | None:
     """Find the raw ZIP member name matching a forward-slash path across Windows and POSIX zips."""
-    for n in zf.namelist():
-        if n.replace("\\", "/") == target_posix:
-            return n
-    return None
+    return next((n for n in zf.namelist() if n.replace("\\", "/") == target_posix), None)
 
 
 def read_gzip_bytes_limited(raw: bytes, max_bytes: int = MAX_GZIP_DECOMP_BYTES) -> bytes:
@@ -118,7 +125,7 @@ def iter_json_gz_docs(submissions_dir: pathlib.Path | None) -> list[tuple[pathli
         trusted = p.name == "community_corpus.json.gz" or p.name.startswith("local_")
         limit = MAX_CORPUS_GZIP_DECOMP_BYTES if trusted else MAX_GZIP_DECOMP_BYTES
         try:
-            doc = json.loads(read_gzip_bytes_limited(p.read_bytes(), limit).decode("utf-8"))
+            doc = sanitize.loads_strict_json(read_gzip_bytes_limited(p.read_bytes(), limit))
             if not isinstance(doc, dict):
                 if trusted:
                     raise ValueError(f"Expected JSON object in trusted corpus {p}")
@@ -177,8 +184,7 @@ def iter_json_gz_vbr_entries(submissions_dir: pathlib.Path | None) -> list[tuple
             fname = str(item.get("file") or "unknown.vbr")
             mt_ts = _parse_iso_utc_ts(item.get("mtime_utc")) or collected_ts
             out.append((
-                f"{p.name}:{fname}",
-                mt_ts,
+                f"{p.name}:{fname}", mt_ts,
                 item.get("meta") if isinstance(item.get("meta"), dict) else {},
                 item.get("slots") if isinstance(item.get("slots"), list) else [],
                 item.get("events") if isinstance(item.get("events"), list) else [],
@@ -201,115 +207,82 @@ def iter_json_gz_pbp_rallies(submissions_dir: pathlib.Path | None) -> list[dict]
     return out
 
 
-def _clean_match_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in raw.items() if k != "chat"}
-    if isinstance(raw.get("players"), list):
-        out["players"] = [
-            {pk: pv for pk, pv in pl.items() if pk != "cfg"}
-            for pl in raw["players"]
-            if isinstance(pl, dict)
-        ]
-    return out
+def _normalize_etag(raw: Any) -> str | None:
+    val = raw.strip() if isinstance(raw, str) else ""
+    return val or None
 
 
-def _clean_profile_entry(pr: dict[str, Any]) -> dict[str, Any]:
-    cp = {k: pr[k] for k in PROFILE_KEEP_KEYS if k in pr}
-    for hist_key in ("match_history", "favorite_matches"):
-        lst = pr.get(hist_key)
-        cp[hist_key] = [
-            _clean_match_dict(m) for m in lst if isinstance(m, dict)
-        ] if isinstance(lst, list) else []
-    return cp
-
-
-def _strip_forbidden_keys(val: Any) -> Any:
-    if isinstance(val, list):
-        return [_strip_forbidden_keys(x) for x in val]
-    if isinstance(val, dict):
-        return {k: _strip_forbidden_keys(v) for k, v in val.items() if str(k).lower() not in FORBIDDEN_KEYS}
-    return val
-
-
-def scrub_profile_blob(raw: dict[str, Any]) -> dict[str, Any]:
-    """Strip chat logs, cosmetic configs, and any forbidden keys from a raw profiles JSON root."""
-    out: dict[str, Any] = {}
-    for top_key in ("version", "active"):
-        if top_key in raw:
-            out[top_key] = raw[top_key]
-    for arr_key in ("profiles", "recently_deleted"):
-        lst = raw.get(arr_key)
-        out[arr_key] = [
-            _clean_profile_entry(pr) for pr in lst if isinstance(pr, dict)
-        ] if isinstance(lst, list) else []
-    return _strip_forbidden_keys(out)
-
-
-def assert_no_forbidden_keys(root: Any) -> None:
-    """Fail loudly if any unscrubbed key appears anywhere in an export payload."""
-    stack: list[tuple[Any, str]] = [(root, "root")]
-    while stack:
-        val, path = stack.pop()
-        if isinstance(val, list):
-            for idx, item in enumerate(val):
-                stack.append((item, f"{path}[{idx}]"))
-        elif isinstance(val, dict):
-            for k, v in val.items():
-                if str(k).lower() in FORBIDDEN_KEYS:
-                    raise ValueError(f"Forbidden unscrubbed key {k!r} found at {path}.{k}")
-                stack.append((v, f"{path}.{k}"))
+def _is_s3_code(exc: Exception, codes: set[str], statuses: set[int]) -> bool:
+    resp = getattr(exc, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str((resp.get("Error") or {}).get("Code") or "")
+    status = int((resp.get("ResponseMetadata") or {}).get("HTTPStatusCode") or 0)
+    return code in codes or status in statuses
 
 
 def _normalize_s3_endpoint(endpoint: str, bucket: str) -> str:
     ep = endpoint.strip().rstrip("/")
     suffix = f"/{bucket}"
-    if ep.endswith(suffix):
-        ep = ep[: -len(suffix)]
-    return ep
+    return ep[: -len(suffix)] if ep.endswith(suffix) else ep
 
 
 class _R2Client:
     """Thin dual-backend R2 client supporting S3 (GitHub Actions) and Cloudflare API (local)."""
 
-    def __init__(
-        self,
-        mode: str,
-        bucket: str,
-        s3_client: Any = None,
-        cf_account_id: str = "",
-        cf_token: str = "",
-    ) -> None:
+    def __init__(self, mode: str, bucket: str, s3_client: Any = None, cf_account_id: str = "", cf_token: str = "") -> None:
         self.mode = mode
         self.bucket = bucket
         self._s3 = s3_client
         self._cf_account_id = cf_account_id
         self._cf_token = cf_token
 
-    def _cf_request(self, method: str, path: str, body: bytes | None = None, content_type: str | None = None) -> bytes:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{self._cf_account_id}/r2/buckets/{urllib.parse.quote(self.bucket)}/{path}"
-        headers = {
-            "Authorization": f"Bearer {self._cf_token}",
-            "User-Agent": "jvb-stats-sync/1.0",
-        }
+    def _cf_request_full(
+        self, method: str, path: str, body: bytes | None = None,
+        content_type: str | None = None, extra_headers: dict[str, str] | None = None,
+    ) -> tuple[bytes, dict[str, str]]:
+        url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{self._cf_account_id}"
+            f"/r2/buckets/{urllib.parse.quote(self.bucket)}/{path}"
+        )
+        headers = {"Authorization": f"Bearer {self._cf_token}", "User-Agent": "jvb-stats-sync/1.0"}
         if content_type:
             headers["Content-Type"] = content_type
-        req = urllib.request.Request(url, data=body, method=method, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:400]
-            raise RuntimeError(f"Cloudflare R2 {method} {path} failed ({exc.code}): {detail}") from exc
+        if extra_headers:
+            headers.update(extra_headers)
+        for attempt in range(4):
+            req = urllib.request.Request(url, data=body, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return resp.read(), {str(k).lower(): str(v) for k, v in resp.headers.items()}
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:400]
+                if exc.code == 412:
+                    raise R2PreconditionError(f"Cloudflare R2 precondition failed ({method} {path}): {detail}") from exc
+                if exc.code == 404:
+                    raise _R2NotFoundError(f"Cloudflare R2 not found ({method} {path}): {detail}") from exc
+                if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(0.5 * (2 ** attempt))
+                    continue
+                raise RuntimeError(f"Cloudflare R2 {method} {path} failed ({exc.code}): {detail}") from exc
+            except urllib.error.URLError as exc:
+                if attempt < 3:
+                    time.sleep(0.5 * (2 ** attempt))
+                    continue
+                raise RuntimeError(f"Cloudflare R2 {method} {path} network error: {exc}") from exc
+        raise RuntimeError(f"Cloudflare R2 {method} {path} failed after retries")
+
+    def _cf_request(self, method: str, path: str, body: bytes | None = None, content_type: str | None = None) -> bytes:
+        return self._cf_request_full(method, path, body=body, content_type=content_type)[0]
 
     def list_prefix(self, prefix: str) -> dict[str, int]:
         """Return {object_key: size_bytes} for all keys under prefix."""
         out: dict[str, int] = {}
         if self.mode == "s3":
-            paginator = self._s3.get_paginator("list_objects_v2")
-            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for page in self._s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
                 for obj in page.get("Contents", []):
                     out[obj["Key"]] = int(obj.get("Size") or 0)
             return out
-
         cursor = ""
         while True:
             qs = urllib.parse.urlencode({"prefix": prefix, "per_page": 1000, **({"cursor": cursor} if cursor else {})})
@@ -320,22 +293,74 @@ class _R2Client:
                 if isinstance(item, dict) and item.get("key"):
                     out[str(item["key"])] = int(item.get("size") or 0)
             ri = doc.get("result_info") or {}
-            truncated = bool(ri.get("is_truncated") or ri.get("truncated"))
             cursor = str(ri.get("cursor") or "")
-            if not truncated or not cursor:
+            if not (ri.get("is_truncated") or ri.get("truncated")) or not cursor:
                 break
         return out
 
-    def get_bytes(self, key: str) -> bytes:
+    def get_bytes_with_etag(self, key: str) -> tuple[bytes, str | None]:
+        """Download object bytes alongside its ETag header (if present)."""
         if self.mode == "s3":
-            return self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
-        return self._cf_request("GET", f"objects/{urllib.parse.quote(key, safe='/')}")
+            resp = self._s3.get_object(Bucket=self.bucket, Key=key)
+            return resp["Body"].read(), _normalize_etag(resp.get("ETag"))
+        data, hdrs = self._cf_request_full("GET", f"objects/{urllib.parse.quote(key, safe='/')}")
+        return data, _normalize_etag(hdrs.get("etag"))
 
-    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+    def get_bytes(self, key: str) -> bytes:
+        return self.get_bytes_with_etag(key)[0]
+
+    def head_object(self, key: str) -> dict[str, Any] | None:
+        """Return {'size': int, 'etag': str | None} or None if missing."""
         if self.mode == "s3":
-            self._s3.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
-            return
-        self._cf_request("PUT", f"objects/{urllib.parse.quote(key, safe='/')}", body=data, content_type=content_type)
+            try:
+                resp = self._s3.head_object(Bucket=self.bucket, Key=key)
+                return {"size": int(resp.get("ContentLength") or 0), "etag": _normalize_etag(resp.get("ETag"))}
+            except Exception as exc:
+                if _is_s3_code(exc, {"404", "NoSuchKey", "NotFound"}, {404}):
+                    return None
+                raise
+        try:
+            _, hdrs = self._cf_request_full("HEAD", f"objects/{urllib.parse.quote(key, safe='/')}")
+        except _R2NotFoundError:
+            return None
+        return {"size": int(hdrs.get("content-length") or 0), "etag": _normalize_etag(hdrs.get("etag"))}
+
+    def put_bytes(
+        self, key: str, data: bytes, content_type: str = "application/octet-stream",
+        *, if_match: str | None = None, if_none_match: str | None = None,
+    ) -> str | None:
+        if self.mode == "s3":
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Key": key, "Body": data, "ContentType": content_type}
+            if if_match is not None:
+                kwargs["IfMatch"] = if_match
+            if if_none_match is not None:
+                kwargs["IfNoneMatch"] = if_none_match
+            try:
+                resp = self._s3.put_object(**kwargs)
+            except Exception as exc:
+                if _is_s3_code(exc, {"PreconditionFailed", "412"}, {412}):
+                    raise R2PreconditionError(f"S3 R2 precondition failed for {key!r}: {exc}") from exc
+                raise
+            return _normalize_etag(resp.get("ETag"))
+
+        extra_headers: dict[str, str] = {}
+        if if_match is not None:
+            extra_headers["If-Match"] = if_match
+        if if_none_match is not None:
+            extra_headers["If-None-Match"] = if_none_match
+        raw_resp, hdrs = self._cf_request_full(
+            "PUT", f"objects/{urllib.parse.quote(key, safe='/')}",
+            body=data, content_type=content_type, extra_headers=extra_headers,
+        )
+        etag = _normalize_etag(hdrs.get("etag"))
+        if etag is None and raw_resp:
+            try:
+                doc = json.loads(raw_resp.decode("utf-8"))
+                if isinstance(doc, dict) and isinstance(doc.get("result"), dict):
+                    etag = _normalize_etag(doc["result"].get("etag"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+        return etag
 
     def delete_key(self, key: str) -> None:
         """Delete a single object key from the R2 bucket."""
@@ -356,12 +381,9 @@ def create_r2_client(bucket_override: str | None = None) -> _R2Client:
         from botocore.config import Config  # noqa: PLC0415
 
         s3 = boto3.client(
-            "s3",
-            endpoint_url=_normalize_s3_endpoint(ep, bucket),
-            aws_access_key_id=ak,
-            aws_secret_access_key=sk,
-            region_name="auto",
-            config=Config(signature_version="s3v4"),
+            "s3", endpoint_url=_normalize_s3_endpoint(ep, bucket),
+            aws_access_key_id=ak, aws_secret_access_key=sk, region_name="auto",
+            config=Config(signature_version="s3v4", connect_timeout=15, read_timeout=60, retries={"max_attempts": 5, "mode": "standard"}),
         )
         return _R2Client(mode="s3", bucket=bucket, s3_client=s3)
 
@@ -369,93 +391,19 @@ def create_r2_client(bucket_override: str | None = None) -> _R2Client:
     cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
     if cf_tok and cf_acct:
         return _R2Client(mode="cf_api", bucket=bucket, cf_account_id=cf_acct, cf_token=cf_tok)
-
     raise RuntimeError(
         "Missing R2 credentials: set R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY/R2_ENDPOINT/R2_BUCKET "
         "or CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID."
     )
 
 
-def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
-    kind = ev.get("k")
-    try:
-        t = round(float(ev.get("t", 0.0)), 4)
-    except (TypeError, ValueError):
-        t = 0.0
-    if kind in VBR_PBP_PRESENCE_KINDS:
-        return {"t": t, "k": kind}
-    d = ev.get("d")
-    if not isinstance(d, dict):
-        return None
-    if kind == "point":
-        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if str(k).lower() not in FORBIDDEN_KEYS}}
-    if kind == "seat":
-        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if k in {"s", "bot", "name"}}}
-    if kind == "combo":
-        return {"t": t, "k": kind, "d": {k: d[k] for k in ("s", "n", "f") if k in d}}
-    if kind == "burst":
-        clean_d: dict[str, Any] = {}
-        if "s" in d:
-            clean_d["s"] = float(d["s"])
-        if "vy" in d:
-            clean_d["vy"] = float(d["vy"])
-        elif isinstance(d.get("d"), (list, tuple)) and len(d["d"]) > 1:
-            clean_d["vy"] = float(d["d"][1])
-        return {"t": t, "k": kind, "d": clean_d}
-    if kind == "float":
-        if d.get("t") != "block broken!":
-            return None
-        clean_d = {"t": "block broken!"}
-        if "s" in d:
-            clean_d["s"] = d["s"]
-        return {"t": t, "k": kind, "d": clean_d}
-    if kind == "sfx":
-        sn = d.get("n")
-        if sn not in VBR_PBP_SFX_ALLOW:
-            return None
-        clean_d = {"n": sn}
-        if sn == "spike" and "db" in d:
-            clean_d["db"] = float(d["db"])
-        return {"t": t, "k": kind, "d": clean_d}
-    return None
-
-
-def _scrub_vbr_entry(
-    fname: str, mtime_val: float | str, meta: dict, slots: list, events: list
-) -> dict[str, Any]:
-    clean_events = [ce for e in events if isinstance(e, dict) and (ce := _scrub_vbr_event(e))]
-    mtime_utc = (
-        mtime_val
-        if isinstance(mtime_val, str)
-        else dt.datetime.fromtimestamp(mtime_val, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    )
-    return {
-        "file": fname,
-        "mtime_utc": mtime_utc,
-        "meta": {k: v for k, v in meta.items() if k in VBR_KEEP_META},
-        "slots": [
-            {
-                "side": int(s["side"]),
-                "name": str(s.get("name", "")),
-                "is_bot": bool(s.get("is_bot", False)),
-                "slot": s.get("slot"),
-            }
-            for s in slots
-            if isinstance(s, dict) and "side" in s
-        ],
-        "events": clean_events,
-    }
-
-
 def cmd_seed(args: argparse.Namespace) -> int:
     """Scrub local baseline data and upload baseline/*.zip, local_*.json.gz, and pbp_archive.json.gz to R2."""
-    # Always import ingest before pbp_ingest/vbr_pbp to avoid circular import errors.
+    import corpus_db
     import ingest as ing  # noqa: PLC0415
     import vbr_pbp  # noqa: PLC0415
 
-    local_root = args.local_root
-    subs_dir = args.submissions
-    pbp_archive = args.pbp_archive
+    local_root, subs_dir, pbp_archive = args.local_root, args.submissions, args.pbp_archive
     if not (local_root / "data").exists():
         raise FileNotFoundError(f"Missing local Godot data folder: {local_root / 'data'}")
     if not pbp_archive.exists():
@@ -463,22 +411,17 @@ def cmd_seed(args: argparse.Namespace) -> int:
 
     data_dir = local_root / "data"
     prof_cands = [data_dir / fn for fn in ("profiles.json.old", "profiles.json.bak", "profiles.json")]
-    flagged = data_dir / "flagged"
-    if flagged.exists():
-        prof_cands.extend(sorted(flagged.glob("profiles*.json*")))
-    profiles_list: list[dict[str, Any]] = []
-    for p in prof_cands:
-        if p.exists():
-            profiles_list.append(scrub_profile_blob(json.loads(p.read_text(encoding="utf-8"))))
+    if (data_dir / "flagged").exists():
+        prof_cands.extend(sorted((data_dir / "flagged").glob("profiles*.json*")))
+    profiles_list = [scrub_profile_blob(json.loads(p.read_text(encoding="utf-8"))) for p in prof_cands if p.exists()]
 
     vbr_entries: list[dict[str, Any]] = []
     replays_dir = local_root / "replays"
     if replays_dir.exists():
         keep_kinds = set(vbr_pbp.PBP_EVENT_KINDS)
         for p in sorted(replays_dir.glob("*.vbr")):
-            pst = p.stat()
             meta, slots, events = ing.read_vbr_file_meta_slots_events(p, keep_event_kinds=keep_kinds)
-            vbr_entries.append(_scrub_vbr_entry(p.name, pst.st_mtime, meta, slots, events))
+            vbr_entries.append(corpus_db._scrub_vbr_entry(p.name, p.stat().st_mtime, meta, slots, events))
 
     active_prof = (profiles_list[2] if len(profiles_list) >= 3 else profiles_list[0]) if profiles_list else {}
     first_pr = (active_prof.get("profiles") or [{}])[0] if isinstance(active_prof.get("profiles"), list) else {}
@@ -503,8 +446,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
     uploaded_zips = skipped_zips = 0
     if subs_dir.exists():
         for zp in sorted(subs_dir.glob("*.zip")):
-            rkey = f"baseline/submissions/{zp.name}"
-            raw = zp.read_bytes()
+            rkey, raw = f"baseline/submissions/{zp.name}", zp.read_bytes()
             if not args.force and existing_zips.get(rkey) == len(raw):
                 skipped_zips += 1
                 continue
@@ -519,54 +461,72 @@ def cmd_seed(args: argparse.Namespace) -> int:
     return 0
 
 
-def _extract_profile_blobs_from_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
-    prof = doc.get("profiles")
-    out: list[dict[str, Any]] = []
-    if isinstance(prof, dict):
-        if isinstance(prof.get("profiles"), list) or isinstance(prof.get("recently_deleted"), list):
-            out.append(scrub_profile_blob(prof))
-    elif isinstance(prof, list):
-        loose: list[dict] = []
-        for item in prof:
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("profiles"), list) or isinstance(item.get("recently_deleted"), list):
-                out.append(scrub_profile_blob(item))
-            else:
-                loose.append(item)
-        if loose:
-            out.append(scrub_profile_blob({"profiles": loose}))
-    return out
+def _safe_pulled_dest(out_dir: pathlib.Path, resolved_out: pathlib.Path, key: str, prefix: str = "") -> pathlib.Path:
+    name = posixpath.basename(key.replace("\\", "/"))
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise RuntimeError(f"Refusing unsafe R2 object key {key!r}")
+    dest = out_dir / f"{prefix}{name}"
+    if dest.resolve().parent != resolved_out:
+        raise RuntimeError(f"Refusing path traversal for R2 key {key!r} -> {dest}")
+    return dest
 
 
-def _rally_session_key(r: dict[str, Any]) -> str:
-    seed = r.get("seed")
-    return f"seed:{seed}" if seed is not None else f"file:{r.get('session', '')}"
+def _load_pending_inbox(staging_dir: pathlib.Path) -> tuple[dict[str, Any], list[tuple[str, pathlib.Path]], bool, list[str]]:
+    pending_path = staging_dir / ".pending_inbox.json"
+    if not pending_path.exists():
+        return {}, [], False, []
+    pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    staged = dict(pending.get("staged") or {})
+    resolved_staging = staging_dir.resolve()
+    inbox_pairs: list[tuple[str, pathlib.Path]] = []
+    for k in pending.get("keys") or []:
+        fname = staged.get(k)
+        if not fname:
+            raise FileNotFoundError(f"Missing staged filename mapping for {k}")
+        bp = staging_dir / fname
+        if bp.resolve().parent != resolved_staging:
+            raise RuntimeError(f"Refusing path escape in staged mapping {k!r} -> {bp}")
+        if not bp.exists():
+            raise FileNotFoundError(f"Missing staged submission bundle {bp} for {k}")
+        inbox_pairs.append((k, bp))
+    return pending, inbox_pairs, bool(pending.get("needs_sqlite_bootstrap")), list(pending.get("bootstrap_files") or [])
 
 
-def _rally_session_rank(rs: list[dict[str, Any]]) -> tuple[int, int]:
-    if not rs:
-        return (-1, 0)
-    return (1 if rs[0].get("src", "archive") != "vbr" else 0, len(rs))
+def _quarantine_submission(client_fn: Any, key: str, bp: pathlib.Path, exc: Exception, *, dry_run: bool) -> str | None:
+    import bronze_archive
+
+    print(f"WARN: Quarantining invalid submission {key}: {exc}", file=sys.stderr)
+    if dry_run:
+        return None
+    raw_bytes = bp.read_bytes()
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    sha12 = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    safe_name = bronze_archive.sanitize_archive_name(posixpath.basename(key.replace("\\", "/")) or bp.name)
+    rejected_key = f"rejected/{ts}_{sha12}_{safe_name}"
+    client = client_fn()
+    client.put_bytes(rejected_key, raw_bytes, "application/octet-stream")
+    client.delete_key(key)
+    return rejected_key
 
 
 def cmd_pull(args: argparse.Namespace) -> int:
     """Download Silver SQLite corpus (or legacy baseline on first migration) and pending submissions from R2."""
     import corpus_db
 
-    out_dir: pathlib.Path = args.out_dir
-    pbp_out: pathlib.Path = args.pbp_archive
+    out_dir, pbp_out = args.out_dir, args.pbp_archive
     out_dir.mkdir(parents=True, exist_ok=True)
     pbp_out.parent.mkdir(parents=True, exist_ok=True)
+    resolved_out = out_dir.resolve()
 
     client = create_r2_client(args.bucket)
     corpus_keys = client.list_prefix("corpus/")
     counts = {"sqlite": 0, "pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "legacy_corpus": 0, "community_inbox": 0}
     bootstrap_files: list[str] = []
     needs_bootstrap = corpus_db.CORPUS_R2_KEY not in corpus_keys
+    corpus_etag: str | None = None
 
     if not needs_bootstrap:
-        raw_zst = client.get_bytes(corpus_db.CORPUS_R2_KEY)
+        raw_zst, corpus_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
         corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
         counts["sqlite"] = 1
     else:
@@ -574,25 +534,21 @@ def cmd_pull(args: argparse.Namespace) -> int:
         if not baseline_keys:
             raise RuntimeError(f"Refusing pull: neither {corpus_db.CORPUS_R2_KEY} nor baseline/ found in R2 bucket {client.bucket}")
         for key in baseline_keys:
-            name = posixpath.basename(key)
+            norm_key = key.replace("\\", "/")
+            name = posixpath.basename(norm_key)
             if not name:
                 continue
-            if key == "baseline/pbp_archive.json.gz":
+            if norm_key == "baseline/pbp_archive.json.gz":
                 pbp_out.write_bytes(client.get_bytes(key))
                 bootstrap_files.append(str(pbp_out))
                 counts["pbp_archive"] += 1
-            elif key.startswith("baseline/submissions/") and name.endswith(".zip"):
-                dest = out_dir / name
+            elif (norm_key.startswith("baseline/submissions/") and name.endswith(".zip")) or (norm_key.startswith("baseline/local_") and name.endswith(".json.gz")):
+                dest = _safe_pulled_dest(out_dir, resolved_out, key)
                 dest.write_bytes(client.get_bytes(key))
                 bootstrap_files.append(str(dest))
-                counts["baseline_zips"] += 1
-            elif key.startswith("baseline/local_") and name.endswith(".json.gz"):
-                dest = out_dir / name
-                dest.write_bytes(client.get_bytes(key))
-                bootstrap_files.append(str(dest))
-                counts["baseline_json_gz"] += 1
+                counts["baseline_zips" if name.endswith(".zip") else "baseline_json_gz"] += 1
         if "corpus/community_corpus.json.gz" in corpus_keys:
-            dest = out_dir / "community_corpus.json.gz"
+            dest = _safe_pulled_dest(out_dir, resolved_out, "corpus/community_corpus.json.gz")
             dest.write_bytes(client.get_bytes("corpus/community_corpus.json.gz"))
             bootstrap_files.append(str(dest))
             counts["legacy_corpus"] += 1
@@ -600,29 +556,98 @@ def cmd_pull(args: argparse.Namespace) -> int:
     pending_keys: list[str] = []
     staged_map: dict[str, str] = {}
     for idx, key in enumerate(sorted(client.list_prefix("submissions/").keys())):
-        name = posixpath.basename(key)
+        name = posixpath.basename(key.replace("\\", "/"))
         if not name or name == "pbp_archive.json.gz" or not (name.endswith(".zip") or name.endswith(".json.gz")):
             continue
-        dest = out_dir / f"inbox_{name}"
+        dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix="inbox_")
         if dest.exists():
-            dest = out_dir / f"inbox_{idx}_{name}"
+            dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix=f"inbox_{idx}_")
         dest.write_bytes(client.get_bytes(key))
         pending_keys.append(key)
         staged_map[key] = dest.name
         counts["community_inbox"] += 1
 
-    (out_dir / ".pending_inbox.json").write_text(
-        json.dumps(
-            {"keys": pending_keys, "staged": staged_map, "needs_sqlite_bootstrap": needs_bootstrap, "bootstrap_files": bootstrap_files},
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    print(
-        f"Pulled R2 {client.bucket}: sqlite={counts['sqlite']}, pbp_archive={counts['pbp_archive']}, "
-        f"baseline_zips={counts['baseline_zips']}, baseline_json_gz={counts['baseline_json_gz']}, "
-        f"legacy_corpus={counts['legacy_corpus']}, community_inbox={counts['community_inbox']}"
-    )
+    pending_doc: dict[str, Any] = {
+        "keys": pending_keys, "staged": staged_map,
+        "needs_sqlite_bootstrap": needs_bootstrap, "bootstrap_files": bootstrap_files,
+    }
+    if not needs_bootstrap:
+        pending_doc["corpus_etag"] = corpus_etag
+    (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
+    print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    return 0
+
+
+def cmd_validate_inbox(args: argparse.Namespace) -> int:
+    """Validate staged inbox bundles in an isolated copy of jvb.sqlite and quarantine bad submissions."""
+    import corpus_db
+    import ingest as ing
+
+    staging_dir: pathlib.Path = args.staging_dir
+    pending_path = staging_dir / ".pending_inbox.json"
+    pending, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
+    if not pending_path.exists() or not inbox_pairs:
+        print("No pending R2 submissions/ to validate.")
+        return 0
+
+    client_cache: list[_R2Client] = []
+    get_client = lambda: client_cache[0] if client_cache else (client_cache.append(create_r2_client(args.bucket)) or client_cache[0])  # noqa: E731
+
+    valid_count = 0
+    quarantined_keys: list[str] = []
+    with tempfile.TemporaryDirectory() as td:
+        td_path = pathlib.Path(td)
+        good_db = td_path / "good.sqlite"
+        src_db = staging_dir / corpus_db.CORPUS_DB_FILENAME
+        if src_db.is_file():
+            shutil.copy2(src_db, good_db)
+        else:
+            boot_conn = corpus_db.init_db(good_db)
+            try:
+                if needs_bootstrap:
+                    for bf in bootstrap_files:
+                        if pathlib.Path(bf).is_file():
+                            corpus_db.ingest_bundle(boot_conn, pathlib.Path(bf))
+            finally:
+                boot_conn.close()
+
+        for idx, (k, bp) in enumerate(inbox_pairs):
+            cand_dir = td_path / f"cand_{idx}"
+            cand_dir.mkdir(parents=True, exist_ok=True)
+            cand_db = cand_dir / corpus_db.CORPUS_DB_FILENAME
+            shutil.copy2(good_db, cand_db)
+            try:
+                cand_conn = corpus_db.init_db(cand_db)
+                try:
+                    res = corpus_db.ingest_bundle(cand_conn, bp)
+                finally:
+                    cand_conn.close()
+                if res.get("skipped", 0) == 0 and (
+                    res["profile_matches_added"] or res["profile_matches_updated"]
+                    or res["vbr_added"] or res["vbr_updated"]
+                ):
+                    blobs = ing.discover_profile_blobs(None, cand_dir, include_local=False)
+                    sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
+                    prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
+                    vbr_recs, _ = ing.load_vbr_matches(None, cand_dir, False, sid_latest, name_to_sid)
+                    ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
+                cand_db.replace(good_db)
+                valid_count += 1
+            except QUARANTINE_EXCS as exc:
+                _quarantine_submission(get_client, k, bp, exc, dry_run=args.dry_run)
+                quarantined_keys.append(k)
+                if not args.dry_run:
+                    bp.unlink(missing_ok=True)
+                    if k in (pending.get("keys") or []):
+                        pending["keys"].remove(k)
+                    if isinstance(pending.get("staged"), dict):
+                        pending["staged"].pop(k, None)
+            finally:
+                shutil.rmtree(cand_dir, ignore_errors=True)
+
+    if quarantined_keys and not args.dry_run:
+        pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
+    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={valid_count}, quarantined={len(quarantined_keys)}")
     return 0
 
 
@@ -633,34 +658,18 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
     staging_dir: pathlib.Path = args.staging_dir
     pending_path = staging_dir / ".pending_inbox.json"
-    if not pending_path.exists():
+    _, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
+    if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap):
         print("No pending R2 submissions/ to compact.")
         return 0
-    pending = json.loads(pending_path.read_text(encoding="utf-8"))
-    keys: list[str] = pending.get("keys") or []
-    staged: dict[str, str] = pending.get("staged") or {}
-    needs_bootstrap = bool(pending.get("needs_sqlite_bootstrap"))
-    bootstrap_files: list[str] = pending.get("bootstrap_files") or []
-    if not keys and not needs_bootstrap:
-        print("No pending R2 submissions/ to compact.")
-        return 0
-
-    inbox_pairs: list[tuple[str, pathlib.Path]] = []
-    for k in keys:
-        fname = staged.get(k)
-        if not fname:
-            raise FileNotFoundError(f"Missing staged filename mapping for {k}")
-        bp = staging_dir / fname
-        if not bp.exists():
-            raise FileNotFoundError(f"Missing staged submission bundle {bp} for {k}")
-        inbox_pairs.append((k, bp))
 
     client = create_r2_client(args.bucket)
     corpus_keys = client.list_prefix("corpus/")
     db_path = staging_dir / corpus_db.CORPUS_DB_FILENAME
     prev_bytes: bytes | None = None
+    prev_etag: str | None = None
     if corpus_db.CORPUS_R2_KEY in corpus_keys:
-        prev_bytes = client.get_bytes(corpus_db.CORPUS_R2_KEY)
+        prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
         corpus_db.decompress_db_zst(prev_bytes, db_path)
         needs_bootstrap = False
     elif db_path.exists():
@@ -682,11 +691,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
             try:
                 corpus_db.ingest_bundle(conn, bp)
                 merged_pairs.append((k, bp))
-            except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, ValueError, KeyError, OSError) as exc:
-                print(f"WARN: Quarantining invalid submission {k}: {exc}", file=sys.stderr)
-                if not args.dry_run:
-                    client.put_bytes(f"rejected/{posixpath.basename(k)}", bp.read_bytes(), "application/octet-stream")
-                    client.delete_key(k)
+            except QUARANTINE_EXCS as exc:
+                _quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
                 quarantined_keys.append(k)
 
         if not merged_pairs and not needs_bootstrap:
@@ -697,6 +703,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
         cur_counts = corpus_db.get_counts(conn)
         corpus_db.verify_monotonic(prev_counts, cur_counts)
+        corpus_db.verify_integrity(conn)
     finally:
         conn.close()
 
@@ -705,6 +712,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
         rt_path = corpus_db.decompress_db_zst(new_zst, pathlib.Path(td) / "rt.sqlite")
         rt_conn = corpus_db.init_db(rt_path)
         try:
+            corpus_db.verify_integrity(rt_conn)
             rt_counts = corpus_db.get_counts(rt_conn)
         finally:
             rt_conn.close()
@@ -715,20 +723,29 @@ def cmd_compact(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(
             f"[DRY-RUN] Silver {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B, bootstrap={needs_bootstrap}, "
-            f"merged={len(merged_pairs)}, quarantined={len(quarantined_keys)}, "
-            f"bronze_archived={len(arch_res['archived'])}): {cur_counts}"
+            f"merged={len(merged_pairs)}, quarantined={len(quarantined_keys)}, bronze_archived={len(arch_res['archived'])}): {cur_counts}"
         )
         return 0
 
-    if prev_bytes is not None:
-        client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, prev_bytes, "application/zstd")
-    client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd")
+    put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
+    uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
+    bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
     remote_corpus = client.list_prefix("corpus/")
     if remote_corpus.get(corpus_db.CORPUS_R2_KEY) != len(new_zst):
         raise RuntimeError(
             f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} "
             f"(expected {len(new_zst)}, got {remote_corpus.get(corpus_db.CORPUS_R2_KEY)})"
         )
+
+    snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
+    if snap_key not in corpus_keys:
+        try:
+            client.put_bytes(snap_key, new_zst, "application/zstd", if_none_match="*")
+        except R2PreconditionError:
+            pass
+
+    if prev_bytes is not None:
+        client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, prev_bytes, "application/zstd")
 
     for k, _ in merged_pairs:
         client.delete_key(k)
@@ -747,10 +764,9 @@ def cmd_archive_list(args: argparse.Namespace) -> int:
 
     client = create_r2_client(args.bucket)
     objs = bronze_archive.list_archive(client, month=args.month)
-    total_b = sum(objs.values())
     for k, sz in sorted(objs.items()):
         print(f"{sz:>10,}  {k}")
-    print(f"Total: {len(objs)} object(s), {total_b:,} bytes")
+    print(f"Total: {len(objs)} object(s), {sum(objs.values()):,} bytes")
     return 0
 
 
@@ -764,69 +780,108 @@ def cmd_archive_replay(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_verify(args: argparse.Namespace) -> int:
-    """Validate inline JS syntax via node --check and verify SITE_DATA (inline or Gold split) invariants."""
-    html_path: pathlib.Path = args.html
-    html = html_path.read_text(encoding="utf-8")
-    m_script = re.search(r"<script>\s*\n(.*?)\n\s*</script>", html, re.S)
-    if not m_script:
-        raise RuntimeError(f"Missing inline <script> block in {html_path}")
-
+def _node_check_inline(code: str) -> None:
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
-        tf.write(m_script.group(1))
+        tf.write(code)
         tmp_js = pathlib.Path(tf.name)
     try:
         subprocess.run(["node", "--check", str(tmp_js)], check=True)
     finally:
         tmp_js.unlink(missing_ok=True)
 
+
+def _extract_meta_content(html: str, meta_name: str) -> str | None:
+    for m in re.finditer(r"<meta\b([^>]*)/?>", html, re.I):
+        attrs = m.group(1)
+        nm = re.search(r'\bname=["\']([^"\']+)["\']', attrs, re.I)
+        if nm and nm.group(1).strip().lower() == meta_name.lower():
+            ct = re.search(r'\bcontent=["\']([^"\']*)["\']', attrs, re.I)
+            return ct.group(1).strip() if ct else ""
+    return None
+
+
+def _load_strict_no_sid64(path: pathlib.Path, sid64_re: re.Pattern[str]) -> Any:
+    if not path.exists():
+        raise RuntimeError(f"Missing Gold split artifact {path}")
+    raw = path.read_text(encoding="utf-8")
+    if sid64_re.search(raw):
+        raise AssertionError(f"Full 17-digit SteamID64 found in {path}")
+    return sanitize.loads_strict_json(raw)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """Validate JS syntax via node --check and verify SITE_DATA (inline or Gold split) invariants."""
+    html_path: pathlib.Path = args.html
+    html = html_path.read_text(encoding="utf-8")
+    if m_ph := re.search(r"__[A-Z0-9_]+__", html):
+        raise AssertionError(f"Unreplaced template placeholder {m_ph.group(0)!r} in {html_path}")
     sid64_re = re.compile(r"7656119\d{10}")
-    m_split = re.search(r"const INLINE_SITE_DATA = null;\s*\n", html)
-    if m_split:
+    if sid64_re.search(html):
+        raise AssertionError(f"Full 17-digit SteamID64 found in {html_path}")
+
+    checked_scripts = 0
+    ext_srcs: list[str] = []
+    for attrs, body in re.findall(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
+        m_src = re.search(r'\bsrc=["\']([^"\']+)["\']', attrs, re.I)
+        if m_src:
+            src = m_src.group(1).strip()
+            ext_srcs.append(src)
+            if not src.startswith(("http://", "https://", "//", "data:")):
+                js_path = html_path.parent / src.split("?", 1)[0].split("#", 1)[0]
+                if not js_path.is_file():
+                    raise RuntimeError(f"Missing external script {js_path} referenced by {html_path}")
+                subprocess.run(["node", "--check", str(js_path)], check=True)
+                checked_scripts += 1
+        elif body.strip():
+            _node_check_inline(body)
+            checked_scripts += 1
+    if checked_scripts == 0:
+        raise RuntimeError(f"No verifiable <script> blocks or external scripts found in {html_path}")
+
+    m_data = re.search(r"const (?:INLINE_SITE_DATA|SITE_DATA) = (\{.*?\});\s*(?:\n|</script>)", html, re.S)
+    is_split = bool(re.search(r"const INLINE_SITE_DATA = null;\s*", html)) or (
+        m_data is None and any(re.search(r"(?:^|/)assets/app\.[^/\"']+\.js(?:\?|$)", s) for s in ext_srcs)
+    )
+
+    if is_split:
         data_dir = html_path.parent / "data"
-        summary_path = data_dir / "summary.json"
-        if not summary_path.exists():
-            raise RuntimeError(f"Gold split build missing {summary_path}")
-        raw_summary = summary_path.read_text(encoding="utf-8")
-        if sid64_re.search(raw_summary):
-            raise AssertionError(f"Full 17-digit SteamID64 found in {summary_path}")
-        site_data = json.loads(raw_summary)
+        site_data = _load_strict_no_sid64(data_dir / "summary.json", sid64_re)
         meta = site_data["meta"]
-        matches_idx = data_dir / "matches_index.json"
-        if not matches_idx.exists():
-            raise RuntimeError(f"Gold split build missing {matches_idx}")
-        raw_mi = matches_idx.read_text(encoding="utf-8")
-        if sid64_re.search(raw_mi):
-            raise AssertionError(f"Full 17-digit SteamID64 found in {matches_idx}")
-        json.loads(raw_mi)
+        html_ver = _extract_meta_content(html, "jvb-data-ver")
+        if not html_ver or html_ver != str(meta.get("data_ver") or ""):
+            raise AssertionError(f"HTML jvb-data-ver={html_ver!r} != summary meta.data_ver={meta.get('data_ver')!r}")
+
+        mi_doc = _load_strict_no_sid64(data_dir / "matches_index.json", sid64_re)
+        if len(mi_doc.get("matches") or []) != int(meta.get("mmr_matches", -1)):
+            raise AssertionError(f"matches_index.json length {len(mi_doc.get('matches') or [])} != meta.mmr_matches {meta.get('mmr_matches')}")
+
         for subdir, count_key in (("players", "player_buckets"), ("matches", "match_buckets")):
             n_b = int(meta.get(count_key, 0))
             if n_b <= 0:
-                raise AssertionError(f"Invalid {count_key}={n_b} in {summary_path}")
+                raise AssertionError(f"Invalid {count_key}={n_b} in summary.json")
             for bi in range(n_b):
                 bp = data_dir / subdir / f"b_{bi:02d}.json"
-                if not bp.exists():
-                    raise RuntimeError(f"Missing Gold split bucket {bp}")
-                raw_b = bp.read_text(encoding="utf-8")
-                if sid64_re.search(raw_b):
-                    raise AssertionError(f"Full 17-digit SteamID64 found in {bp}")
-                json.loads(raw_b)
+                b_obj = _load_strict_no_sid64(bp, sid64_re)
+                if not isinstance(b_obj, dict) or "ver" not in b_obj or not isinstance(b_obj.get("items"), dict):
+                    raise AssertionError(f"Invalid versioned bucket schema in {bp}")
+                if b_obj.get("ver") != meta.get("data_ver"):
+                    raise AssertionError(f"Bucket {bp} ver={b_obj.get('ver')!r} != {meta.get('data_ver')!r}")
+
+        for asset_name in REQUIRED_STATIC_ASSETS:
+            if not (html_path.parent / asset_name).is_file():
+                raise RuntimeError(f"Missing required static asset {html_path.parent / asset_name}")
         mode_tag = f"split({meta['player_buckets']}p/{meta['match_buckets']}m)"
     else:
-        m_data = re.search(r"const (?:INLINE_SITE_DATA|SITE_DATA) = (\{.*?\});\s*\n", html, re.S)
         if not m_data:
             raise RuntimeError(f"Missing SITE_DATA JSON payload in {html_path}")
         raw_json = m_data.group(1)
         if "</script" in raw_json.lower():
             raise AssertionError(f"Unescaped </script tag found in SITE_DATA of {html_path}")
-        if sid64_re.search(raw_json):
-            raise AssertionError(f"Full 17-digit SteamID64 found in SITE_DATA of {html_path}")
-        site_data = json.loads(raw_json)
+        site_data = sanitize.loads_strict_json(raw_json)
         meta = site_data["meta"]
         mode_tag = "inline"
 
-    min_floors = {"mmr_matches": 300, "mmr_players": 800, "box_matches": 200, "pbp_rallies": 10000}
-    for req_key, floor in min_floors.items():
+    for req_key, floor in {"mmr_matches": 300, "mmr_players": 800, "box_matches": 200, "pbp_rallies": 10000}.items():
         if int(meta.get(req_key, 0)) < floor:
             raise AssertionError(f"Expected meta.{req_key} >= {floor}, got {meta.get(req_key)}")
 
@@ -839,6 +894,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
             if abs(val) >= 0.1:
                 raise AssertionError(f"OOF role delta {dk}={val} exceeds zero-centering tolerance (< 0.1)")
 
+    prev_db: pathlib.Path | None = getattr(args, "prev_db", None)
+    if prev_db is not None and prev_db.exists():
+        import corpus_db
+        corpus_db.verify_against_prev_db(prev_db, meta)
+
     print(
         f"Verified {html_path} [{mode_tag}]: node --check OK, matches={meta['mmr_matches']}, "
         f"players={meta['mmr_players']}, rallies={meta['pbp_rallies']}, deltas={deltas}"
@@ -849,41 +909,37 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="R2 sync, Bronze archive, Silver SQLite compaction, and Gold verifier for jvb_stats.")
     sub = parser.add_subparsers(dest="cmd", required=True)
-
     p_seed = sub.add_parser("seed", help="Scrub local baseline and upload to R2.")
     p_seed.add_argument("--local-root", type=pathlib.Path, default=pathlib.Path(os.environ.get("APPDATA", "")) / "Godot" / "app_userdata" / "volleyball")
     p_seed.add_argument("--submissions", type=pathlib.Path, default=ROOT_DIR / "data" / "submissions")
     p_seed.add_argument("--pbp-archive", type=pathlib.Path, default=ROOT_DIR / "data" / "pbp_archive.json.gz")
     p_seed.add_argument("--bucket", default=None)
     p_seed.add_argument("--force", action="store_true")
-
-    p_pull = sub.add_parser("pull", help="Pull Silver SQLite corpus (or legacy baseline) and pending submissions from R2.")
+    p_pull = sub.add_parser("pull", help="Pull Silver SQLite corpus and pending submissions from R2.")
     p_pull.add_argument("--out-dir", type=pathlib.Path, required=True)
     p_pull.add_argument("--pbp-archive", type=pathlib.Path, required=True)
     p_pull.add_argument("--bucket", default=None)
-
-    p_compact = sub.add_parser("compact", help="Archive pending submissions to Bronze and compact into Silver SQLite.")
-    p_compact.add_argument("--staging-dir", type=pathlib.Path, required=True)
-    p_compact.add_argument("--bucket", default=None)
-    p_compact.add_argument("--dry-run", action="store_true")
-
+    for cname, chelp in (("validate-inbox", "Validate staged inbox bundles and quarantine invalid submissions."), ("compact", "Archive pending submissions to Bronze and compact into Silver SQLite.")):
+        p = sub.add_parser(cname, help=chelp)
+        p.add_argument("--staging-dir", type=pathlib.Path, required=True)
+        p.add_argument("--bucket", default=None)
+        p.add_argument("--dry-run", action="store_true")
     p_alist = sub.add_parser("archive-list", help="List immutable Bronze archive objects in R2.")
     p_alist.add_argument("--month", default=None, help="Optional YYYY-MM filter")
     p_alist.add_argument("--bucket", default=None)
-
     p_arep = sub.add_parser("archive-replay", help="Download verified Bronze archive bundles for historical replay.")
     p_arep.add_argument("--out-dir", type=pathlib.Path, required=True)
     p_arep.add_argument("--month", default=None, help="Optional YYYY-MM filter")
     p_arep.add_argument("--limit", type=int, default=None)
     p_arep.add_argument("--bucket", default=None)
-
-    p_ver = sub.add_parser("verify", help="Verify built HTML inline JS and SITE_DATA (inline or Gold split) invariants.")
+    p_ver = sub.add_parser("verify", help="Verify built HTML JS and SITE_DATA invariants.")
     p_ver.add_argument("--html", type=pathlib.Path, required=True)
-
+    p_ver.add_argument("--prev-db", type=pathlib.Path, default=None)
     args = parser.parse_args()
     handlers = {
-        "seed": cmd_seed, "pull": cmd_pull, "compact": cmd_compact,
-        "archive-list": cmd_archive_list, "archive-replay": cmd_archive_replay, "verify": cmd_verify,
+        "seed": cmd_seed, "pull": cmd_pull, "validate-inbox": cmd_validate_inbox,
+        "compact": cmd_compact, "archive-list": cmd_archive_list,
+        "archive-replay": cmd_archive_replay, "verify": cmd_verify,
     }
     return handlers[args.cmd](args)
 

@@ -12,17 +12,18 @@ Live site: https://orangew-2.github.io/jvb-stats/
 
 ## Repository Structure
 
-- `src/`: Python ingestion, role/extra metric computation, R2 sync (`r2_sync.py`), and static site builder (`build_site.py`).
-- `web/`: Frontend HTML template, CSS, and dashboard JavaScript modules bundled into `index.html`.
-- `scripts/`: Standalone tools (`collect_just_volleyball_data.bat` player collector, `vbr_pbp_bench.py`, `monitor_refreshes.py`).
-- `worker/`: Cloudflare Worker for browser `.zip` uploads, R2 storage, and GitHub Actions dispatch.
+- `src/`: Python ingestion, Bronze archive (`bronze_archive.py`), Silver SQLite compaction (`corpus_db.py`), Gold split exporter (`gold_export.py`), role/extra metric computation, R2 sync (`r2_sync.py`), and static site builder (`build_site.py`).
+- `web/`: Frontend HTML template, CSS, and dashboard JavaScript modules bundled into `index.html` or split Gold output (`_site/`).
+- `scripts/`: Standalone tools (`collect_just_volleyball_data.bat` player collector and `monitor_refreshes.py` refresh watcher).
+- `worker/`: Cloudflare Worker (`index.js`, `wrangler.toml`) for browser `.zip` uploads, R2 storage, and GitHub Actions dispatch.
+- `tests/`: Automated Python (`pytest`) and Node (`node --test`) verification suites.
 - `data/`: Local/submitted `.zip` bundles (`data/submissions/`) and local PBP archive (`data/pbp_archive.json.gz`, gitignored).
 - `.cache/`: Local parser caches and refresh monitor state/log (gitignored).
 - `index.html`, `favicon.svg`: Built standalone static site output.
 
 ## Submitting Player Data
 
-The live site triggers an automatic rebuild on each new upload (usually live in ~2 minutes, capped at 8 auto-rebuilds per hour) and falls back to a scheduled rebuild every 4 hours.
+The live site triggers an automatic rebuild on each new upload (2-minute dispatch debounce, capped at 8 auto-rebuilds per hour) and falls back to a scheduled rebuild every 4 hours.
 
 **Option 1 (browser folder upload):**
 
@@ -40,34 +41,46 @@ Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed 
 
 Both the browser uploader and collector `v1.1` keep only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames). Blocker metrics ignore `src == "vbr"` rallies because ~25-30% of non-combo blocks have no slot ID.
 
-## Local Build
+## Local Build and Tests
 
-Requirements: Python 3 with `numpy`, `scipy`, `scikit-learn`, `zstandard` (plus `boto3` for S3-mode R2 sync and Node.js for `src/r2_sync.py verify`).
+Requirements: Python 3.12+ with dependencies from [`requirements.txt`](requirements.txt) (`numpy`, `scipy`, `scikit-learn`, `zstandard`, `boto3`), plus Node.js 20+ for `src/r2_sync.py verify` and JS tests.
 
 ```powershell
-pip install numpy scipy scikit-learn zstandard
+pip install -r requirements.txt
 ```
 
-Build `index.html` from local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`), `data/pbp_archive.json.gz`, and any bundles in `data/submissions/`:
+Build standalone `index.html` from local Godot userdata (`%APPDATA%\Godot\app_userdata\volleyball`), `data/pbp_archive.json.gz`, and any bundles in `data/submissions/`:
 
 ```powershell
 python src/build_site.py
 ```
 
-Build strictly from `data/submissions/` and `data/pbp_archive.json.gz` without local userdata:
+Build Gold split output (`_site/index.html` + `data/*.json`) strictly from `data/submissions/` and `data/pbp_archive.json.gz` without local userdata:
 
 ```powershell
-python src/build_site.py --no-local
+python src/build_site.py --no-local --split --out _site/index.html
 ```
 
-Verify inline JavaScript syntax, privacy scrubbing, match floors, and OOF role-delta centering:
+Verify inline/split JavaScript syntax, privacy scrubbing, match floors, and OOF role-delta centering:
 
 ```powershell
 python src/r2_sync.py verify --html index.html
 ```
 
-## Upload Worker and CI Pipeline
+Run the test suites:
 
-- `worker/index.js`: Cloudflare Worker that validates uploaded `.zip` bundles (`<= 15 MB`, path allowlist, `manifest.json` checks, SHA-256 deduplication), stores them in R2 under `submissions/`, and triggers `.github/workflows/rebuild.yml` via `GITHUB_DISPATCH_TOKEN` (capped at 8/hour via `meta/dispatch_state.json`).
-- `src/r2_sync.py`: seeds baseline data (`seed`), pulls `baseline/`, `corpus/community_corpus.json.gz`, and pending `submissions/` (`pull`), compacts processed uploads into `corpus/community_corpus.json.gz` (`compact`), and runs post-build checks (`verify`).
-- `.github/workflows/rebuild.yml`: runs on push to `main`, Worker upload dispatch, 4-hour fallback schedule, or manual dispatch to pull from R2, build `_site/index.html`, run `src/r2_sync.py verify`, compact new uploads, and deploy to GitHub Pages.
+```powershell
+pytest -q
+node --test tests/test_worker.mjs tests/test_upload_client.mjs
+```
+
+## Upload Worker and Lakehouse CI Pipeline
+
+- `worker/index.js`: Cloudflare Worker that enforces origin checks, IP and per-SID hourly rate limits, global pending-inbox caps, ZIP structural/local-header/overlap checks, `manifest.json` count and timestamp validation, SHA-256 deduplication (`dedupe/`), hashed-SID R2 keys under `submissions/`, and conditional ETag CAS + 2-minute cooldown dispatch to `.github/workflows/rebuild.yml` (`meta/dispatch_state.json`).
+- **Recommended R2 lifecycle rules:** configure automatic object expiration on `dedupe/` (e.g. 30-90 days) and `rejected/` (e.g. 14-30 days) so deduplication markers and quarantined bundles do not grow unbounded.
+- **Medallion lakehouse (`src/r2_sync.py`, `src/bronze_archive.py`, `src/corpus_db.py`, `src/gold_export.py`):**
+  - **Bronze (`archive/`):** immutable content-addressed raw submission archive.
+  - **Silver (`corpus/jvb.sqlite.zst`):** zstd-compressed SQLite corpus compacted incrementally from validated pending `submissions/`, with `validate-inbox` quarantining invalid uploads to `rejected/` prior to site build.
+  - **Gold (`_site/`):** split static JSON buckets (`data/summary.json`, `data/matches_index.json`, `data/players/`, `data/matches/`) + shell `index.html`.
+- `.github/workflows/rebuild.yml`: runs on push to `main` (ignoring docs/worker/test-only edits), Worker dispatch, 4-hour schedule, or manual dispatch to pull R2 state, run `validate-inbox`, build Gold split `_site/`, run `src/r2_sync.py verify`, compact into Silver SQLite, and deploy to GitHub Pages.
+- `.github/workflows/ci.yml`: runs `pytest`, `node --test`, and the `< 1,000`-line source check on pushes and pull requests to `main`.

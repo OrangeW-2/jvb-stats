@@ -28,6 +28,7 @@ import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
 import extra_metrics as em  # noqa: E402
 import gold_export as ge  # noqa: E402
+import sanitize  # noqa: E402
 
 CPU_KEY = ing.CPU_KEY
 ALLOWED_MODES = {"4v4", "5v5"}
@@ -790,9 +791,7 @@ def build_site(
     matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
     matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
-    display_names = {CPU_KEY: "[CPU]"}
-    for sid, nm in sid_latest.items():
-        display_names[f"SID::{sid}"] = nm
+    display_names = {CPU_KEY: "[CPU]", **{f"SID::{sid}": nm for sid, nm in sid_latest.items()}}
     for m in matches:
         for k in m.team_a + m.team_b:
             if k not in display_names:
@@ -809,24 +808,15 @@ def build_site(
         wt = set(m.team_a if m.winner == "A" else m.team_b)
         for p in set(m.team_a + m.team_b):
             gp[p] += 1
-            if p in wt:
-                wins[p] += 1
-            else:
-                losses[p] += 1
+            (wins if p in wt else losses)[p] += 1
 
     mmr_objs = []
     mmr_lookup: dict[str, dict] = {}
     for p in human_keys:
         obj = {
-            "key": p,
-            "name": display_names[p],
-            "sid4": short_id(p),
-            "bt_mmr": round(bt_map[p], 1),
-            "bt_se": round(bt_se_map.get(p, 0.0), 1),
-            "elo_mmr": round(elo_map[p], 1),
-            "gp": gp[p],
-            "w": wins[p],
-            "l": losses[p],
+            "key": p, "name": display_names[p], "sid4": short_id(p),
+            "bt_mmr": round(bt_map[p], 1), "bt_se": round(bt_se_map.get(p, 0.0), 1),
+            "elo_mmr": round(elo_map[p], 1), "gp": gp[p], "w": wins[p], "l": losses[p],
         }
         mmr_objs.append(obj)
         mmr_lookup[p] = obj
@@ -842,14 +832,9 @@ def build_site(
     ]
     compact_matches = [
         [
-            dt.datetime.fromtimestamp(m.ts).strftime("%Y-%m-%d %H:%M"),
-            m.mode,
-            m.stage,
-            m.sets_a,
-            m.sets_b,
-            1 if m.winner == "A" else 0,
-            [mmr_key_to_idx[k] for k in m.team_a],
-            [mmr_key_to_idx[k] for k in m.team_b],
+            dt.datetime.fromtimestamp(sanitize.validate_timestamp(m.ts, allow_zero=True), tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            m.mode, m.stage, m.sets_a, m.sets_b, 1 if m.winner == "A" else 0,
+            [mmr_key_to_idx[k] for k in m.team_a], [mmr_key_to_idx[k] for k in m.team_b],
             1 if m.kind == "ranked" else 0,
         ]
         for m in matches
@@ -881,31 +866,17 @@ def build_site(
                 display_names[ck] = cn
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 
-    pbp_res = (
-        compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup)
-        if has_pbp
-        else {"k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": []}
-    )
-    roles_res, role_ctx = (
-        rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names)
-        if has_pbp
-        else (None, None)
-    )
-    spec_res = (
-        em.compute_specialist_metrics(
-            rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"], role_ctx["v_pg_by_rally"],
-            mmr_key_to_idx, display_names, {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
-        )
-        if has_pbp and role_ctx
-        else None
-    )
-    match_grades = (
-        em.compute_match_grade_sheets(
-            matches, rallies, pbp_res["adj_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
-        )
-        if has_pbp and role_ctx
-        else {}
-    )
+    pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup) if has_pbp else {
+        "k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
+    }
+    roles_res, role_ctx = rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names) if has_pbp else (None, None)
+    spec_res = em.compute_specialist_metrics(
+        rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"], role_ctx["v_pg_by_rally"],
+        mmr_key_to_idx, display_names, {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
+    ) if has_pbp and role_ctx else None
+    match_grades = em.compute_match_grade_sheets(
+        matches, rallies, pbp_res["adj_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
+    ) if has_pbp and role_ctx else {}
 
     pbp_players = [
         [
@@ -914,8 +885,7 @@ def build_site(
             r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
             r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
             r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"],
-            r["rallies"], r["touches"], r["bt_mmr"], r["elo_mmr"],
-            r["gp"], r["w"], r["l"],
+            r["rallies"], r["touches"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"],
             r["box_m"], r["box_mvp_r"], r["box_margin"], r["box_bpm8"],
             r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
         ]

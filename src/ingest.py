@@ -10,24 +10,18 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import math
 import os
 import pathlib
+import sys
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
 import r2_sync
-from vbr_reader import (  # noqa: F401
-    GodotVarReader,
-    read_vbr_file_meta_slots_events,
-    read_vbr_meta_slots_events,
-)
-
-try:
-    import zstandard as zstd
-except ImportError:
-    zstd = None
+import sanitize
+from vbr_reader import GodotVarReader, read_vbr_file_meta_slots_events, read_vbr_meta_slots_events  # noqa: F401
 
 CPU_KEY = "CPU::[CPU]"
 VBR_PRUNE_CHUNK_S = 120.0
@@ -88,9 +82,12 @@ def discover_profile_blobs(
         for p in cands:
             if p.exists():
                 try:
-                    blobs.append((f"local:{p.name}", json.loads(p.read_text(encoding="utf-8"))))
-                except Exception:
-                    continue
+                    doc = sanitize.loads_strict_json(p.read_text(encoding="utf-8"))
+                    if not isinstance(doc, dict):
+                        raise ValueError("Expected JSON object at profile root")
+                    blobs.append((f"local:{p.name}", doc))
+                except Exception as exc:
+                    print(f"WARN: Failed reading local profile {p}: {exc}", file=sys.stderr)
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
@@ -99,11 +96,14 @@ def discover_profile_blobs(
                     for nm in r2_sync.iter_zip_profile_members(zf):
                         try:
                             raw_prof = r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES)
-                            blobs.append((f"{zp.name}:{nm}", json.loads(raw_prof.decode("utf-8"))))
-                        except Exception:
-                            continue
-            except Exception:
-                continue
+                            doc = sanitize.loads_strict_json(raw_prof)
+                            if not isinstance(doc, dict):
+                                raise ValueError("Expected JSON object at profile root")
+                            blobs.append((f"{zp.name}:{nm}", doc))
+                        except Exception as exc:
+                            print(f"WARN: Failed reading ZIP profile {zp.name}:{nm}: {exc}", file=sys.stderr)
+            except Exception as exc:
+                print(f"WARN: Failed opening ZIP {zp}: {exc}", file=sys.stderr)
     blobs.extend(r2_sync.iter_json_gz_profile_blobs(submissions_dir))
     return blobs
 
@@ -114,29 +114,33 @@ def build_identity_maps(
     sid_events: dict[str, list[tuple[int, str]]] = defaultdict(list)
     name_to_sids: dict[str, set[str]] = defaultdict(set)
 
-    for _, data in profile_blobs:
+    for src_name, data in profile_blobs:
         for pr in _iter_profile_dicts(data):
             for hist_key in ("match_history", "favorite_matches"):
                 for m in pr.get(hist_key) or []:
                     if not isinstance(m, dict):
                         continue
-                    ts = int(m.get("ts", 0))
-                    for pl in m.get("players") or []:
-                        if not isinstance(pl, dict):
-                            continue
-                        sid = str(pl.get("sid") or "").strip()
-                        if not sid or sid == "0":
-                            continue
-                        raw_name = str(pl.get("name", "")).strip()
-                        base_name, _ = strip_cpu_suffix(raw_name)
-                        ready_name = str(pl.get("ready_name", "")).strip()
-                        ready_base, _ = strip_cpu_suffix(ready_name)
-                        chosen = ready_base or base_name
-                        if chosen:
-                            sid_events[sid].append((ts, chosen))
-                            name_to_sids[chosen].add(sid)
-                        if base_name:
-                            name_to_sids[base_name].add(sid)
+                    try:
+                        ts = sanitize.strict_int(round(sanitize.strict_float(m.get("ts", 0), field="match.ts")), field="match.ts")
+                        players = m.get("players") or []
+                        if not isinstance(players, list):
+                            raise ValueError("match.players must be a list")
+                        for pl in players:
+                            if not isinstance(pl, dict):
+                                continue
+                            sid = str(pl.get("sid") or "").strip()
+                            if not sid or sid == "0":
+                                continue
+                            base_name, _ = strip_cpu_suffix(str(pl.get("name", "")).strip())
+                            ready_base, _ = strip_cpu_suffix(str(pl.get("ready_name", "")).strip())
+                            chosen = ready_base or base_name
+                            if chosen:
+                                sid_events[sid].append((ts, chosen))
+                                name_to_sids[chosen].add(sid)
+                            if base_name:
+                                name_to_sids[base_name].add(sid)
+                    except (TypeError, ValueError) as exc:
+                        print(f"WARN: Skipping malformed match in identity map ({src_name}): {exc}", file=sys.stderr)
 
     sid_latest_name: dict[str, str] = {}
     sid_aliases: dict[str, set[str]] = defaultdict(set)
@@ -182,22 +186,21 @@ def _resolve_profile_player(
     return key, disp, base_nm
 
 
-def _raw_match_richness(m: dict) -> tuple[int, int, int, int]:
-    pls = m.get("players") or []
-    sids = sum(1 for pl in pls if str(pl.get("sid") or "").strip() not in ("", "0"))
-    pts = sum(int(pl.get("pts", 0)) for pl in pls)
-    return (len(m.get("set_scores") or []), len(pls), sids, pts)
-
-
 def _raw_human_sides(
     m: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]
 ) -> tuple[frozenset[str], frozenset[str]]:
     a: set[str] = set()
     b: set[str] = set()
-    for pl in m.get("players") or []:
+    players = m.get("players") or []
+    if not isinstance(players, list):
+        raise ValueError(f"Expected list for players, got {type(players).__name__}")
+    for pl in players:
+        if not isinstance(pl, dict):
+            raise ValueError(f"Expected dict for player entry, got {type(pl).__name__}")
+        side = sanitize.strict_int(pl.get("side", 0), field="player.side")
         key, _, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
         if key != CPU_KEY:
-            (a if int(pl.get("side", 0)) == 1 else b).add(key)
+            (a if side == 1 else b).add(key)
     return frozenset(a), frozenset(b)
 
 
@@ -208,9 +211,9 @@ def _same_online_profile_match(
     if (
         m1.get("mode") != m2.get("mode")
         or m1.get("stage") != m2.get("stage")
-        or int(m1.get("home_sets", 0)) != int(m2.get("home_sets", 0))
-        or int(m1.get("away_sets", 0)) != int(m2.get("away_sets", 0))
-        or abs(float(m1.get("ts", 0)) - float(m2.get("ts", 0))) > 60.0
+        or sanitize.strict_int(m1.get("home_sets", 0), field="home_sets") != sanitize.strict_int(m2.get("home_sets", 0), field="home_sets")
+        or sanitize.strict_int(m1.get("away_sets", 0), field="away_sets") != sanitize.strict_int(m2.get("away_sets", 0), field="away_sets")
+        or abs(sanitize.strict_float(m1.get("ts", 0), field="ts") - sanitize.strict_float(m2.get("ts", 0), field="ts")) > 60.0
     ):
         return False
     a1, b1 = s1
@@ -227,16 +230,26 @@ def _collect_raw_matches_by_token(
     name_to_sid: dict[str, str],
 ) -> dict[str, dict]:
     raw_by_key: dict[tuple[str, int], dict] = {}
-    for _, data in profile_blobs:
+    for src_name, data in profile_blobs:
         for pr in _iter_profile_dicts(data):
             for hist_key in ("match_history", "favorite_matches"):
                 for m in pr.get(hist_key) or []:
                     if not isinstance(m, dict):
                         continue
+                    try:
+                        ts_val = sanitize.strict_float(m.get("ts", 0), field="match.ts")
+                        rich = sanitize.raw_match_richness(m)
+                        if m.get("online"):
+                            _raw_human_sides(m, sid_latest_name, name_to_sid)
+                            sanitize.strict_int(m.get("home_sets", 0), field="home_sets")
+                            sanitize.strict_int(m.get("away_sets", 0), field="away_sets")
+                    except (TypeError, ValueError) as exc:
+                        print(f"WARN: Skipping malformed match in {src_name}: {exc}", file=sys.stderr)
+                        continue
                     tok = str(m.get("match_token") or f"ts_{m.get('ts')}")
-                    k = (tok, int(round(float(m.get("ts", 0)))))
+                    k = (tok, int(round(ts_val)))
                     prev = raw_by_key.get(k)
-                    if prev is None or _raw_match_richness(m) >= _raw_match_richness(prev):
+                    if prev is None or rich >= sanitize.raw_match_richness(prev):
                         raw_by_key[k] = m
 
     deduped: dict[str, dict] = {}
@@ -256,7 +269,7 @@ def _collect_raw_matches_by_token(
             seen_online.append((tok, m, sides))
         else:
             ptok, pm, _ = seen_online[dup_idx]
-            if _raw_match_richness(m) >= _raw_match_richness(pm):
+            if sanitize.raw_match_richness(m) >= sanitize.raw_match_richness(pm):
                 del deduped[ptok]
                 ntok = base_tok if base_tok not in deduped else f"{base_tok}@{ts_i}"
                 deduped[ntok] = m
@@ -267,25 +280,35 @@ def _collect_raw_matches_by_token(
 def _parse_profile_match_header(m: dict, check_parity: bool = False) -> tuple[tuple[int, int, int, int, str] | None, str]:
     if not m.get("online"):
         return None, "offline"
-    hs, aws = int(m.get("home_sets", 0)), int(m.get("away_sets", 0))
-    if hs == aws:
-        return None, "tie_sets"
-    my_name = str(m.get("my_name", "")).strip()
-    me_list = [pl for pl in m.get("players", []) if pl.get("name") == my_name or pl.get("ready_name") == my_name]
-    if not me_list:
-        return None, "no_me"
-    my_init_side = int(me_list[0]["side"])
-    tot = hs + aws
-    flip = (-1) ** (tot - 1)
-    if check_parity:
-        my_final = my_init_side * flip
-        pred_ms = hs if my_final == 1 else aws
-        pred_ts = aws if my_final == 1 else hs
-        if pred_ms != int(m.get("my_sets", 0)) or pred_ts != int(m.get("their_sets", 0)):
-            return None, "parity_mismatch"
-    sets_a = hs if flip == 1 else aws
-    sets_b = aws if flip == 1 else hs
-    return (my_init_side, tot, sets_a, sets_b, "A" if sets_a > sets_b else "B"), ""
+    try:
+        hs = sanitize.strict_int(m.get("home_sets", 0), field="home_sets")
+        aws = sanitize.strict_int(m.get("away_sets", 0), field="away_sets")
+        if hs == aws:
+            return None, "tie_sets"
+        my_name = str(m.get("my_name", "")).strip()
+        players = m.get("players", [])
+        if not isinstance(players, list):
+            raise ValueError("players must be a list")
+        me_list = [pl for pl in players if isinstance(pl, dict) and (pl.get("name") == my_name or pl.get("ready_name") == my_name)]
+        if not me_list:
+            return None, "no_me"
+        my_init_side = sanitize.strict_int(me_list[0]["side"], field="player.side")
+        tot = hs + aws
+        flip = (-1) ** (tot - 1)
+        if check_parity:
+            my_final = my_init_side * flip
+            pred_ms = hs if my_final == 1 else aws
+            pred_ts = aws if my_final == 1 else hs
+            ms = sanitize.strict_int(m.get("my_sets", 0), field="my_sets")
+            ts_s = sanitize.strict_int(m.get("their_sets", 0), field="their_sets")
+            if pred_ms != ms or pred_ts != ts_s:
+                return None, "parity_mismatch"
+        sets_a = hs if flip == 1 else aws
+        sets_b = aws if flip == 1 else hs
+        return (my_init_side, tot, sets_a, sets_b, "A" if sets_a > sets_b else "B"), ""
+    except (TypeError, ValueError, KeyError) as exc:
+        print(f"WARN: Skipping malformed match header ({m.get('match_token')}): {exc}", file=sys.stderr)
+        return None, "malformed"
 
 
 def load_profile_matches(
@@ -304,39 +327,34 @@ def load_profile_matches(
             stats[f"skipped_{err}"] += 1
             continue
         _, _, sets_a, sets_b, winner = hdr
-
-        team_a, team_b = [], []
-        names_a, names_b = set(), set()
-        for pl in m.get("players", []):
-            key, _, base_nm = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
-            if int(pl["side"]) == 1:
-                team_a.append(key)
+        try:
+            ts_val = sanitize.strict_float(m.get("ts", 0), field="match.ts")
+            team_a, team_b = [], []
+            names_a, names_b = set(), set()
+            for pl in m.get("players", []):
+                if not isinstance(pl, dict):
+                    raise ValueError("player entry must be dict")
+                key, _, base_nm = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
+                tgt_team, tgt_names = (team_a, names_a) if sanitize.strict_int(pl["side"], field="player.side") == 1 else (team_b, names_b)
+                tgt_team.append(key)
                 if key != CPU_KEY:
-                    names_a.add(base_nm)
-            else:
-                team_b.append(key)
-                if key != CPU_KEY:
-                    names_b.add(base_nm)
+                    tgt_names.add(base_nm)
+        except (TypeError, ValueError, KeyError) as exc:
+            print(f"WARN: Skipping malformed profile match {tok}: {exc}", file=sys.stderr)
+            stats["skipped_malformed"] += 1
+            continue
 
-        records.append(
-            MatchRecord(
-                source="profiles",
-                source_id=tok,
-                ts=float(m.get("ts", 0)),
-                mode=str(m.get("mode", "")),
-                stage=str(m.get("stage", "")),
-                team_a=team_a,
-                team_b=team_b,
-                winner=winner,
-                sets_a=sets_a,
-                sets_b=sets_b,
-                raw_names_a=names_a,
-                raw_names_b=names_b,
-                kind=str(m.get("kind") or ""),
-            )
-        )
+        records.append(MatchRecord(
+            source="profiles", source_id=tok, ts=ts_val,
+            mode=str(m.get("mode", "")), stage=str(m.get("stage", "")),
+            team_a=team_a, team_b=team_b, winner=winner, sets_a=sets_a, sets_b=sets_b,
+            raw_names_a=names_a, raw_names_b=names_b, kind=str(m.get("kind") or ""),
+        ))
         stats["kept"] += 1
     return records, dict(stats)
+
+
+_BOX_STAT_KEYS = ("pts", "spk", "blk", "rcv", "set", "ast", "ace", "dig")
 
 
 def extract_box_matches(
@@ -353,75 +371,60 @@ def extract_box_matches(
             skipped[err] += 1
             continue
         my_init_side, tot_sets, sets_a, sets_b, winner = hdr
-
-        raw_set_scores = m.get("set_scores", []) or []
-        all_sets_you_opp = [[int(s[0]), int(s[1])] for s in raw_set_scores]
-        if len(all_sets_you_opp) < tot_sets:
-            all_sets_you_opp.append([int(m.get("my_score", 0)), int(m.get("their_score", 0))])
-        you_rallies = sum(s[0] for s in all_sets_you_opp)
-        opp_rallies = sum(s[1] for s in all_sets_you_opp)
-        total_rallies = you_rallies + opp_rallies
-        if total_rallies <= 0:
-            skipped["zero_rallies"] += 1
-            continue
-        you_on_a = my_init_side == 1
-        point_diff_a = (you_rallies - opp_rallies) if you_on_a else (opp_rallies - you_rallies)
-
-        players_out = []
-        ha = hb = 0
-        for pl in m.get("players", []):
-            key, disp, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
-            team = "A" if int(pl["side"]) == 1 else "B"
-            if key != CPU_KEY:
-                if team == "A":
-                    ha += 1
-                else:
-                    hb += 1
-            mvp_score = (
-                3 * int(pl.get("pts", 0))
-                + 2 * int(pl.get("ace", 0))
-                + 2 * int(pl.get("blk", 0))
-                + 2 * int(pl.get("ast", 0))
-                + 2 * int(pl.get("dig", 0))
-                + 1 * int(pl.get("set", 0))
-                + 1 * int(pl.get("rcv", 0))
-            )
-            players_out.append(
-                {
-                    "key": key,
-                    "name": disp,
-                    "team": team,
-                    "left": bool(pl.get("left", False)),
-                    "pts": int(pl.get("pts", 0)),
-                    "spk": int(pl.get("spk", 0)),
-                    "blk": int(pl.get("blk", 0)),
-                    "rcv": int(pl.get("rcv", 0)),
-                    "set": int(pl.get("set", 0)),
-                    "ast": int(pl.get("ast", 0)),
-                    "ace": int(pl.get("ace", 0)),
-                    "dig": int(pl.get("dig", 0)),
-                    "mvp_score": mvp_score,
-                }
-            )
-        if ha == 0 or hb == 0:
-            skipped["all_cpu_side"] += 1
+        try:
+            raw_set_scores = m.get("set_scores", []) or []
+            if not isinstance(raw_set_scores, list):
+                raise ValueError("set_scores must be a list")
+            all_sets_you_opp = [
+                [sanitize.strict_int(s[0], field="set_score[0]"), sanitize.strict_int(s[1], field="set_score[1]")]
+                for s in raw_set_scores
+                if isinstance(s, (list, tuple)) and len(s) >= 2
+            ]
+            if len(all_sets_you_opp) != len(raw_set_scores):
+                raise ValueError("Malformed entry in set_scores")
+            if len(all_sets_you_opp) < tot_sets:
+                all_sets_you_opp.append([
+                    sanitize.strict_int(m.get("my_score", 0), field="my_score"),
+                    sanitize.strict_int(m.get("their_score", 0), field="their_score"),
+                ])
+            you_rallies = sum(s[0] for s in all_sets_you_opp)
+            opp_rallies = sum(s[1] for s in all_sets_you_opp)
+            total_rallies = you_rallies + opp_rallies
+            if total_rallies <= 0:
+                skipped["zero_rallies"] += 1
+                continue
+            point_diff_a = (you_rallies - opp_rallies) if my_init_side == 1 else (opp_rallies - you_rallies)
+            players_out = []
+            ha = hb = 0
+            for pl in m.get("players", []):
+                if not isinstance(pl, dict):
+                    raise ValueError("player entry must be dict")
+                key, disp, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
+                team = "A" if sanitize.strict_int(pl["side"], field="player.side") == 1 else "B"
+                if key != CPU_KEY:
+                    ha += 1 if team == "A" else 0
+                    hb += 1 if team == "B" else 0
+                st = {k: sanitize.strict_int(pl.get(k, 0), field=f"player.{k}") for k in _BOX_STAT_KEYS}
+                mvp_score = 3 * st["pts"] + 2 * (st["ace"] + st["blk"] + st["ast"] + st["dig"]) + st["set"] + st["rcv"]
+                players_out.append({
+                    "key": key, "name": disp, "team": team, "left": bool(pl.get("left", False)),
+                    **st, "mvp_score": mvp_score,
+                })
+            if ha == 0 or hb == 0:
+                skipped["all_cpu_side"] += 1
+                continue
+            ts_int = sanitize.strict_int(round(sanitize.strict_float(m.get("ts", 0), field="match.ts")), field="match.ts")
+        except (TypeError, ValueError, KeyError, IndexError) as exc:
+            print(f"WARN: Skipping malformed box match {tok}: {exc}", file=sys.stderr)
+            skipped["malformed"] += 1
             continue
 
-        matches.append(
-            {
-                "match_token": tok,
-                "ts": int(m.get("ts", 0)),
-                "mode": str(m.get("mode", "")),
-                "stage": str(m.get("stage", "")),
-                "sets_a": sets_a,
-                "sets_b": sets_b,
-                "winner": winner,
-                "total_rallies": total_rallies,
-                "point_diff_a": point_diff_a,
-                "set_scores_you_opp": all_sets_you_opp,
-                "players": players_out,
-            }
-        )
+        matches.append({
+            "match_token": tok, "ts": ts_int, "mode": str(m.get("mode", "")),
+            "stage": str(m.get("stage", "")), "sets_a": sets_a, "sets_b": sets_b,
+            "winner": winner, "total_rallies": total_rallies, "point_diff_a": point_diff_a,
+            "set_scores_you_opp": all_sets_you_opp, "players": players_out,
+        })
     matches.sort(key=lambda x: x["ts"])
     return {"matches": matches, "skipped": dict(skipped)}
 
@@ -454,6 +457,18 @@ def infer_vbr_start_set(
     return s0
 
 
+def _parse_iso_utc_or_zero(raw: Any, ctx: str) -> float:
+    mt = str(raw or "").strip()
+    if not mt:
+        return 0.0
+    try:
+        parsed = dt.datetime.fromisoformat(mt.replace("Z", "+00:00"))
+        return (parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed).timestamp()
+    except Exception as exc:
+        print(f"WARN: Invalid ISO timestamp {mt!r} ({ctx}): {exc}", file=sys.stderr)
+        return 0.0
+
+
 def match_from_vbr_parsed(
     source_id: str,
     mtime_ts: float,
@@ -463,34 +478,39 @@ def match_from_vbr_parsed(
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
 ) -> tuple[MatchRecord | None, str]:
+    if not isinstance(meta, dict) or not isinstance(slots, list) or not isinstance(events, list):
+        raise ValueError("VBR meta/slots/events have invalid types")
     if not meta.get("online"):
         return None, "skipped_offline"
-    hs = int(meta.get("home_sets", 0))
-    aws = int(meta.get("away_sets", 0))
+    hs = sanitize.strict_int(meta.get("home_sets", 0), field="meta.home_sets")
+    aws = sanitize.strict_int(meta.get("away_sets", 0), field="meta.away_sets")
     if hs == aws or max(hs, aws) == 0:
         return None, "skipped_incomplete_or_tie"
 
     pt_events = [
-        (float(e.get("t", 0.0)), e["d"])
+        (sanitize.strict_float(e.get("t", 0.0), field="event.t"), e["d"])
         for e in events
         if isinstance(e, dict) and e.get("k") == "point" and isinstance(e.get("d"), dict)
     ]
     pts = [d for _, d in pt_events]
     tot = hs + aws
-    set_points = int(meta.get("set_points") or 0)
+    set_points = sanitize.strict_int(meta.get("set_points") or 0, field="meta.set_points")
     if pts:
         last_pt = pts[-1]
-        last_s = int(last_pt.get("set", 0) or 0)
-        last_max = max(int(last_pt.get("h", 0) or 0), int(last_pt.get("a", 0) or 0))
+        last_s = sanitize.strict_int(last_pt.get("set") or 0, field="point.set")
+        last_max = max(
+            sanitize.strict_int(last_pt.get("h") or 0, field="point.h"),
+            sanitize.strict_int(last_pt.get("a") or 0, field="point.a"),
+        )
         if 0 < last_s < tot and not (len(pts) == 1 and set_points > 0 and last_max >= set_points):
             return None, "skipped_forfeit"
-    dur = float(meta.get("duration") or 0.0)
+    dur = sanitize.strict_float(meta.get("duration") or 0.0, field="meta.duration")
     set0 = infer_vbr_start_set(pt_events, dur, total_sets=tot, set_points=set_points)
     first_t = pt_events[0][0] if pt_events else 0.0
     pruned = bool(pt_events) and first_t >= VBR_PRUNE_CHUNK_S and (dur <= 0.0 or dur >= 900.0)
     p0 = pt_events[0][1] if pt_events else {}
-    p0_tot = int(p0.get("h", 0) or 0) + int(p0.get("a", 0) or 0)
-    p0_set = int(p0.get("set", 1) or 1)
+    p0_tot = sanitize.strict_int(p0.get("h") or 0, field="point.h") + sanitize.strict_int(p0.get("a") or 0, field="point.a")
+    p0_set = sanitize.strict_int(p0.get("set") or 1, field="point.set")
     if pt_events and not pruned and set0 == 1 and p0_set == 1 and p0_tot <= 2:
         vbr_trust = 3
     elif pt_events and not pruned:
@@ -501,7 +521,7 @@ def match_from_vbr_parsed(
         vbr_trust = 0
     win_final = 1 if hs > aws else -1
     win_tid = win_final * ((-1) ** (tot - 1))
-    if pts and "w" in pts[-1] and int(pts[-1]["w"]) != win_tid:
+    if pts and "w" in pts[-1] and sanitize.strict_int(pts[-1]["w"], field="point.w") != win_tid:
         return None, "skipped_point_mismatch"
 
     set0_flip = (-1) ** (set0 - 1)
@@ -512,14 +532,12 @@ def match_from_vbr_parsed(
 
     # Prefer mtime_ts (UTC epoch when replay was saved at match end); recorded_at +
     # duration drifts by minutes on ring-buffer-pruned replays and lacks timezone info.
-    if mtime_ts > 0:
-        ts = mtime_ts
-    else:
-        rec_at = str(meta.get("recorded_at", ""))
-        try:
-            ts = dt.datetime.fromisoformat(rec_at.replace("Z", "+00:00")).timestamp() + float(meta.get("duration", 0.0))
-        except Exception:
-            ts = mtime_ts
+    ts = sanitize.strict_float(mtime_ts, field="mtime_ts")
+    if ts <= 0:
+        rec_ts = _parse_iso_utc_or_zero(meta.get("recorded_at", ""), source_id)
+        ts = (rec_ts + dur) if rec_ts > 0 else 0.0
+    if not math.isfinite(ts):
+        raise ValueError(f"Non-finite VBR timestamp: {ts!r}")
 
     # Apply chronological seat events so mid-match joins/rejoins match final
     # profiles.json and archived rosters. Keep unreplaced leavers (bot=True)
@@ -527,17 +545,18 @@ def match_from_vbr_parsed(
     # later rejoins a different slot.
     final_slots = [
         {
-            "side": int(s["side"]),
+            "side": sanitize.strict_int(s["side"], field="slot.side"),
             "name": str(s.get("name", "")).strip(),
             "is_bot": bool(s.get("is_bot", False)),
             "vacated": False,
             "from_initial": True,
         }
         for s in slots
+        if isinstance(s, dict) and "side" in s
     ]
     seat_events = sorted(
         (
-            (float(e.get("t", 0.0)), 0 if bool(e["d"].get("bot", False)) else 1, idx_ev, e["d"])
+            (sanitize.strict_float(e.get("t", 0.0), field="seat.t"), 0 if bool(e["d"].get("bot", False)) else 1, idx_ev, e["d"])
             for idx_ev, e in enumerate(events)
             if isinstance(e, dict) and e.get("k") == "seat" and isinstance(e.get("d"), dict)
         ),
@@ -550,7 +569,7 @@ def match_from_vbr_parsed(
         slot_d.update({"name": "", "is_bot": True, "vacated": False, "from_initial": False})
 
     for _, _, _, sd in seat_events:
-        s_idx = int(sd.get("s", -1))
+        s_idx = sanitize.strict_int(sd.get("s", -1), field="seat.s")
         if not (0 <= s_idx < len(final_slots)):
             continue
         if bool(sd.get("bot", False)):
@@ -562,11 +581,7 @@ def match_from_vbr_parsed(
                 if not cur_matches and dep_key != CPU_KEY:
                     # Recover humans who joined or switched into s_idx during a pruned window,
                     # without clobbering an active slot populated by an observed join event.
-                    in_observed_other = any(
-                        oi != s_idx and not o["is_bot"] and not o["from_initial"] and slot_key(o) == dep_key
-                        for oi, o in enumerate(final_slots)
-                    )
-                    if in_observed_other:
+                    if any(oi != s_idx and not o["is_bot"] and not o["from_initial"] and slot_key(o) == dep_key for oi, o in enumerate(final_slots)):
                         clear_slot(cur_slot)
                         continue
                     for oi, o in enumerate(final_slots):
@@ -579,10 +594,7 @@ def match_from_vbr_parsed(
             final_slots[s_idx]["vacated"] = True
             if final_slots[s_idx]["name"]:
                 cur_key = slot_key(final_slots[s_idx])
-                if cur_key != CPU_KEY and any(
-                    oi != s_idx and not o["is_bot"] and slot_key(o) == cur_key
-                    for oi, o in enumerate(final_slots)
-                ):
+                if cur_key != CPU_KEY and any(oi != s_idx and not o["is_bot"] and slot_key(o) == cur_key for oi, o in enumerate(final_slots)):
                     clear_slot(final_slots[s_idx])
         else:
             new_name = str(sd.get("name", "")).strip()
@@ -596,37 +608,21 @@ def match_from_vbr_parsed(
     team_a, team_b = [], []
     names_a, names_b = set(), set()
     for s in final_slots:
-        rname = s["name"]
-        is_bot = s["is_bot"]
+        rname, is_bot = s["name"], s["is_bot"]
         key, _ = resolve_player_key(rname, None, is_bot, sid_latest_name, name_to_sid)
         base_nm, _ = strip_cpu_suffix(rname)
-        tid = int(s["side"]) * set0_flip
-        if tid == 1:
-            team_a.append(key)
-            if key != CPU_KEY:
-                names_a.add(base_nm)
-        else:
-            team_b.append(key)
-            if key != CPU_KEY:
-                names_b.add(base_nm)
+        tgt_team, tgt_names = (team_a, names_a) if s["side"] * set0_flip == 1 else (team_b, names_b)
+        tgt_team.append(key)
+        if key != CPU_KEY:
+            tgt_names.add(base_nm)
 
-    ts_z = int(meta.get("team_size", 0))
+    ts_z = sanitize.strict_int(meta.get("team_size") or 0, field="meta.team_size")
     return (
         MatchRecord(
-            source="vbr",
-            source_id=source_id,
-            ts=ts,
-            mode=f"{ts_z}v{ts_z}" if ts_z else "",
-            stage=str(meta.get("stage", "")),
-            team_a=team_a,
-            team_b=team_b,
-            winner=winner,
-            sets_a=sets_a,
-            sets_b=sets_b,
-            seed=meta.get("match_seed"),
-            raw_names_a=names_a,
-            raw_names_b=names_b,
-            vbr_rank=(vbr_trust, len(events)),
+            source="vbr", source_id=source_id, ts=ts, mode=f"{ts_z}v{ts_z}" if ts_z else "",
+            stage=str(meta.get("stage", "")), team_a=team_a, team_b=team_b, winner=winner,
+            sets_a=sets_a, sets_b=sets_b, seed=meta.get("match_seed"),
+            raw_names_a=names_a, raw_names_b=names_b, vbr_rank=(vbr_trust, len(events)),
         ),
         "kept",
     )
@@ -643,12 +639,27 @@ def load_vbr_matches(
     records: list[MatchRecord] = []
     stats = Counter()
 
+    def _add_vbr(src_id: str, mt_ts: float, meta: Any, slots: Any, events: Any) -> None:
+        try:
+            rec, st = match_from_vbr_parsed(src_id, mt_ts, meta, slots, events, sid_latest_name, name_to_sid)
+        except (TypeError, ValueError, KeyError) as exc:
+            print(f"WARN: Skipping malformed VBR entry {src_id}: {exc}", file=sys.stderr)
+            stats["skipped_malformed"] += 1
+            return
+        stats[st] += 1
+        if rec:
+            records.append(rec)
+
     if include_local and local_root and (local_root / "replays").exists():
         cache: dict[str, dict] = {}
         dirty = False
         if vbr_cache_path and vbr_cache_path.exists():
-            with gzip.open(vbr_cache_path, "rt", encoding="utf-8") as gf:
-                cache = json.load(gf).get("files", {})
+            try:
+                with gzip.open(vbr_cache_path, "rb") as gf:
+                    cache = sanitize.loads_strict_json(gf.read()).get("files", {})
+            except Exception as exc:
+                print(f"WARN: Failed reading VBR cache {vbr_cache_path}: {exc}", file=sys.stderr)
+                cache = {}
         seen_names: set[str] = set()
         for p in sorted((local_root / "replays").glob("*.vbr")):
             stats["total_entries"] += 1
@@ -659,20 +670,9 @@ def load_vbr_matches(
                 meta, slots, events = ent["meta"], ent["slots"], ent["events"]
             else:
                 meta, slots, events = read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS)
-                cache[p.name] = {
-                    "size": pst.st_size,
-                    "mtime_ns": pst.st_mtime_ns,
-                    "meta": meta,
-                    "slots": slots,
-                    "events": events,
-                }
+                cache[p.name] = {"size": pst.st_size, "mtime_ns": pst.st_mtime_ns, "meta": meta, "slots": slots, "events": events}
                 dirty = True
-            rec, st = match_from_vbr_parsed(
-                p.name, pst.st_mtime, meta, slots, events, sid_latest_name, name_to_sid
-            )
-            stats[st] += 1
-            if rec:
-                records.append(rec)
+            _add_vbr(p.name, pst.st_mtime, meta, slots, events)
         if any(k not in seen_names for k in cache):
             cache = {k: v for k, v in cache.items() if k in seen_names}
             dirty = True
@@ -689,48 +689,35 @@ def load_vbr_matches(
                 with zipfile.ZipFile(zp, "r") as zf:
                     vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
                     if vbr_nm is not None:
-                        entries = json.loads(r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES).decode("utf-8"))
+                        raw_vbr = r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES)
+                        entries = sanitize.loads_strict_json(raw_vbr)
+                        if not isinstance(entries, list):
+                            raise ValueError("replays/vbr_replays.json must be a list")
                         for item in entries:
+                            if not isinstance(item, dict):
+                                continue
                             stats["total_entries"] += 1
-                            mt = item.get("mtime_utc", "")
-                            try:
-                                mt_ts = dt.datetime.fromisoformat(mt.replace("Z", "+00:00")).timestamp()
-                            except Exception:
-                                mt_ts = 0.0
+                            mt_ts = _parse_iso_utc_or_zero(item.get("mtime_utc", ""), zp.name)
                             src_id = f"{zp.name}:{item.get('file', 'unknown.vbr')}"
-                            rec, st = match_from_vbr_parsed(
-                                src_id,
-                                mt_ts,
-                                item.get("meta") or {},
-                                item.get("slots") or [],
-                                item.get("events") or [],
-                                sid_latest_name,
-                                name_to_sid,
-                            )
-                            stats[st] += 1
-                            if rec:
-                                records.append(rec)
+                            _add_vbr(src_id, mt_ts, item.get("meta") or {}, item.get("slots") or [], item.get("events") or [])
                     else:
                         for nm in sorted(n for n in zf.namelist() if n.lower().endswith(".vbr") and not n.replace("\\", "/").endswith("/")):
                             stats["total_entries"] += 1
-                            info = zf.getinfo(nm)
-                            mt_ts = dt.datetime(*info.date_time).timestamp()
-                            meta, slots, events = read_vbr_meta_slots_events(r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_VBR_RAW_BYTES), keep_event_kinds=VBR_KEEP_EVENTS)
-                            rec, st = match_from_vbr_parsed(
-                                f"{zp.name}:{nm}", mt_ts, meta, slots, events, sid_latest_name, name_to_sid
-                            )
-                            stats[st] += 1
-                            if rec:
-                                records.append(rec)
-            except Exception:
-                continue
+                            try:
+                                info = zf.getinfo(nm)
+                                mt_ts = dt.datetime(*info.date_time, tzinfo=dt.timezone.utc).timestamp()
+                                raw_v = r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_VBR_RAW_BYTES)
+                                meta, slots, events = read_vbr_meta_slots_events(raw_v, keep_event_kinds=VBR_KEEP_EVENTS)
+                                _add_vbr(f"{zp.name}:{nm}", mt_ts, meta, slots, events)
+                            except Exception as exc:
+                                print(f"WARN: Failed reading VBR member {zp.name}:{nm}: {exc}", file=sys.stderr)
+                                stats["skipped_malformed"] += 1
+            except Exception as exc:
+                print(f"WARN: Failed reading VBR from ZIP {zp}: {exc}", file=sys.stderr)
 
     for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir):
         stats["total_entries"] += 1
-        rec, st = match_from_vbr_parsed(src_id, mt_ts, meta, slots, events, sid_latest_name, name_to_sid)
-        stats[st] += 1
-        if rec:
-            records.append(rec)
+        _add_vbr(src_id, mt_ts, meta, slots, events)
 
     return records, dict(stats)
 
@@ -739,23 +726,21 @@ def _hset(m: MatchRecord) -> frozenset[str]:
     return frozenset(p for p in (m.team_a + m.team_b) if p != CPU_KEY)
 
 
+def _team_wl(m: MatchRecord) -> tuple[frozenset[str], frozenset[str]]:
+    a = frozenset(p for p in m.team_a if p != CPU_KEY)
+    b = frozenset(p for p in m.team_b if p != CPU_KEY)
+    return (a, b) if m.winner == "A" else (b, a)
+
+
 def _pair_counts(m1: MatchRecord, m2: MatchRecord) -> tuple[int, int]:
-    a1 = frozenset(p for p in m1.team_a if p != CPU_KEY)
-    b1 = frozenset(p for p in m1.team_b if p != CPU_KEY)
-    a2 = frozenset(p for p in m2.team_a if p != CPU_KEY)
-    b2 = frozenset(p for p in m2.team_b if p != CPU_KEY)
-    w1, l1 = (a1, b1) if m1.winner == "A" else (b1, a1)
-    w2, l2 = (a2, b2) if m2.winner == "A" else (b2, a2)
+    w1, l1 = _team_wl(m1)
+    w2, l2 = _team_wl(m2)
     return len(w1 & w2) + len(l1 & l2), len(w1 & l2) + len(l1 & w2)
 
 
 def _pair_diag(m1: MatchRecord, m2: MatchRecord, agree: int, conflict: int) -> str:
-    a1 = frozenset(p for p in m1.team_a if p != CPU_KEY)
-    b1 = frozenset(p for p in m1.team_b if p != CPU_KEY)
-    a2 = frozenset(p for p in m2.team_a if p != CPU_KEY)
-    b2 = frozenset(p for p in m2.team_b if p != CPU_KEY)
-    w1, l1 = (a1, b1) if m1.winner == "A" else (b1, a1)
-    w2, l2 = (a2, b2) if m2.winner == "A" else (b2, a2)
+    w1, l1 = _team_wl(m1)
+    w2, l2 = _team_wl(m2)
     bad = sorted((w1 & l2) | (l1 & w2))
     return (
         f"agree={agree} conflict={conflict} dt={m1.ts - m2.ts:+.1f}s "
@@ -898,59 +883,30 @@ def verify_and_deduplicate(
     matched_sess_ids: set[str] = set()
     for pm in prof_recs:
         hp = _hset(pm)
-        v_cands = [
-            vm
-            for vm in dedup_vbr
-            if vm.source_id not in matched_vbr_ids
-            and vm.mode == pm.mode
-            and abs(pm.ts - vm.ts) <= 120
-            and _same_match_meta(pm, vm)
-            and len(hp & _hset(vm)) >= 1
-        ]
-        if v_cands:
-            def _v_key(vm: MatchRecord) -> tuple[int, int, float]:
-                ag, cf = _pair_counts(pm, vm)
-                return (0 if (cf == 0 and ag > 0) else 1, -len(hp & _hset(vm)), abs(pm.ts - vm.ts))
 
-            v_cands.sort(key=_v_key)
-            vm = v_cands[0]
-            _check_authoritative_pair(pm, vm, "profiles<->vbr", overlaps, allow_low_trust_set0=True)
-            matched_vbr_ids.add(vm.source_id)
-            overlaps["profiles_vbr"] += 1
+        def _match_source(
+            pool: list[MatchRecord], matched: set[str], label: str, ov_key: str,
+            max_dt: float, min_shared: int, allow_set0: bool,
+        ) -> None:
+            cands = [
+                c for c in pool
+                if c.source_id not in matched and c.mode == pm.mode
+                and abs(pm.ts - c.ts) <= max_dt and _same_match_meta(pm, c) and len(hp & _hset(c)) >= min_shared
+            ]
+            if not cands:
+                return
+            cands.sort(key=lambda c: (0 if (lambda ag, cf: cf == 0 and ag > 0)(*_pair_counts(pm, c)) else 1, -len(hp & _hset(c)), abs(pm.ts - c.ts)))
+            chosen = cands[0]
+            _check_authoritative_pair(pm, chosen, label, overlaps, allow_low_trust_set0=allow_set0)
+            matched.add(chosen.source_id)
+            overlaps[ov_key] += 1
 
-        s_cands = [
-            sm
-            for sm in sess_recs
-            if sm.source_id not in matched_sess_ids
-            and sm.mode == pm.mode
-            and abs(pm.ts - sm.ts) <= 180
-            and _same_match_meta(pm, sm)
-            and len(hp & _hset(sm)) >= 2
-        ]
-        if s_cands:
-            def _s_key(sm: MatchRecord) -> tuple[int, int, float]:
-                ag, cf = _pair_counts(pm, sm)
-                return (0 if (cf == 0 and ag > 0) else 1, -len(hp & _hset(sm)), abs(pm.ts - sm.ts))
+        _match_source(dedup_vbr, matched_vbr_ids, "profiles<->vbr", "profiles_vbr", 120, 1, True)
+        _match_source(sess_recs, matched_sess_ids, "profiles<->sess", "profiles_sess", 180, 2, False)
 
-            s_cands.sort(key=_s_key)
-            sm = s_cands[0]
-            _check_authoritative_pair(pm, sm, "profiles<->sess", overlaps)
-            matched_sess_ids.add(sm.source_id)
-            overlaps["profiles_sess"] += 1
-
-    merged: list[MatchRecord] = []
-    emitted_ids: set[str] = set()
-    seed_records: list[MatchRecord] = []
-    for vm in dedup_vbr:
-        if vm.source_id in matched_vbr_ids:
-            emitted_ids.add(vm.source_id)
-            seed_records.append(vm)
-    for sm in sess_recs:
-        if sm.source_id in matched_sess_ids:
-            emitted_ids.add(sm.source_id)
-            seed_records.append(sm)
-
-    merged.extend(prof_recs)
+    seed_records = [vm for vm in dedup_vbr if vm.source_id in matched_vbr_ids] + [sm for sm in sess_recs if sm.source_id in matched_sess_ids]
+    emitted_ids = {r.source_id for r in seed_records}
+    merged: list[MatchRecord] = list(prof_recs)
     for vm in dedup_vbr:
         if vm.source_id in matched_vbr_ids or vm.source_id in emitted_ids:
             continue
@@ -958,21 +914,15 @@ def verify_and_deduplicate(
             continue
         chosen = vm
         if vm.seed is not None:
-            sess_cands = [
-                sm
-                for sm in sess_by_seed.get(vm.seed, [])
-                if sm.source_id not in emitted_ids
-                and abs(sm.ts - vm.ts) <= VBR_SESS_MAX_DT
-            ]
+            sess_cands = [sm for sm in sess_by_seed.get(vm.seed, []) if sm.source_id not in emitted_ids and abs(sm.ts - vm.ts) <= VBR_SESS_MAX_DT]
             if sess_cands:
                 sm = min(sess_cands, key=lambda s: abs(s.ts - vm.ts))
                 if sm.source_id in prefer_sess_ids or len(_hset(sm)) > len(_hset(vm)):
                     chosen = sm
-        if chosen.source_id in emitted_ids:
-            continue
-        merged.append(chosen)
-        emitted_ids.add(chosen.source_id)
-        seed_records.append(chosen)
+        if chosen.source_id not in emitted_ids:
+            merged.append(chosen)
+            emitted_ids.add(chosen.source_id)
+            seed_records.append(chosen)
 
     for sm in sess_recs:
         if sm.source_id in matched_sess_ids or sm.source_id in emitted_ids:
@@ -985,14 +935,13 @@ def verify_and_deduplicate(
 
     final_matches: list[MatchRecord] = []
     for m in merged:
-        if not [k for k in m.team_a if k != CPU_KEY] or not [k for k in m.team_b if k != CPU_KEY]:
+        if any(k != CPU_KEY for k in m.team_a) and any(k != CPU_KEY for k in m.team_b):
+            final_matches.append(m)
+        else:
             overlaps["excluded_all_cpu_side"] += 1
-            continue
-        final_matches.append(m)
 
     final_matches.sort(key=lambda x: x.ts)
     return final_matches, dict(overlaps)
-
 
 
 from pbp_ingest import extract_pbp_rallies  # noqa: E402,F401

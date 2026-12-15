@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://orangew-2.github.io/jvb-stats/sitemap.xml

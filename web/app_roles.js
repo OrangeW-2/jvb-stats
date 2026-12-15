@@ -65,7 +65,7 @@
     if (!el) return;
     el.innerHTML = cards.map((c, ci) => {
       const canClick = onPickIdx && c.pickIdx !== undefined && c.pickIdx !== null;
-      return `<div class="ledger-item ${canClick ? "is-clickable" : ""}" data-rkpi="${ci}" title="${esc(c.tip || "")}">
+      return `<div class="ledger-item ${canClick ? "is-clickable" : ""}" data-rkpi="${ci}"${canClick ? ' role="button" tabindex="0"' : ""} title="${esc(c.tip || "")}">
         <div class="muted">${esc(c.lbl)}</div>
         <div class="kpi-val tabnum">${esc(c.val)}</div>
         <div class="ledger-sub tabnum">${esc(c.sub)}</div>
@@ -74,7 +74,9 @@
     if (onPickIdx) {
       el.querySelectorAll(".ledger-item.is-clickable").forEach(node => {
         const c = cards[Number(node.dataset.rkpi)];
-        node.addEventListener("click", () => onPickIdx(c.pickIdx));
+        const act = () => onPickIdx(c.pickIdx);
+        node.addEventListener("click", act);
+        bindKeyActivate(node, act);
       });
     }
   }
@@ -296,22 +298,83 @@
     });
   }
 
-  function renderRoleTable(headId, bodyId, rows, cols, sortState, selIdx, onSort, onSelect, rowCellsFn, rowClsFn) {
+  const _roleTblLimits = new Map();
+  const _roleTblCbs = new WeakMap();
+  function resetRoleTblLimit(bodyId) {
+    _roleTblLimits.set(bodyId, 50);
+  }
+
+  function renderRoleTable(headId, bodyId, rows, cols, sortState, selIdx, onSort, onSelect, rowCellsFn, rowClsFn, onPaginate) {
     const head = document.getElementById(headId), body = document.getElementById(bodyId);
-    head.innerHTML = `<tr><th class="left">#</th>` + cols.map(c =>
-      `<th class="sort ${c.left ? "left" : ""}" data-sort="${c.k}" title="${esc(c.tip)}">${c.lbl}${sortState.key === c.k ? (sortState.dir < 0 ? " ▼" : " ▲") : ""}</th>`
-    ).join("") + `</tr>`;
+    if (!head || !body) return;
+    _roleTblCbs.set(head, onSort);
+    _roleTblCbs.set(body, onSelect);
+    if (!head.dataset.boundRoleTbl) {
+      head.dataset.boundRoleTbl = "1";
+      const doSort = th => { const cb = _roleTblCbs.get(head); if (th && th.dataset.sort && cb) cb(th.dataset.sort); };
+      head.addEventListener("click", e => doSort(e.target.closest("th[data-sort]")));
+      head.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") {
+          const th = e.target.closest("th[data-sort]");
+          if (th) { e.preventDefault(); doSort(th); }
+        }
+      });
+    }
+    if (!body.dataset.boundRoleTbl) {
+      body.dataset.boundRoleTbl = "1";
+      const doSel = tr => { const cb = _roleTblCbs.get(body); if (tr && tr.dataset.idx !== undefined && cb) cb(Number(tr.dataset.idx)); };
+      body.addEventListener("click", e => doSel(e.target.closest("tr[data-idx]")));
+      body.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") {
+          const tr = e.target.closest("tr[data-idx]");
+          if (tr) { e.preventDefault(); doSel(tr); }
+        }
+      });
+    }
+
+    head.innerHTML = `<tr><th class="left">#</th>` + cols.map(c => {
+      const isCur = sortState.key === c.k;
+      const ariaSort = isCur ? (sortState.dir > 0 ? "ascending" : "descending") : "none";
+      return `<th class="sort ${c.left ? "left" : ""}" data-sort="${c.k}" tabindex="0" aria-sort="${ariaSort}" title="${esc(c.tip)}">${c.lbl}${isCur ? (sortState.dir < 0 ? " ▼" : " ▲") : ""}</th>`;
+    }).join("") + `</tr>`;
     const sk = sortState.key, sd = sortState.dir;
     const sorted = [...rows].sort((a, b) => sk === "name"
       ? sd * a.name.localeCompare(b.name)
       : sd * (((a[sk] === true ? 1 : a[sk] === false ? 0 : a[sk]) ?? -1e9) - ((b[sk] === true ? 1 : b[sk] === false ? 0 : b[sk]) ?? -1e9)));
-    body.innerHTML = sorted.map((r, i) => `
-      <tr class="clickable ${r.idx === selIdx ? "is-selected" : ""} ${rowClsFn ? rowClsFn(r) : ""}" data-idx="${r.idx}">
+
+    const limit = _roleTblLimits.get(bodyId) || 50;
+    const shown = sorted.slice(0, limit);
+    body.innerHTML = shown.map((r, i) => `
+      <tr class="clickable ${r.idx === selIdx ? "is-selected" : ""} ${rowClsFn ? rowClsFn(r) : ""}" data-idx="${r.idx}" tabindex="0">
         <td class="left muted">${i + 1}</td>
         ${rowCellsFn(r)}
       </tr>`).join("");
-    head.querySelectorAll("th[data-sort]").forEach(th => th.addEventListener("click", () => onSort(th.dataset.sort)));
-    body.querySelectorAll("tr").forEach(tr => tr.addEventListener("click", () => onSelect(Number(tr.dataset.idx))));
+
+    const wrap = body.closest(".tbl-wrap");
+    let moreEl = wrap && wrap.parentElement ? wrap.parentElement.querySelector(`[data-role-more="${bodyId}"]`) : null;
+    if (!moreEl && wrap && wrap.parentElement) {
+      moreEl = document.createElement("div");
+      moreEl.dataset.roleMore = bodyId;
+      wrap.insertAdjacentElement("afterend", moreEl);
+    }
+    if (moreEl) {
+      const rem = sorted.length - shown.length;
+      if (sorted.length > 50) {
+        moreEl.innerHTML = `<div class="row" style="gap:8px;margin-top:8px;justify-content:center;">
+          ${rem > 0 ? `<button type="button" class="btn btn-sm" data-rmore="step">Show 50 more</button><button type="button" class="btn btn-sm btn-ghost" data-rmore="all">Show all (${sorted.length})</button>` : ""}
+          ${limit > 50 ? `<button type="button" class="btn btn-sm btn-ghost" data-rmore="less">Collapse to 50</button>` : ""}
+        </div>`;
+        const redraw = () => (onPaginate ? onPaginate() : renderRoleTable(headId, bodyId, rows, cols, sortState, selIdx, onSort, onSelect, rowCellsFn, rowClsFn, onPaginate));
+        const stepB = moreEl.querySelector('[data-rmore="step"]');
+        const allB = moreEl.querySelector('[data-rmore="all"]');
+        const lessB = moreEl.querySelector('[data-rmore="less"]');
+        if (stepB) stepB.addEventListener("click", () => { _roleTblLimits.set(bodyId, Math.min(sorted.length, limit + 50)); redraw(); });
+        if (allB) allB.addEventListener("click", () => { _roleTblLimits.set(bodyId, sorted.length); redraw(); });
+        if (lessB) lessB.addEventListener("click", () => { _roleTblLimits.set(bodyId, 50); redraw(); });
+      } else {
+        moreEl.innerHTML = "";
+      }
+    }
   }
 
   function detailGridHtml(items) {
@@ -326,13 +389,16 @@
   function renderSpikerTab() {
     if (!hasPbp || !roleSpikers.length) return;
     const rm = ROLES.meta;
-    roleSpikers.forEach(p => {
+    const rows = roleSpikers.map(p => {
       const baseEff = (100 * p.sum_epa) / Math.max(1, p.att + state.rKM);
-      p.a_eff = state.rKRecent ? p.rec_eff : baseEff;
-      p.a_se = (rm.spk_sigma || 25.0) / Math.sqrt(Math.max(1, (state.rKRecent ? p.rec_n : p.att) + state.rKM));
-      p.low_conf = !p.qualified || (state.rKRecent ? p.rec_n < 15 : p.att < LOW_CONF_MIN_EVENTS);
+      return {
+        ...p,
+        a_eff: state.rKRecent ? p.rec_eff : baseEff,
+        a_se: (rm.spk_sigma || 25.0) / Math.sqrt(Math.max(1, (state.rKRecent ? p.rec_n : p.att) + state.rKM)),
+        low_conf: !p.qualified || (state.rKRecent ? p.rec_n < 15 : p.att < LOW_CONF_MIN_EVENTS)
+      };
     });
-    const qList = roleSpikers.filter(p => p.qualified && p.a_eff !== null);
+    const qList = rows.filter(p => p.qualified && p.a_eff !== null);
     const byEff = [...qList].sort((a, b) => b.a_eff - a.a_eff);
     const byAvpm = [...qList].sort((a, b) => b.a_vpm - a.a_vpm);
     const byHit = [...qList].sort((a, b) => (b.true_hit ?? -9) - (a.true_hit ?? -9));
@@ -348,8 +414,8 @@
 
     renderRoleLegend("r-spiker-legend", "Primary spiker (>=50%R)", "Secondary / spot", state.rKUnqual, state.rKDimLow);
     const q = state.rKSearch.trim().toLowerCase();
-    const list = roleSpikers.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!state.rKRecent || p.a_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
-    const p = list.find(x => x.idx === state.rKSel) || list[0] || roleSpikers[state.rKSel] || roleSpikers[0];
+    const list = rows.filter(p => (state.rKUnqual || p.qualified) && (!state.rKPrimary || p.is_primary) && (!state.rKRecent || p.a_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rKSel) || list[0] || rows[state.rKSel] || rows[0];
     if (p && state.rKSel !== p.idx && list.some(x => x.idx === p.idx)) state.rKSel = p.idx;
     const isLoad = state.rKMode === "load";
     const isArch = state.rKMode === "arch";
@@ -416,7 +482,7 @@
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-spiker-tbl-head", "r-spiker-tbl-body", list, cols, state.rKSort, state.rKSel,
-      k => { state.rKSort = { key: k, dir: state.rKSort.key === k ? -state.rKSort.dir : (k === "name" ? 1 : -1) }; renderSpikerTab(); },
+      k => { state.rKSort = { key: k, dir: state.rKSort.key === k ? -state.rKSort.dir : (k === "name" ? 1 : -1) }; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); },
       idx => { state.rKSel = idx; renderSpikerTab(); },
       r => `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
@@ -432,7 +498,8 @@
         <td class="right">${fmt(r.tip_pct, 1)}%</td>
         <td class="right">${fmt(r.o_vpm, 2, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
-      r => (state.rKDimLow && r.low_conf ? "is-low-conf" : ""));
+      r => (state.rKDimLow && r.low_conf ? "is-low-conf" : ""),
+      renderSpikerTab);
   }
 
   // SETTER TAB
@@ -442,11 +509,12 @@
     document.getElementById("setter-sub").textContent =
       `Latent-archetype EB S-Eff: 50% standardized set-delivery delta + 50% Attackable Set% per 2nd-touch action, shrunk toward a pre-event style archetype (K=${rm.set_arch_k || 2}) across ${rm.setter_events_human.toLocaleString()} actions.`;
 
-    roleSetters.forEach(p => {
-      p.s_se = p.s_arch_se ?? ((rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, p.act + 40)));
-      p.low_conf = !p.qualified || p.act < LOW_CONF_MIN_EVENTS;
-    });
-    const qList = roleSetters.filter(p => p.qualified && p.s_eff !== null);
+    const rows = roleSetters.map(p => ({
+      ...p,
+      s_se: p.s_arch_se ?? ((rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, p.act + 40))),
+      low_conf: !p.qualified || p.act < LOW_CONF_MIN_EVENTS
+    }));
+    const qList = rows.filter(p => p.qualified && p.s_eff !== null);
     const byEff = [...qList].sort((a, b) => b.s_eff - a.s_eff);
     const bySvpm = [...qList].sort((a, b) => b.s_vpm - a.s_vpm);
     const byAtt = [...qList].sort((a, b) => b.att_pct - a.att_pct);
@@ -460,8 +528,8 @@
 
     renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
     const q = state.rSSearch.trim().toLowerCase();
-    const list = roleSetters.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!state.rSRecent || p.s_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
-    const p = list.find(x => x.idx === state.rSSel) || list[0] || roleSetters[state.rSSel] || roleSetters[0];
+    const list = rows.filter(p => (state.rSUnqual || p.qualified) && (!state.rSPrimary || p.is_primary) && (!state.rSRecent || p.s_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rSSel) || list[0] || rows[state.rSSel] || rows[0];
     if (p && state.rSSel !== p.idx && list.some(x => x.idx === p.idx)) state.rSSel = p.idx;
     renderRoleScatter("r-setter-svg", "r-setter-tip", list, {
       xFn: p => p.sets_per_r, yFn: p => p.s_eff,
@@ -520,7 +588,7 @@
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-setter-tbl-head", "r-setter-tbl-body", list, cols, state.rSSort, state.rSSel,
-      k => { state.rSSort = { key: k, dir: state.rSSort.key === k ? -state.rSSort.dir : (k === "name" ? 1 : -1) }; renderSetterTab(); },
+      k => { state.rSSort = { key: k, dir: state.rSSort.key === k ? -state.rSSort.dir : (k === "name" ? 1 : -1) }; resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); },
       idx => { state.rSSel = idx; renderSetterTab(); },
       r => `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
@@ -536,7 +604,8 @@
         <td class="right">${r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-"}</td>
         <td class="right">${fmt(r.blk_epa, 2, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
-      r => (state.rSDimLow && r.low_conf ? "is-low-conf" : ""));
+      r => (state.rSDimLow && r.low_conf ? "is-low-conf" : ""),
+      renderSetterTab);
 
     renderRoleHBar("r-set-ladder-svg", ROLES.set_ladder, 100,
       r => r[2] >= 56 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 0 ? "var(--warn)" : "var(--neg)")),
@@ -555,30 +624,34 @@
     document.getElementById("libero-sub").textContent =
       `5-fold phase-aware OAA + Prior-Informed Defensive RAPM across ${(rm.libero_threats_n || rm.libero_events_human).toLocaleString()} incoming threats (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100), including untouched kills/aces and ${(rm.lib2_events_human || 0).toLocaleString()} non-setter 2nd touches on a dedicated non-setter baseline.`;
 
-    roleLiberos.forEach(p => {
+    const baseRows = roleLiberos.map(p => {
       const h1AtM = oaaScale * (100 * p.sum_delta) / Math.max(1, p.opp_n + state.rLM);
       const baseEff = 0.5 * h1AtM + 0.5 * p.rapm_adj;
-      p.l_eff = state.rLRecent ? p.rec_eff : baseEff;
-      p.l_se = (rm.lib_sigma || 24.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.opp_n) + state.rLM));
-      p.sr_se = p.sr_opp_n > 0 ? (rm.sr_sigma || 21.0) / Math.sqrt(p.sr_opp_n + 200) : null;
-      p.dig_se = p.dig_opp_n > 0 ? (rm.dig_sigma || 26.0) / Math.sqrt(p.dig_opp_n + 250) : null;
-      p.sec_se = p.sec_n > 0 ? (rm.lib2_sigma || 21.0) / Math.sqrt(p.sec_n + 25) : null;
-      p.low_conf = !p.qualified || (state.rLRecent ? p.rec_n < 40 : p.fc_n < LOW_CONF_MIN_EVENTS);
+      return {
+        ...p,
+        l_eff: state.rLRecent ? p.rec_eff : baseEff,
+        l_se: (rm.lib_sigma || 24.0) / Math.sqrt(Math.max(1, (state.rLRecent ? p.rec_n : p.opp_n) + state.rLM)),
+        sr_se: p.sr_opp_n > 0 ? (rm.sr_sigma || 21.0) / Math.sqrt(p.sr_opp_n + 200) : null,
+        dig_se: p.dig_opp_n > 0 ? (rm.dig_sigma || 26.0) / Math.sqrt(p.dig_opp_n + 250) : null,
+        sec_se: p.sec_n > 0 ? (rm.lib2_sigma || 21.0) / Math.sqrt(p.sec_n + 25) : null,
+        low_conf: !p.qualified || (state.rLRecent ? p.rec_n < 40 : p.fc_n < LOW_CONF_MIN_EVENTS)
+      };
     });
-    const qList = roleLiberos.filter(p => p.qualified && p.l_eff !== null);
+    const qBase = baseRows.filter(p => p.qualified && p.l_eff !== null);
+    const secVals = qBase.map(p => p.sec_pct).filter(v => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
+    const secT1 = secVals.length ? secVals[Math.floor(secVals.length / 3)] : null;
+    const secT2 = secVals.length ? secVals[Math.floor((2 * secVals.length) / 3)] : null;
+    const rows = baseRows.map(p => ({
+      ...p,
+      sec_role: (p.sec_pct === null || secT1 === null) ? "First-contact"
+        : (p.sec_pct <= secT1 ? "Defensive" : (p.sec_pct <= secT2 ? "Balanced" : "Distributor"))
+    }));
+    const qList = rows.filter(p => p.qualified && p.l_eff !== null);
     const byLeff = [...qList].sort((a, b) => b.l_eff - a.l_eff);
     const bySr = [...qList].filter(p => p.sr_eff !== null).sort((a, b) => b.sr_eff - a.sr_eff);
     const byDig = [...qList].filter(p => p.dig_eff !== null).sort((a, b) => b.dig_eff - a.dig_eff);
     const byCov = [...qList].filter(p => p.cov_oaa !== null).sort((a, b) => b.cov_oaa - a.cov_oaa);
     const primCnt = qList.filter(p => p.is_primary).length;
-    // Terciles of 2nd%T split the qualified pool into defensive / balanced / distributor liberos.
-    const secVals = qList.map(p => p.sec_pct).filter(v => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
-    const secT1 = secVals.length ? secVals[Math.floor(secVals.length / 3)] : null;
-    const secT2 = secVals.length ? secVals[Math.floor((2 * secVals.length) / 3)] : null;
-    roleLiberos.forEach(p => {
-      p.sec_role = (p.sec_pct === null || secT1 === null) ? "First-contact"
-        : (p.sec_pct <= secT1 ? "Defensive" : (p.sec_pct <= secT2 ? "Balanced" : "Distributor"));
-    });
     renderRoleKpis("libero-kpis", [
       byLeff[0] ? { lbl: `Top Libero (L-Eff, m=${state.rLM}${state.rLRecent ? ", 7d" : ""})`, val: byLeff[0].name, sub: `${fmt(byLeff[0].l_eff, 2, true)} (${byLeff[0].fc_n} FC)`, tip: "Top qualified player by OAA + Two-Way + Prior-Informed Defensive RAPM", pickIdx: byLeff[0].idx } : { lbl: "Top L-Eff", val: "-", sub: "" },
       bySr[0] ? { lbl: "Top serve-receive (SR-OAA)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive Outs Above Average (reach + pass quality)", pickIdx: bySr[0].idx } : { lbl: "Top SR-OAA", val: "-", sub: "" },
@@ -589,8 +662,8 @@
 
     renderRoleLegend("r-libero-legend", "Primary libero", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);
     const q = state.rLSearch.trim().toLowerCase();
-    const list = roleLiberos.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
-    const p = list.find(x => x.idx === state.rLSel) || list[0] || roleLiberos[state.rLSel] || roleLiberos[0];
+    const list = rows.filter(p => (state.rLUnqual || p.qualified) && (!state.rLPrimary || p.is_primary) && (!state.rLRecent || p.l_eff !== null) && (!q || p.name.toLowerCase().includes(q)));
+    const p = list.find(x => x.idx === state.rLSel) || list[0] || rows[state.rLSel] || rows[0];
     if (p && state.rLSel !== p.idx && list.some(x => x.idx === p.idx)) state.rLSel = p.idx;
     const isSrDig = state.rLMode === "sr_dig";
     const isSec = state.rLMode === "second";
@@ -663,7 +736,7 @@
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-libero-tbl-head", "r-libero-tbl-body", list, cols, state.rLSort, state.rLSel,
-      k => { state.rLSort = { key: k, dir: state.rLSort.key === k ? -state.rLSort.dir : (k === "name" ? 1 : -1) }; renderLiberoTab(); },
+      k => { state.rLSort = { key: k, dir: state.rLSort.key === k ? -state.rLSort.dir : (k === "name" ? 1 : -1) }; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); },
       idx => { state.rLSel = idx; renderLiberoTab(); },
       r => `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
@@ -681,7 +754,8 @@
         <td class="right">${fmt(r.clean, 1)}%</td>
         <td class="right">${fmt(r.sc_pct, 1)}%</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
-      r => (state.rLDimLow && r.low_conf ? "is-low-conf" : ""));
+      r => (state.rLDimLow && r.low_conf ? "is-low-conf" : ""),
+      renderLiberoTab);
 
     renderRoleHBar("r-pass-ladder-svg", ROLES.pass_ladder, 100,
       r => r[2] >= 55 ? "var(--pos)" : (r[2] >= 45 ? "var(--chart-1)" : (r[2] > 5 ? "var(--warn)" : "var(--neg)")),
@@ -693,15 +767,17 @@
   }
 
   // Event wiring for Spiker / Setter / Libero tabs
-  document.getElementById("r-k-m-slider").addEventListener("input", e => { state.rKM = Number(e.target.value); document.getElementById("r-k-m-val").textContent = state.rKM; renderSpikerTab(); });
-  document.getElementById("r-k-primary-only").addEventListener("change", e => { state.rKPrimary = e.target.checked; renderSpikerTab(); });
+  const renderSpikerRaf = rafThrottle(renderSpikerTab);
+  const renderSpikerSearch = debounce(() => { resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); }, 150);
+  document.getElementById("r-k-m-slider").addEventListener("input", e => { state.rKM = Number(e.target.value); document.getElementById("r-k-m-val").textContent = state.rKM; renderSpikerRaf(); });
+  document.getElementById("r-k-primary-only").addEventListener("change", e => { state.rKPrimary = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
   const kUnqEl = document.getElementById("r-k-show-unqual");
   kUnqEl.checked = state.rKUnqual;
-  kUnqEl.addEventListener("change", e => { state.rKUnqual = e.target.checked; renderSpikerTab(); });
+  kUnqEl.addEventListener("change", e => { state.rKUnqual = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
   document.getElementById("r-k-err-bars").addEventListener("change", e => { state.rKErr = e.target.checked; renderSpikerTab(); });
   document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
-  document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; renderSpikerTab(); });
-  document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerTab(); });
+  document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
+  document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerSearch(); });
   const setSpkMode = mode => {
     state.rKMode = mode;
     [["r-spk-mode-load", "load"], ["r-spk-mode-hit", "hit"], ["r-spk-mode-arch", "arch"]].forEach(([id, m]) => {
@@ -716,23 +792,26 @@
   document.getElementById("r-spk-mode-hit").addEventListener("click", () => setSpkMode("hit"));
   document.getElementById("r-spk-mode-arch").addEventListener("click", () => setSpkMode("arch"));
 
-  document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; renderSetterTab(); });
+  const renderSetterSearch = debounce(() => { resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); }, 150);
+  document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
   const sUnqEl = document.getElementById("r-s-show-unqual");
   sUnqEl.checked = state.rSUnqual;
-  sUnqEl.addEventListener("change", e => { state.rSUnqual = e.target.checked; renderSetterTab(); });
+  sUnqEl.addEventListener("change", e => { state.rSUnqual = e.target.checked; resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
   document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
   document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
-  document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterTab(); });
+  document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterSearch(); });
 
-  document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoTab(); });
-  document.getElementById("r-l-primary-only").addEventListener("change", e => { state.rLPrimary = e.target.checked; renderLiberoTab(); });
+  const renderLiberoRaf = rafThrottle(renderLiberoTab);
+  const renderLiberoSearch = debounce(() => { resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); }, 150);
+  document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoRaf(); });
+  document.getElementById("r-l-primary-only").addEventListener("change", e => { state.rLPrimary = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
   const lUnqEl = document.getElementById("r-l-show-unqual");
   lUnqEl.checked = state.rLUnqual;
-  lUnqEl.addEventListener("change", e => { state.rLUnqual = e.target.checked; renderLiberoTab(); });
+  lUnqEl.addEventListener("change", e => { state.rLUnqual = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
   document.getElementById("r-l-err-bars").addEventListener("change", e => { state.rLErr = e.target.checked; renderLiberoTab(); });
   document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
-  document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; renderLiberoTab(); });
-  document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoTab(); });
+  document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
+  document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoSearch(); });
   const setLibMode = mode => {
     state.rLMode = mode;
     [["r-lib-mode-sr", "sr_dig"], ["r-lib-mode-load", "load"], ["r-lib-mode-second", "second"]].forEach(([id, m]) => {

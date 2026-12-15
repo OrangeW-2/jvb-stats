@@ -2,15 +2,30 @@
   const UPLOAD_ENDPOINT = "https://jvb-upload.jvb-stats.workers.dev/upload";
   const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
   const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
+  const MAX_ZIP_ENTRIES = 200;
+  const MAX_UNCOMP_ZIP_BYTES = 120 * 1024 * 1024;
   const WIN_FOLDER_PATH = "%APPDATA%\\Godot\\app_userdata\\volleyball";
-  const COLLECTOR_URL = "https://raw.githubusercontent.com/OrangeW-2/jvb-stats/main/scripts/collect_just_volleyball_data.bat";
+  const DECK_FOLDER_PATH = "~/.local/share/Steam/steamapps/compatdata/5037200/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/volleyball";
+  const COLLECTOR_URL = "collect_just_volleyball_data.bat";
   const STEAM_ID_RE = /^7656119\d{10}$/;
+  const UNSAFE_OBJ_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const FORBIDDEN_KEYS = new Set([
     "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",
     "settings", "ui_prefs", "steam_token", "token", "auth_token",
     "password", "frames", "pose_frames", "poses"
   ]);
   const PROFILE_KEEP_KEYS = ["name", "uid", "level", "xp", "stats"];
+  const MATCH_KEEP_KEYS = new Set([
+    "away_score", "away_sets", "home_score", "home_sets", "kind", "left",
+    "match_token", "mode", "my_name", "my_score", "my_sets", "net_role",
+    "online", "players", "replay", "rk", "rseed", "set_scores", "stage",
+    "their_score", "their_sets", "tod", "ts", "won"
+  ]);
+  const PLAYER_KEEP_KEYS = new Set([
+    "ace", "ast", "blk", "dev", "dig", "left", "name", "pts",
+    "rcv", "ready_name", "rk", "set", "sid", "side", "spk"
+  ]);
+  const RK_KEEP_KEYS = new Set(["d", "from", "to"]);
   const PBP_SFX = new Set(["spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"]);
   const PRESENCE_KINDS = new Set(["bigspike", "fx_impact", "combo_burst", "shock"]);
   const SKIP_DIRS = new Set(["cache", "shader_cache", "logs", "match_logs", "vulkan", "prof"]);
@@ -51,14 +66,24 @@
     if (typeof v === "bigint") return Number(v);
     if (Array.isArray(v)) return v.map(sanitizeJsonVal);
     if (typeof v === "object") {
-      const out = {};
+      const out = Object.create(null);
       for (const k of Object.keys(v)) {
-        if (FORBIDDEN_KEYS.has(k.toLowerCase())) continue;
+        if (UNSAFE_OBJ_KEYS.has(k) || FORBIDDEN_KEYS.has(k.toLowerCase())) continue;
         out[k] = sanitizeJsonVal(v[k]);
       }
       return out;
     }
     return v;
+  }
+
+  function checkBrowserUploadCaps() {
+    if (
+      typeof crypto === "undefined" || !crypto.subtle ||
+      typeof DecompressionStream === "undefined" ||
+      typeof CompressionStream === "undefined"
+    ) {
+      throw new Error("Your browser does not support Web Crypto or CompressionStream. Please update your browser or use the offline .bat collector script below.");
+    }
   }
 
   async function sha256Hex(bytes) {
@@ -101,22 +126,26 @@
     return null;
   }
 
+  function scrubObjByAllowlist(raw, allowSet) {
+    const out = Object.create(null);
+    for (const k of Object.keys(raw)) {
+      if (UNSAFE_OBJ_KEYS.has(k) || !allowSet.has(k)) continue;
+      out[k] = sanitizeJsonVal(raw[k]);
+    }
+    return out;
+  }
+
   function scrubProfileRoot(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Profile root is not a JSON object");
     const cleanMatches = arr => Array.isArray(arr)
-      ? arr.filter(m => m && typeof m === "object").map(m => {
-        const out = {};
+      ? arr.filter(m => m && typeof m === "object" && !Array.isArray(m)).map(m => {
+        const out = Object.create(null);
         for (const k of Object.keys(m)) {
-          if (k === "chat" || FORBIDDEN_KEYS.has(k.toLowerCase())) continue;
+          if (UNSAFE_OBJ_KEYS.has(k) || !MATCH_KEEP_KEYS.has(k)) continue;
           if (k === "players" && Array.isArray(m[k])) {
-            out[k] = m[k].filter(p => p && typeof p === "object").map(p => {
-              const cp = {};
-              for (const pk of Object.keys(p)) {
-                if (pk === "cfg" || FORBIDDEN_KEYS.has(pk.toLowerCase())) continue;
-                cp[pk] = sanitizeJsonVal(p[pk]);
-              }
-              return cp;
-            });
+            out[k] = m[k].filter(p => p && typeof p === "object" && !Array.isArray(p)).map(p => scrubObjByAllowlist(p, PLAYER_KEEP_KEYS));
+          } else if (k === "rk" && m[k] && typeof m[k] === "object" && !Array.isArray(m[k])) {
+            out[k] = scrubObjByAllowlist(m[k], RK_KEEP_KEYS);
           } else {
             out[k] = sanitizeJsonVal(m[k]);
           }
@@ -125,17 +154,17 @@
       })
       : [];
     const cleanProfiles = arr => Array.isArray(arr)
-      ? arr.filter(pr => pr && typeof pr === "object").map(pr => {
-        const cp = {};
+      ? arr.filter(pr => pr && typeof pr === "object" && !Array.isArray(pr)).map(pr => {
+        const cp = Object.create(null);
         for (const k of PROFILE_KEEP_KEYS) {
-          if (Object.prototype.hasOwnProperty.call(pr, k)) cp[k] = sanitizeJsonVal(pr[k]);
+          if (!UNSAFE_OBJ_KEYS.has(k) && Object.prototype.hasOwnProperty.call(pr, k)) cp[k] = sanitizeJsonVal(pr[k]);
         }
         cp.match_history = cleanMatches(pr.match_history);
         cp.favorite_matches = cleanMatches(pr.favorite_matches);
         return cp;
       })
       : [];
-    const out = {};
+    const out = Object.create(null);
     if (Object.prototype.hasOwnProperty.call(raw, "version")) out.version = sanitizeJsonVal(raw.version);
     if (Object.prototype.hasOwnProperty.call(raw, "active")) out.active = sanitizeJsonVal(raw.active);
     out.profiles = cleanProfiles(raw.profiles);
@@ -243,88 +272,64 @@
     }
     readVal(depth) {
       if (depth > 64) throw new Error("Godot Variant depth exceeded");
-      const hdr = this.u32();
-      const t = hdr & 0xffff;
-      const dbl = ((hdr >>> 16) & 1) !== 0;
+      const hdr = this.u32(), t = hdr & 0xffff, dbl = ((hdr >>> 16) & 1) !== 0;
+      const fMap = { 5: 2, 7: 4, 9: 3, 11: 6, 12: 4, 14: 4, 15: 4, 16: 6, 17: 9, 18: 12, 19: 16 };
+      const iMap = { 6: 2, 8: 4, 10: 3, 13: 4 };
       if (t === 0) return null;
       if (t === 1) return this.u32() !== 0;
       if (t === 2) return dbl ? this.i64() : this.i32();
       if (t === 3) return this.fnum(dbl);
       if (t === 4 || t === 21) return this.readStr();
-      if (t === 5) return this.readFloats(2, dbl);
-      if (t === 6) return this.readInts(2);
-      if (t === 7) return this.readFloats(4, dbl);
-      if (t === 8) return this.readInts(4);
-      if (t === 9) return this.readFloats(3, dbl);
-      if (t === 10) return this.readInts(3);
-      if (t === 11) return this.readFloats(6, dbl);
-      if (t === 12 || t === 14 || t === 15) return this.readFloats(4, dbl);
-      if (t === 13) return this.readInts(4);
-      if (t === 16) return this.readFloats(6, dbl);
-      if (t === 17) return this.readFloats(9, dbl);
-      if (t === 18) return this.readFloats(12, dbl);
-      if (t === 19) return this.readFloats(16, dbl);
+      if (fMap[t]) return this.readFloats(fMap[t], dbl);
+      if (iMap[t]) return this.readInts(iMap[t]);
       if (t === 20) return this.readFloats(4, false);
       if (t === 22) {
         const npLen = this.i32();
-        if ((npLen & 0x80000000) !== 0 || (npLen & 0x40000000) !== 0) {
-          const nc = this.validateCount(npLen & 0x3fffffff, 4);
-          const sc = this.validateCount(this.i32(), 4);
-          const abs = (this.i32() & 1) !== 0;
+        if ((npLen & 0xc0000000) !== 0) {
+          const nc = this.validateCount(npLen & 0x3fffffff, 4), sc = this.validateCount(this.i32(), 4), abs = (this.i32() & 1) !== 0;
           const names = [], subs = [];
           for (let i = 0; i < nc; i++) names.push(this.readStr());
           for (let i = 0; i < sc; i++) subs.push(this.readStr());
           return (abs ? "/" : "") + names.join("/") + (subs.length ? ":" + subs.join(":") : "");
         }
         const padded = (this.validateCount(npLen, 1) + 3) & ~3;
-        this.ensure(padded);
-        this.pos += padded;
-        return "";
+        this.ensure(padded); this.pos += padded; return "";
       }
       if (t === 23) return this.u64();
       if (t === 27) {
-        const count = this.validateCount(this.u32() & 0x7fffffff, 8);
-        const obj = {};
+        const count = this.validateCount(this.u32() & 0x7fffffff, 8), obj = Object.create(null);
         for (let i = 0; i < count; i++) {
-          const k = this.readVal(depth + 1);
+          const ks = String(this.readVal(depth + 1) ?? "");
           const v = this.readVal(depth + 1);
-          obj[k == null ? "" : String(k)] = v;
+          if (!UNSAFE_OBJ_KEYS.has(ks) && !FORBIDDEN_KEYS.has(ks.toLowerCase())) obj[ks] = v;
         }
         return obj;
       }
       if (t === 28) {
-        const count = this.validateCount(this.u32() & 0x7fffffff, 4);
-        const arr = new Array(count);
+        const count = this.validateCount(this.u32() & 0x7fffffff, 4), arr = new Array(count);
         for (let i = 0; i < count; i++) arr[i] = this.readVal(depth + 1);
         return arr;
       }
       if (t === 29) {
-        const count = this.validateCount(this.i32(), 1);
-        const padded = (count + 3) & ~3;
-        this.ensure(padded);
-        const arr = Array.from(this.buf.subarray(this.pos, this.pos + count));
-        this.pos += padded;
-        return arr;
+        const count = this.validateCount(this.i32(), 1), padded = (count + 3) & ~3;
+        this.ensure(padded); const arr = Array.from(this.buf.subarray(this.pos, this.pos + count)); this.pos += padded; return arr;
       }
       if (t === 30) return this.readInts(this.i32());
       if (t === 31) {
-        const count = this.validateCount(this.i32(), 8);
-        const arr = new Array(count);
+        const count = this.validateCount(this.i32(), 8), arr = new Array(count);
         for (let i = 0; i < count; i++) arr[i] = this.i64();
         return arr;
       }
-      if (t === 32) return this.readFloats(this.i32(), false);
-      if (t === 33) return this.readFloats(this.i32(), true);
+      if (t === 32 || t === 33) return this.readFloats(this.i32(), t === 33);
       if (t === 34) {
-        const count = this.validateCount(this.i32(), 4);
-        const arr = new Array(count);
+        const count = this.validateCount(this.i32(), 4), arr = new Array(count);
         for (let i = 0; i < count; i++) arr[i] = this.readStr();
         return arr;
       }
-      if (t === 35) return this.readFloats(this.validateCount(this.i32(), dbl ? 16 : 8) * 2, dbl);
-      if (t === 36) return this.readFloats(this.validateCount(this.i32(), dbl ? 24 : 12) * 3, dbl);
-      if (t === 37) return this.readFloats(this.validateCount(this.i32(), 16) * 4, false);
-      if (t === 38) return this.readFloats(this.validateCount(this.i32(), dbl ? 32 : 16) * 4, dbl);
+      if (t === 35 || t === 36 || t === 37 || t === 38) {
+        const stride = t === 35 ? 2 : (t === 36 ? 3 : 4), isDbl = t === 37 ? false : dbl;
+        return this.readFloats(this.validateCount(this.i32(), stride * (isDbl ? 8 : 4)) * stride, isDbl);
+      }
       throw new Error(`Unsupported Godot Variant type ${t}`);
     }
   }
@@ -334,34 +339,24 @@
     const hdr = new Uint8Array(await file.slice(0, 16).arrayBuffer());
     if (hdr[0] !== 0x47 || hdr[1] !== 0x43 || hdr[2] !== 0x50 || hdr[3] !== 0x46) throw new Error("Bad GCPF magic");
     const hdv = new DataView(hdr.buffer, hdr.byteOffset, 16);
-    const cmode = hdv.getUint32(4, true);
-    const bsize = hdv.getUint32(8, true);
-    const total = hdv.getUint32(12, true);
+    const cmode = hdv.getUint32(4, true), bsize = hdv.getUint32(8, true), total = hdv.getUint32(12, true);
     if (cmode !== 3 || bsize === 0) throw new Error(`Unsupported GCPF mode=${cmode}`);
     const bc = Math.floor(total / bsize) + 1;
     if (bc <= 0 || 16 + 4 * bc > file.size) throw new Error("Invalid GCPF block table");
 
     const csBuf = new Uint8Array(await file.slice(16, 16 + 4 * bc).arrayBuffer());
-    const csDv = new DataView(csBuf.buffer, csBuf.byteOffset, csBuf.byteLength);
-    const csizes = new Uint32Array(bc);
+    const csDv = new DataView(csBuf.buffer, csBuf.byteOffset, csBuf.byteLength), csizes = new Uint32Array(bc);
     for (let i = 0; i < bc; i++) csizes[i] = csDv.getUint32(i * 4, true);
 
-    let out = new Uint8Array(65536);
-    let have = 0;
-    let filePos = 16 + 4 * bc;
-    let winStart = filePos;
-    let winBuf = new Uint8Array(0);
-    const CHUNK = 256 * 1024;
+    let out = new Uint8Array(65536), have = 0, filePos = 16 + 4 * bc, winStart = filePos, winBuf = new Uint8Array(0);
     let pMetaEnd = -1, pSlotsEnd = -1, targetLen = -1, formatVer = 0, metaChecked = false;
-
     for (let bi = 0; bi < bc; bi++) {
       const cs = csizes[bi];
       if (cs > MAX_VBR_UNCOMP_BYTES) throw new Error("Oversized GCPF block");
       if (filePos < winStart || (filePos - winStart) + cs > winBuf.length) {
-        const readLen = Math.min(file.size - filePos, Math.max(CHUNK, cs));
+        const readLen = Math.min(file.size - filePos, Math.max(262144, cs));
         if (readLen < cs) throw new Error("Truncated GCPF block");
-        winStart = filePos;
-        winBuf = new Uint8Array(await file.slice(filePos, filePos + readLen).arrayBuffer());
+        winStart = filePos; winBuf = new Uint8Array(await file.slice(filePos, filePos + readLen).arrayBuffer());
       }
       const blk = await runStream(winBuf.subarray(filePos - winStart, filePos - winStart + cs), new DecompressionStream("gzip"));
       filePos += cs;
@@ -369,44 +364,33 @@
       if (have + blk.length > out.length) {
         let cap = out.length * 2;
         while (cap < have + blk.length) cap *= 2;
-        const grown = new Uint8Array(cap);
-        grown.set(out.subarray(0, have));
-        out = grown;
+        const grown = new Uint8Array(cap); grown.set(out.subarray(0, have)); out = grown;
       }
-      out.set(blk, have);
-      have += blk.length;
+      out.set(blk, have); have += blk.length;
 
       const odv = new DataView(out.buffer, 0, have);
       if (pMetaEnd < 0 && have >= 12) {
         if (out[0] !== 0x56 || out[1] !== 0x42 || out[2] !== 0x52 || out[3] !== 0x50) throw new Error("Bad VBRP magic");
-        formatVer = odv.getUint32(4, true);
-        pMetaEnd = 12 + odv.getUint32(8, true);
+        formatVer = odv.getUint32(4, true); pMetaEnd = 12 + odv.getUint32(8, true);
       }
       if (!metaChecked && pMetaEnd >= 0 && have >= pMetaEnd) {
         metaChecked = true;
         const meta = new GodotVarReader(out, 8, have).readVar();
         if (!meta || typeof meta !== "object" || !meta.online) return null;
       }
-      if (pSlotsEnd < 0 && pMetaEnd >= 0 && have >= pMetaEnd + 4) {
-        pSlotsEnd = pMetaEnd + 4 + odv.getUint32(pMetaEnd, true);
-      }
-      if (targetLen < 0 && pSlotsEnd >= 0 && have >= pSlotsEnd + 4) {
-        targetLen = pSlotsEnd + 4 + odv.getUint32(pSlotsEnd, true);
-      }
+      if (pSlotsEnd < 0 && pMetaEnd >= 0 && have >= pMetaEnd + 4) pSlotsEnd = pMetaEnd + 4 + odv.getUint32(pMetaEnd, true);
+      if (targetLen < 0 && pSlotsEnd >= 0 && have >= pSlotsEnd + 4) targetLen = pSlotsEnd + 4 + odv.getUint32(pSlotsEnd, true);
       if (targetLen >= 0 && have >= targetLen) break;
     }
 
     if (targetLen < 0 || have < targetLen) throw new Error("Incomplete VBRP section");
     const meta = sanitizeJsonVal(new GodotVarReader(out, 8, have).readVar()) || {};
-    const vr = new GodotVarReader(out, pMetaEnd, have);
-    const rawSlots = vr.readVar();
-    const rawEvents = vr.readVar();
+    const vr = new GodotVarReader(out, pMetaEnd, have), rawSlots = vr.readVar(), rawEvents = vr.readVar();
 
     const slots = (Array.isArray(rawSlots) ? rawSlots : []).filter(s => s && typeof s === "object").map(s => {
-      const cs = {};
+      const cs = Object.create(null);
       for (const k of Object.keys(s)) {
-        if (k === "cfg" || FORBIDDEN_KEYS.has(k.toLowerCase())) continue;
-        cs[k] = sanitizeJsonVal(s[k]);
+        if (!UNSAFE_OBJ_KEYS.has(k) && k !== "cfg" && !FORBIDDEN_KEYS.has(k.toLowerCase())) cs[k] = sanitizeJsonVal(s[k]);
       }
       return cs;
     });
@@ -414,49 +398,36 @@
     const events = [];
     for (const ev of Array.isArray(rawEvents) ? rawEvents : []) {
       if (!ev || typeof ev !== "object" || ev.k == null) continue;
-      const kind = String(ev.k);
-      const et = round4(ev.t);
-      const dd = ev.d && typeof ev.d === "object" && !Array.isArray(ev.d) ? ev.d : null;
-      if (kind === "point") {
-        events.push(sanitizeJsonVal(ev));
-      } else if (kind === "seat") {
+      const kind = String(ev.k), et = round4(ev.t), dd = ev.d && typeof ev.d === "object" && !Array.isArray(ev.d) ? ev.d : null;
+      if (kind === "point") events.push(sanitizeJsonVal(ev));
+      else if (kind === "seat") {
         const ce = { t: et, k: "seat" };
         if (dd) {
-          const cd = {};
+          const cd = Object.create(null);
           for (const dk of Object.keys(dd)) {
-            if (dk === "cfg" || FORBIDDEN_KEYS.has(dk.toLowerCase())) continue;
-            cd[dk] = sanitizeJsonVal(dd[dk]);
+            if (!UNSAFE_OBJ_KEYS.has(dk) && dk !== "cfg" && !FORBIDDEN_KEYS.has(dk.toLowerCase())) cd[dk] = sanitizeJsonVal(dd[dk]);
           }
           ce.d = cd;
         }
         events.push(ce);
       } else if (kind === "combo") {
         const cd = {};
-        if (dd) {
-          if ("s" in dd) cd.s = sanitizeJsonVal(dd.s);
-          if ("n" in dd) cd.n = sanitizeJsonVal(dd.n);
-          if ("f" in dd) cd.f = sanitizeJsonVal(dd.f);
-        }
+        if (dd) { ["s", "n", "f"].forEach(k => { if (k in dd) cd[k] = sanitizeJsonVal(dd[k]); }); }
         events.push({ t: et, k: "combo", d: cd });
       } else if (kind === "burst") {
         const cd = {};
         if (dd) {
           if ("s" in dd) cd.s = numVal(dd.s);
-          if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]);
-          else if ("vy" in dd) cd.vy = numVal(dd.vy);
+          if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]); else if ("vy" in dd) cd.vy = numVal(dd.vy);
         }
         events.push({ t: et, k: "burst", d: cd });
-      } else if (PRESENCE_KINDS.has(kind)) {
-        events.push({ t: et, k: kind });
-      } else if (kind === "float") {
-        if (!dd || String(dd.t || "") !== "block broken!") continue;
+      } else if (PRESENCE_KINDS.has(kind)) events.push({ t: et, k: kind });
+      else if (kind === "float" && dd && String(dd.t || "") === "block broken!") {
         const cd = { t: "block broken!" };
         if ("s" in dd) cd.s = sanitizeJsonVal(dd.s);
         events.push({ t: et, k: "float", d: cd });
-      } else if (kind === "sfx") {
-        const sn = dd ? String(dd.n || "") : "";
-        if (!PBP_SFX.has(sn)) continue;
-        const cd = { n: sn };
+      } else if (kind === "sfx" && dd && PBP_SFX.has(String(dd.n || ""))) {
+        const sn = String(dd.n), cd = { n: sn };
         if (sn === "spike" && "db" in dd) cd.db = numVal(dd.db);
         events.push({ t: et, k: "sfx", d: cd });
       }
@@ -467,8 +438,7 @@
   }
 
   async function buildZipBytes(entries) {
-    const localParts = [];
-    const cdParts = [];
+    const localParts = [], cdParts = [];
     let offset = 0;
     for (const ent of entries) {
       const nameBytes = utf8Enc.encode(ent.name);
@@ -476,46 +446,22 @@
       const compBytes = await runStream(rawBytes, new CompressionStream("deflate-raw"));
       const crc = crc32(rawBytes);
 
-      const lf = new Uint8Array(30 + nameBytes.length);
-      const ldv = new DataView(lf.buffer);
-      ldv.setUint32(0, 0x04034b50, true);
-      ldv.setUint16(4, 20, true);
-      ldv.setUint16(6, 0x0800, true);
-      ldv.setUint16(8, 8, true);
-      ldv.setUint32(14, crc, true);
-      ldv.setUint32(18, compBytes.length, true);
-      ldv.setUint32(22, rawBytes.length, true);
-      ldv.setUint16(26, nameBytes.length, true);
-      lf.set(nameBytes, 30);
+      const lf = new Uint8Array(30 + nameBytes.length), ldv = new DataView(lf.buffer);
+      ldv.setUint32(0, 0x04034b50, true); ldv.setUint16(4, 20, true); ldv.setUint16(6, 0x0800, true); ldv.setUint16(8, 8, true);
+      ldv.setUint32(14, crc, true); ldv.setUint32(18, compBytes.length, true); ldv.setUint32(22, rawBytes.length, true);
+      ldv.setUint16(26, nameBytes.length, true); lf.set(nameBytes, 30);
 
-      const cd = new Uint8Array(46 + nameBytes.length);
-      const cdv = new DataView(cd.buffer);
-      cdv.setUint32(0, 0x02014b50, true);
-      cdv.setUint16(4, 20, true);
-      cdv.setUint16(6, 20, true);
-      cdv.setUint16(8, 0x0800, true);
-      cdv.setUint16(10, 8, true);
-      cdv.setUint32(16, crc, true);
-      cdv.setUint32(20, compBytes.length, true);
-      cdv.setUint32(24, rawBytes.length, true);
-      cdv.setUint16(28, nameBytes.length, true);
-      cdv.setUint32(42, offset, true);
+      const cd = new Uint8Array(46 + nameBytes.length), cdv = new DataView(cd.buffer);
+      cdv.setUint32(0, 0x02014b50, true); cdv.setUint16(4, 20, true); cdv.setUint16(6, 20, true); cdv.setUint16(8, 0x0800, true);
+      cdv.setUint16(10, 8, true); cdv.setUint32(16, crc, true); cdv.setUint32(20, compBytes.length, true);
+      cdv.setUint32(24, rawBytes.length, true); cdv.setUint16(28, nameBytes.length, true); cdv.setUint32(42, offset, true);
       cd.set(nameBytes, 46);
 
-      localParts.push(lf, compBytes);
-      cdParts.push(cd);
-      offset += lf.length + compBytes.length;
+      localParts.push(lf, compBytes); cdParts.push(cd); offset += lf.length + compBytes.length;
     }
-
-    const cdSize = cdParts.reduce((a, b) => a + b.length, 0);
-    const eocd = new Uint8Array(22);
-    const edv = new DataView(eocd.buffer);
-    edv.setUint32(0, 0x06054b50, true);
-    edv.setUint16(8, entries.length, true);
-    edv.setUint16(10, entries.length, true);
-    edv.setUint32(12, cdSize, true);
-    edv.setUint32(16, offset, true);
-
+    const cdSize = cdParts.reduce((a, b) => a + b.length, 0), eocd = new Uint8Array(22), edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true); edv.setUint16(8, entries.length, true); edv.setUint16(10, entries.length, true);
+    edv.setUint32(12, cdSize, true); edv.setUint32(16, offset, true);
     const out = new Uint8Array(offset + cdSize + 22);
     let pos = 0;
     for (const p of localParts) { out.set(p, pos); pos += p.length; }
@@ -524,7 +470,74 @@
     return out;
   }
 
+  function isAllowedZipEntry(rawName, uncompSize) {
+    if (!rawName || rawName.length > 200 || /[\x00-\x1f]/.test(rawName)) return null;
+    const norm = rawName.replace(/\\/g, "/");
+    if (norm.startsWith("/")) return null;
+    const parts = norm.split("/");
+    if (parts.some(p => p === "..")) return null;
+    if (norm.endsWith("/")) {
+      if (uncompSize !== 0) return null;
+      return /^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays)\/$/.test(norm) ? { norm, kind: "dir" } : null;
+    }
+    if (parts.some(p => !p)) return null;
+    if (norm === "manifest.json") return { norm, kind: "manifest" };
+    if (norm === "replays/vbr_replays.json") return { norm, kind: "replays" };
+    if (/^data\/(?:flagged\/)?profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
+    if (/^save_backups\/(?:[^/]+\/)*profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
+    return null;
+  }
+
+  function validateRawZipBytes(bytes) {
+    const fail = msg => ({ ok: false, error: msg });
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 22) return fail("Invalid ZIP archive.");
+    if (bytes.byteLength > MAX_UPLOAD_BYTES) return fail("ZIP exceeds the 15 MB upload limit.");
+    if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) return fail("Selected file is not a valid ZIP archive.");
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocdOffset = -1;
+    for (let i = bytes.byteLength - 22, minOff = Math.max(0, bytes.byteLength - 65557); i >= minOff; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50 && i + 22 + dv.getUint16(i + 20, true) === bytes.byteLength) { eocdOffset = i; break; }
+    }
+    if (eocdOffset < 0) return fail("Corrupt ZIP (missing end-of-central-directory).");
+    const diskNo = dv.getUint16(eocdOffset + 4, true), cdDisk = dv.getUint16(eocdOffset + 6, true);
+    const diskEntries = dv.getUint16(eocdOffset + 8, true), totalEntries = dv.getUint16(eocdOffset + 10, true);
+    const cdSize = dv.getUint32(eocdOffset + 12, true), cdOffset = dv.getUint32(eocdOffset + 16, true);
+    if (diskNo !== 0 || cdDisk !== 0 || diskEntries !== totalEntries || totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return fail("Unsupported multi-disk or ZIP64 archive.");
+    if (totalEntries === 0 || totalEntries > MAX_ZIP_ENTRIES) return fail(`ZIP entry count must be 1-${MAX_ZIP_ENTRIES}.`);
+    if (cdOffset + cdSize > eocdOffset) return fail("Corrupt ZIP central directory bounds.");
+
+    const seen = new Set();
+    let pos = cdOffset, cdEnd = cdOffset + cdSize, totalUncomp = 0, hasManifest = false, hasData = false;
+    for (let i = 0; i < totalEntries; i++) {
+      if (pos + 46 > cdEnd || dv.getUint32(pos, true) !== 0x02014b50) return fail("Corrupt ZIP central directory entry.");
+      const flags = dv.getUint16(pos + 8, true), method = dv.getUint16(pos + 10, true);
+      if ((flags & 1) !== 0) return fail("Encrypted ZIP entries are not allowed.");
+      const compSize = dv.getUint32(pos + 20, true), uncompSize = dv.getUint32(pos + 24, true);
+      const nameLen = dv.getUint16(pos + 28, true), extraLen = dv.getUint16(pos + 30, true), commentLen = dv.getUint16(pos + 32, true), localOff = dv.getUint32(pos + 42, true);
+      if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) return fail("Truncated ZIP entry header.");
+      let rawName;
+      try { rawName = utf8Dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen)); } catch (_) { return fail("Invalid UTF-8 ZIP entry name."); }
+      const allowed = isAllowedZipEntry(rawName, uncompSize);
+      if (!allowed) return fail(`ZIP contains disallowed file "${rawName.slice(0, 60)}". Use the collector script or folder upload.`);
+      if (seen.has(allowed.norm)) return fail(`Duplicate ZIP entry: ${allowed.norm}`);
+      seen.add(allowed.norm);
+      if (allowed.kind !== "dir" && ((method !== 0 && method !== 8) || (method === 0 && compSize !== uncompSize))) {
+        return fail(`Invalid ZIP entry compression/size for ${allowed.norm}`);
+      }
+      totalUncomp += uncompSize;
+      if (totalUncomp > MAX_UNCOMP_ZIP_BYTES) return fail("ZIP uncompressed size exceeds safety limit.");
+      if (localOff + 30 > cdOffset) return fail("Invalid ZIP local header offset.");
+      if (allowed.kind === "manifest") hasManifest = true; else if (allowed.kind === "profile" || allowed.kind === "replays") hasData = true;
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    if (pos !== cdEnd) return fail("ZIP central directory size mismatch.");
+    if (!hasManifest) return fail("Missing manifest.json in ZIP. Use the collector script or folder upload.");
+    if (!hasData) return fail("ZIP contains no profiles or replays.");
+    return { ok: true, entries: seen.size };
+  }
+
   async function buildBundleFromFiles(items, onProgress) {
+    checkBrowserUploadCaps();
     const picked = [];
     for (const it of items) {
       const file = it.file || it;
@@ -548,43 +561,33 @@
     let primaryRoot = null;
     const fallbackRoots = [];
 
-    for (const item of profItems) {
-      counts.profiles_scanned++;
+    const addProfileItem = async (item, isBackup) => {
+      if (isBackup) counts.save_backups_scanned++; else counts.profiles_scanned++;
       try {
         const rawText = utf8Dec.decode(new Uint8Array(await item.file.arrayBuffer()));
         const root = JSON.parse(rawText);
-        if (item.zipPath === "data/profiles.json") primaryRoot = root;
-        else fallbackRoots.push(root);
-        const { cleaned } = scrubProfileRoot(root);
+        if (!isBackup) {
+          if (item.zipPath === "data/profiles.json") primaryRoot = root;
+          else fallbackRoots.push(root);
+        }
+        const { cleaned, matchCount } = scrubProfileRoot(root);
+        if (isBackup && matchCount === 0) { counts.save_backups_deduped++; return; }
         const bytes = utf8Enc.encode(JSON.stringify(cleaned));
         const h = await sha256Hex(bytes);
-        if (seenHashes.has(h) || seenZipPaths.has(item.zipPath)) { counts.profiles_deduped++; continue; }
+        if (seenHashes.has(h) || seenZipPaths.has(item.zipPath)) {
+          if (isBackup) counts.save_backups_deduped++; else counts.profiles_deduped++;
+          return;
+        }
         seenHashes.add(h);
         seenZipPaths.add(item.zipPath);
         zipEntries.push({ name: item.zipPath, data: bytes });
-        counts.profiles_saved++;
+        if (isBackup) counts.save_backups_saved++; else counts.profiles_saved++;
       } catch (e) {
-        errors.push(`profiles (${item.zipPath}): ${e.message || e}`);
+        errors.push(`${isBackup ? "save_backup" : "profiles"} (${item.zipPath}): ${e.message || e}`);
       }
-    }
-
-    for (const item of bakItems) {
-      counts.save_backups_scanned++;
-      try {
-        const rawText = utf8Dec.decode(new Uint8Array(await item.file.arrayBuffer()));
-        const { cleaned, matchCount } = scrubProfileRoot(JSON.parse(rawText));
-        if (matchCount === 0) { counts.save_backups_deduped++; continue; }
-        const bytes = utf8Enc.encode(JSON.stringify(cleaned));
-        const h = await sha256Hex(bytes);
-        if (seenHashes.has(h) || seenZipPaths.has(item.zipPath)) { counts.save_backups_deduped++; continue; }
-        seenHashes.add(h);
-        seenZipPaths.add(item.zipPath);
-        zipEntries.push({ name: item.zipPath, data: bytes });
-        counts.save_backups_saved++;
-      } catch (e) {
-        errors.push(`save_backup (${item.zipPath}): ${e.message || e}`);
-      }
-    }
+    };
+    for (const item of profItems) await addProfileItem(item, false);
+    for (const item of bakItems) await addProfileItem(item, true);
 
     const vbrSummaries = [];
     for (let i = 0; i < vbrItems.length; i++) {
@@ -636,7 +639,10 @@
   }
 
   if (typeof document === "undefined") {
-    globalThis.__jvbUploadApi = { buildBundleFromFiles, parseVbrFile, scrubProfileRoot, buildZipBytes, normalizeRelPath };
+    globalThis.__jvbUploadApi = {
+      buildBundleFromFiles, parseVbrFile, scrubProfileRoot, buildZipBytes, normalizeRelPath,
+      validateRawZipBytes, GodotVarReader, MATCH_KEEP_KEYS, PLAYER_KEEP_KEYS, RK_KEEP_KEYS
+    };
     return;
   }
 
@@ -694,12 +700,23 @@
       </div>
       <p class="muted prose">Copy the path above, paste it into the folder dialog, and confirm. Your browser may warn about reading the whole folder, but only scrubbed match histories and replay contacts are read locally and uploaded.</p>
       <p class="muted prose">Each upload only contains your last ~75 matches of replay data because Just Volleyball automatically clears older <code>.vbr</code> replays. Uploading periodically helps keep your history complete.</p>
+      <details class="upload-alt" style="border-top:none;padding-top:2px;">
+        <summary>Steam Deck / Proton folder path</summary>
+        <div class="upload-path-row" style="margin-top:6px;">
+          <code class="upload-path-code">${DECK_FOLDER_PATH}</code>
+          <button id="upload-copy-deck-path" type="button" class="btn btn-sm">Copy path</button>
+        </div>
+      </details>
     </div>
     <label id="upload-folder-drop" class="upload-drop" for="upload-folder">
       <input id="upload-folder" type="file" webkitdirectory multiple />
       <span><strong>Open <code>volleyball</code> folder</strong> or drop it here</span>
       <span class="muted">No chat logs, Steam tokens, settings, or 3D pose frames leave your PC.</span>
     </label>
+    <div id="upload-progress-row" class="upload-actions hidden">
+      <div class="upload-progress-wrap" style="flex:1;"><div id="upload-progress-bar" class="upload-progress-bar" style="width:0%;"></div></div>
+      <button id="upload-cancel-btn" type="button" class="btn btn-sm">Cancel</button>
+    </div>
     <div id="upload-status" class="upload-status hidden" aria-live="polite"></div>
     ${renderRecentUploadsHtml()}
     <details class="upload-alt">
@@ -707,7 +724,7 @@
       <div class="upload-alt-body">
         <div class="between" style="gap:10px;flex-wrap:wrap;">
           <span class="muted">Runs locally on Windows and builds <code>JustVolleyball_Data_*.zip</code> (includes Documents save backups).</span>
-          <a class="btn btn-sm" href="${COLLECTOR_URL}" download="collect_just_volleyball_data.bat" target="_blank" rel="noopener noreferrer">Download .bat</a>
+          <a class="btn btn-sm" href="${COLLECTOR_URL}" download="collect_just_volleyball_data.bat">Download .bat</a>
         </div>
         <div class="between" style="gap:8px;flex-wrap:wrap;">
           <input id="upload-zip-file" type="file" accept=".zip,application/zip" style="max-width:260px;font-size:var(--text-sm);" />
@@ -716,170 +733,180 @@
       </div>
     </details>`;
 
-  const copyBtn = document.getElementById("upload-copy-path");
-  const folderDrop = document.getElementById("upload-folder-drop");
-  const folderInput = document.getElementById("upload-folder");
-  const zipInput = document.getElementById("upload-zip-file");
-  const zipSubmit = document.getElementById("upload-zip-submit");
-  const statusEl = document.getElementById("upload-status");
-  let busy = false;
-  let copyTimer = null;
+  const copyBtn = document.getElementById("upload-copy-path"), copyDeckBtn = document.getElementById("upload-copy-deck-path");
+  const folderDrop = document.getElementById("upload-folder-drop"), folderInput = document.getElementById("upload-folder");
+  const zipInput = document.getElementById("upload-zip-file"), zipSubmit = document.getElementById("upload-zip-submit");
+  const statusEl = document.getElementById("upload-status"), progressWrap = document.getElementById("upload-progress-row");
+  const progressBar = document.getElementById("upload-progress-bar"), cancelBtn = document.getElementById("upload-cancel-btn");
+  let busy = false, activeXhr = null, cachedBundle = null, dragDepth = 0;
 
-  const setStatus = (msg, kind = "") => {
-    statusEl.textContent = msg;
+  const setProgress = (pct, active) => {
+    if (!progressWrap || !progressBar) return;
+    progressWrap.classList.toggle("hidden", !active);
+    progressBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    if (cancelBtn) cancelBtn.disabled = !activeXhr;
+  };
+  const setStatus = (msg, kind = "", retryFn = null) => {
     statusEl.className = `upload-status${kind ? ` is-${kind}` : ""}${msg ? "" : " hidden"}`;
+    if (!msg) { statusEl.textContent = ""; return; }
+    if (retryFn) {
+      statusEl.innerHTML = `<span>${escHtml(msg)}</span> <button type="button" class="btn btn-sm" id="upload-retry-btn" style="margin-left:8px;">Retry upload</button>`;
+      const rb = document.getElementById("upload-retry-btn");
+      if (rb) rb.addEventListener("click", retryFn);
+    } else statusEl.textContent = msg;
   };
 
-  async function postBundle(payload, label) {
+  function postBundle(payload, label, clearZipOnOk = false) {
+    cachedBundle = { payload, label, clearZipOnOk };
     setStatus(`Uploading ${label}...`);
-    const res = await fetch(UPLOAD_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/zip" },
-      body: payload
+    setProgress(0, true);
+    return new Promise(resolve => {
+      const xhr = new XMLHttpRequest();
+      activeXhr = xhr;
+      if (cancelBtn) cancelBtn.disabled = false;
+      xhr.open("POST", UPLOAD_ENDPOINT, true);
+      xhr.timeout = 60000;
+      xhr.setRequestHeader("Content-Type", "application/zip");
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable && e.total > 0) {
+          const pct = Math.round((100 * e.loaded) / e.total);
+          setProgress(pct, true); setStatus(`Uploading ${label}... ${pct}%`);
+        }
+      };
+      const retry = () => {
+        if (busy || !cachedBundle) return;
+        busy = true; zipSubmit.disabled = true;
+        postBundle(cachedBundle.payload, cachedBundle.label, cachedBundle.clearZipOnOk).finally(() => {
+          busy = false; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]);
+        });
+      };
+      const failXhr = msg => () => { activeXhr = null; setProgress(0, false); setStatus(msg, "err", retry); resolve(); };
+      xhr.onload = () => {
+        activeXhr = null; setProgress(100, false);
+        let body = {};
+        try { body = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          cachedBundle = null;
+          if (clearZipOnOk) zipInput.value = "";
+          if (body.duplicate) setStatus("This exact bundle was already uploaded. No new data to add.", "ok");
+          else {
+            const rebuildNote = body.rebuild_triggered ? "A site rebuild has been triggered (usually live in ~2 minutes)." : "The site rebuilds automatically every 4 hours.";
+            setStatus(`Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). ${rebuildNote}`, "ok");
+          }
+        } else setStatus(body.error || `Upload failed (${xhr.status}).`, "err", retry);
+        resolve();
+      };
+      xhr.onerror = failXhr("Network error while uploading.");
+      xhr.ontimeout = failXhr("Upload timed out after 60s.");
+      xhr.onabort = failXhr("Upload cancelled.");
+      xhr.send(payload);
     });
-    let body = {};
-    try { body = await res.json(); } catch (_) {}
-    if (res.ok && body.duplicate) {
-      setStatus("This exact bundle was already uploaded. No new data to add.", "ok");
-    } else if (res.ok) {
-      const rebuildNote = body.rebuild_triggered
-        ? "A site rebuild has been triggered (usually live in ~2 minutes)."
-        : "The site rebuilds automatically every 4 hours.";
-      setStatus(
-        `Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). ${rebuildNote}`,
-        "ok"
-      );
-    } else {
-      setStatus(body.error || `Upload failed (${res.status}).`, "err");
-    }
   }
+  if (cancelBtn) cancelBtn.addEventListener("click", () => { if (activeXhr) activeXhr.abort(); });
 
   async function runUploadFolder(items) {
     if (busy || !items.length) return;
-    busy = true;
-    zipSubmit.disabled = true;
+    busy = true; cachedBundle = null; zipSubmit.disabled = true;
     try {
-      setStatus("Scanning folder...");
+      checkBrowserUploadCaps(); setStatus("Scanning folder...");
       const { zipBytes, manifest } = await buildBundleFromFiles(items, msg => setStatus(msg));
-      await postBundle(zipBytes, `${manifest.player_name}'s bundle (${(zipBytes.byteLength / 1024).toFixed(0)} KB)`);
-    } catch (e) {
-      setStatus(e && e.message ? e.message : "Failed to process folder.", "err");
-    } finally {
-      busy = false;
-      folderInput.value = "";
-      zipSubmit.disabled = !(zipInput.files && zipInput.files[0]);
-    }
+      await postBundle(zipBytes, `${manifest.player_name}'s bundle (${(zipBytes.byteLength / 1024).toFixed(0)} KB)`, false);
+    } catch (e) { setStatus(e && e.message ? e.message : "Failed to process folder.", "err"); }
+    finally { busy = false; folderInput.value = ""; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]); }
   }
 
   async function runUploadZip(file) {
     if (busy || !file) return;
     if (!/\.zip$/i.test(file.name)) { setStatus("Please select a .zip bundle.", "err"); return; }
-    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
-      setStatus(file.size <= 0 ? "Selected .zip file is empty." : "Selected .zip exceeds the 15 MB limit.", "err");
-      return;
-    }
-    busy = true;
-    zipSubmit.disabled = true;
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) { setStatus(file.size <= 0 ? "Selected .zip file is empty." : "Selected .zip exceeds the 15 MB limit.", "err"); return; }
+    busy = true; cachedBundle = null; zipSubmit.disabled = true;
     try {
-      await postBundle(file, file.name);
-      zipInput.value = "";
-    } catch (_) {
-      setStatus("Network error while uploading. Please try again.", "err");
-    } finally {
-      busy = false;
-      zipSubmit.disabled = !(zipInput.files && zipInput.files[0]);
-    }
+      const bytes = new Uint8Array(await file.arrayBuffer()), check = validateRawZipBytes(bytes);
+      if (!check.ok) { setStatus(check.error, "err"); return; }
+      await postBundle(bytes, file.name, true);
+    } catch (e) { setStatus(e && e.message ? e.message : "Failed to inspect .zip archive.", "err"); }
+    finally { busy = false; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]); }
   }
 
   async function walkEntry(entry, prefix, mode, out) {
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isFile) {
-      if (classifyBundleRelPath(normalizeRelPath(rel))) {
-        const file = await new Promise((res, rej) => entry.file(res, rej));
-        out.push({ file, relPath: rel });
+    try {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isFile) {
+        if (classifyBundleRelPath(normalizeRelPath(rel))) {
+          const file = await new Promise((res, rej) => entry.file(res, rej));
+          out.push({ file, relPath: rel });
+        }
+        return;
       }
-      return;
+      if (!entry.isDirectory) return;
+      const low = entry.name.toLowerCase();
+      if (SKIP_DIRS.has(low)) return;
+      let nextMode = null;
+      if (mode === "top" || mode === "volleyball") {
+        if (low === "data") nextMode = "data";
+        else if (low === "replays") nextMode = "replays";
+        else if (low === "save backups" || low === "save_backups") nextMode = "save_backups";
+        else if (mode === "top" || low === "volleyball") nextMode = "volleyball";
+      } else if (mode === "data" && low === "flagged") nextMode = "flagged";
+      else if (mode === "save_backups") nextMode = "save_backups";
+      if (!nextMode) return;
+      const reader = entry.createReader(), children = [];
+      while (true) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        children.push(...batch);
+      }
+      for (const ch of children) await walkEntry(ch, rel, nextMode, out);
+    } catch (err) {
+      throw new Error(`Failed reading "${entry && entry.name ? entry.name : "folder"}": ${err && err.message ? err.message : err}`);
     }
-    if (!entry.isDirectory) return;
-    const low = entry.name.toLowerCase();
-    if (SKIP_DIRS.has(low)) return;
-
-    let nextMode = null;
-    if (mode === "top") {
-      if (low === "data") nextMode = "data";
-      else if (low === "replays") nextMode = "replays";
-      else if (low === "save backups" || low === "save_backups") nextMode = "save_backups";
-      else nextMode = "volleyball";
-    } else if (mode === "volleyball") {
-      if (low === "volleyball") nextMode = "volleyball";
-      else if (low === "data") nextMode = "data";
-      else if (low === "replays") nextMode = "replays";
-      else if (low === "save backups" || low === "save_backups") nextMode = "save_backups";
-    } else if (mode === "data" && low === "flagged") {
-      nextMode = "flagged";
-    } else if (mode === "save_backups") {
-      nextMode = "save_backups";
-    }
-    if (!nextMode) return;
-
-    const reader = entry.createReader();
-    const children = [];
-    while (true) {
-      const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-      if (!batch.length) break;
-      children.push(...batch);
-    }
-    for (const ch of children) await walkEntry(ch, rel, nextMode, out);
   }
 
-  copyBtn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(WIN_FOLDER_PATH);
-    } catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = WIN_FOLDER_PATH;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
-    copyBtn.textContent = "Copied";
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copyBtn.textContent = "Copy path"; }, 2000);
-  });
+  copyBtn.addEventListener("click", () => copyText(WIN_FOLDER_PATH, copyBtn, null, "Copied"));
+  if (copyDeckBtn) copyDeckBtn.addEventListener("click", () => copyText(DECK_FOLDER_PATH, copyDeckBtn, null, "Copied"));
 
   folderInput.addEventListener("change", () => {
     const files = folderInput.files ? Array.from(folderInput.files) : [];
     if (files.length) runUploadFolder(files);
   });
 
-  ["dragenter", "dragover"].forEach(ev => folderDrop.addEventListener(ev, e => {
+  folderDrop.addEventListener("dragenter", e => {
     e.preventDefault();
+    dragDepth++;
     folderDrop.classList.add("is-dragover");
-  }));
-  ["dragleave", "drop"].forEach(ev => folderDrop.addEventListener(ev, e => {
+  });
+  folderDrop.addEventListener("dragover", e => { e.preventDefault(); });
+  folderDrop.addEventListener("dragleave", e => {
     e.preventDefault();
-    folderDrop.classList.remove("is-dragover");
-  }));
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) folderDrop.classList.remove("is-dragover");
+  });
   folderDrop.addEventListener("drop", async e => {
+    e.preventDefault();
+    dragDepth = 0;
+    folderDrop.classList.remove("is-dragover");
     if (busy) return;
-    const rawItems = e.dataTransfer && e.dataTransfer.items
-      ? Array.from(e.dataTransfer.items).map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null).filter(Boolean)
-      : [];
-    if (rawItems.length) {
-      if (rawItems.length === 1 && rawItems[0].isFile && /\.zip$/i.test(rawItems[0].name)) {
-        const file = await new Promise((res, rej) => rawItems[0].file(res, rej));
-        return runUploadZip(file);
+    try {
+      const rawItems = e.dataTransfer && e.dataTransfer.items
+        ? Array.from(e.dataTransfer.items).map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null).filter(Boolean)
+        : [];
+      if (rawItems.length) {
+        if (rawItems.length === 1 && rawItems[0].isFile && /\.zip$/i.test(rawItems[0].name)) {
+          const file = await new Promise((res, rej) => rawItems[0].file(res, rej));
+          return runUploadZip(file);
+        }
+        const collected = [];
+        for (const ent of rawItems) await walkEntry(ent, "", "top", collected);
+        if (collected.length) return runUploadFolder(collected);
+        setStatus("No Just Volleyball profiles or online replays were found in the dropped items.", "err");
+        return;
       }
-      const collected = [];
-      for (const ent of rawItems) await walkEntry(ent, "", "top", collected);
-      if (collected.length) return runUploadFolder(collected);
-      setStatus("No Just Volleyball profiles or online replays were found in the dropped items.", "err");
-      return;
+      const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length === 1 && /\.zip$/i.test(files[0].name)) return runUploadZip(files[0]);
+      if (files.length) return runUploadFolder(files);
+    } catch (err) {
+      setStatus(err && err.message ? err.message : "Failed to read dropped folder.", "err");
     }
-    const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
-    if (files.length === 1 && /\.zip$/i.test(files[0].name)) return runUploadZip(files[0]);
-    if (files.length) return runUploadFolder(files);
   });
 
   zipInput.addEventListener("change", () => {
@@ -888,12 +915,18 @@
   });
   zipSubmit.addEventListener("click", () => runUploadZip(zipInput.files && zipInput.files[0]));
 
+  const closeUploadBtn = document.getElementById("close-upload");
+  function requestCloseUploadModal() {
+    if (busy && !window.confirm("An upload or folder scan is still in progress. Cancel and close?")) return;
+    if (activeXhr) { try { activeXhr.abort(); } catch (_) {} activeXhr = null; }
+    closeModal(uploadModal);
+  }
   document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
-    btn.addEventListener("click", () => uploadModal.classList.remove("hidden"));
+    btn.addEventListener("click", () => openModal(uploadModal, copyBtn || folderDrop));
   });
-  document.getElementById("close-upload").addEventListener("click", () => uploadModal.classList.add("hidden"));
-  uploadModal.addEventListener("click", e => { if (e.target === uploadModal) uploadModal.classList.add("hidden"); });
+  if (closeUploadBtn) closeUploadBtn.addEventListener("click", requestCloseUploadModal);
+  uploadModal.addEventListener("click", e => { if (e.target === uploadModal) requestCloseUploadModal(); });
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && !uploadModal.classList.contains("hidden")) uploadModal.classList.add("hidden");
+    if (e.key === "Escape" && !uploadModal.classList.contains("hidden")) requestCloseUploadModal();
   });
 })();

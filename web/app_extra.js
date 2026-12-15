@@ -20,6 +20,19 @@
     return IS_SPLIT_DATA ? (MATCH_CACHE.get(mi) || null) : ((SITE_DATA.matches && SITE_DATA.matches[mi]) || null);
   }
 
+  function _unwrapBucket(bucket) {
+    const expectedVer = (SITE_DATA.meta && SITE_DATA.meta.data_ver) || (typeof DATA_VER === "string" ? DATA_VER : "");
+    if (bucket && typeof bucket.ver === "string" && expectedVer && bucket.ver !== expectedVer) {
+      showDataSkewBanner();
+      throw new Error("Site updated; please reload page");
+    }
+    const raw = bucket && typeof bucket.ver === "string" && bucket.items ? bucket.items : bucket;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Invalid bucket payload");
+    }
+    return raw;
+  }
+
   function ensurePlayerData(mmrIdx) {
     if (!IS_SPLIT_DATA) return Promise.resolve(mmrPlayers[mmrIdx] || null);
     if (mmrIdx < 0 || mmrIdx >= mmrPlayers.length) return Promise.resolve(null);
@@ -30,11 +43,9 @@
     let p = _pBucketCache.get(b);
     if (!p) {
       const url = `data/players/b_${String(b).padStart(2, "0")}.json${_dataQs()}`;
-      p = fetch(url).then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-        return res.json();
-      }).then(bucket => {
-        for (const [k, entry] of Object.entries(bucket)) {
+      p = fetchJsonWithTimeout(url, 15000).then(bucket => {
+        const raw = _unwrapBucket(bucket);
+        for (const [k, entry] of Object.entries(raw)) {
           const pi = Number(k);
           const pl = mmrPlayers[pi];
           if (!pl) continue;
@@ -55,7 +66,7 @@
             mmrPlayers[pi]._perf = new Map();
           }
         }
-        return bucket;
+        return raw;
       }).catch(err => {
         _pBucketCache.delete(b);
         throw err;
@@ -69,7 +80,7 @@
     if (!IS_SPLIT_DATA) {
       return Promise.resolve({ m: getMatchByIdx(matchIdx), grades: MATCH_GRADES[String(matchIdx)] ?? null });
     }
-    if (MATCH_CACHE.has(matchIdx) && Object.prototype.hasOwnProperty.call(MATCH_GRADES, String(matchIdx))) {
+    if (MATCH_CACHE.has(matchIdx) && hasOwn(MATCH_GRADES, String(matchIdx))) {
       return Promise.resolve({ m: MATCH_CACHE.get(matchIdx), grades: MATCH_GRADES[String(matchIdx)] });
     }
     const nBuckets = (SITE_DATA.meta && SITE_DATA.meta.match_buckets) || 32;
@@ -77,16 +88,14 @@
     let p = _mBucketCache.get(b);
     if (!p) {
       const url = `data/matches/b_${String(b).padStart(2, "0")}.json${_dataQs()}`;
-      p = fetch(url).then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-        return res.json();
-      }).then(bucket => {
-        for (const [k, entry] of Object.entries(bucket)) {
+      p = fetchJsonWithTimeout(url, 15000).then(bucket => {
+        const raw = _unwrapBucket(bucket);
+        for (const [k, entry] of Object.entries(raw)) {
           const mi = Number(k);
           if (entry && entry.m) MATCH_CACHE.set(mi, entry.m);
           MATCH_GRADES[String(mi)] = entry ? (entry.grades ?? null) : null;
         }
-        return bucket;
+        return raw;
       }).catch(err => {
         _mBucketCache.delete(b);
         throw err;
@@ -94,7 +103,7 @@
       _mBucketCache.set(b, p);
     }
     return p.then(() => {
-      if (!Object.prototype.hasOwnProperty.call(MATCH_GRADES, String(matchIdx))) {
+      if (!hasOwn(MATCH_GRADES, String(matchIdx))) {
         MATCH_GRADES[String(matchIdx)] = null;
       }
       return { m: MATCH_CACHE.get(matchIdx) || null, grades: MATCH_GRADES[String(matchIdx)] };
@@ -154,17 +163,21 @@
     const mVal = document.getElementById("r-spec-m-val");
     if (mSld) mSld.value = String(mS);
     if (mVal) mVal.textContent = String(mS);
-    const rows = isSrv ? specServers : specBlockers;
-    if (!rows.length) return;
+    const srcRows = isSrv ? specServers : specBlockers;
+    if (!srcRows.length) return;
     const sig = isSrv ? (sm.srv_sigma || 20) : (sm.blk_sigma || 30);
     const lowMin = isSrv ? 60 : 35;
 
-    rows.forEach(p => {
-      p.eff_all = (100 * p.sum_d) / Math.max(1, p.n + mS);
-      p.eff = state.specRecent ? p.rec_eff : p.eff_all;
-      p.se = sig / Math.sqrt(Math.max(1, (state.specRecent ? Math.max(0, p.rec_n) : p.n) + mS));
-      p.per_r = p.n / Math.max(1, p.rallies);
-      p.low_conf = !p.qualified || (state.specRecent ? p.rec_n < 15 : p.n < lowMin);
+    const rows = srcRows.map(p => {
+      const eff_all = (100 * p.sum_d) / Math.max(1, p.n + mS);
+      return {
+        ...p,
+        eff_all,
+        eff: state.specRecent ? p.rec_eff : eff_all,
+        se: sig / Math.sqrt(Math.max(1, (state.specRecent ? Math.max(0, p.rec_n) : p.n) + mS)),
+        per_r: p.n / Math.max(1, p.rallies),
+        low_conf: !p.qualified || (state.specRecent ? p.rec_n < 15 : p.n < lowMin)
+      };
     });
 
     const qList = rows.filter(p => p.qualified && p.eff !== null);
@@ -291,7 +304,7 @@
     ];
     const sortSt = isSrv ? state.specSortSrv : state.specSortBlk;
     renderRoleTable("r-spec-tbl-head", "r-spec-tbl-body", list, cols, sortSt, selIdx,
-      k => { sortSt.dir = sortSt.key === k ? -sortSt.dir : (k === "name" ? 1 : -1); sortSt.key = k; renderSpecialistsTab(); },
+      k => { sortSt.dir = sortSt.key === k ? -sortSt.dir : (k === "name" ? 1 : -1); sortSt.key = k; resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); },
       pickSel,
       r => isSrv ? `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
@@ -316,37 +329,44 @@
         <td class="right ${valCls(r.srv_rapm)}">${fmt(r.srv_rapm, 2, true)}</td>
         <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
-      r => (state.specDimLow && r.low_conf ? "is-low-conf" : ""));
+      r => (state.specDimLow && r.low_conf ? "is-low-conf" : ""),
+      renderSpecialistsTab);
   }
 
   // Event wiring for Serve & Block tab
+  const renderSpecRaf = rafThrottle(renderSpecialistsTab);
+  const renderSpecSearch = debounce(() => { resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); }, 150);
   document.getElementById("r-spec-mode-srv").addEventListener("click", () => {
     state.specMode = "srv";
+    resetRoleTblLimit("r-spec-tbl-body");
     const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
     sB.classList.add("is-active"); sB.setAttribute("aria-pressed", "true");
     bB.classList.remove("is-active"); bB.setAttribute("aria-pressed", "false");
     renderSpecialistsTab();
+    if (typeof syncUrlState === "function") syncUrlState({ push: false });
   });
   document.getElementById("r-spec-mode-blk").addEventListener("click", () => {
     state.specMode = "blk";
+    resetRoleTblLimit("r-spec-tbl-body");
     const sB = document.getElementById("r-spec-mode-srv"), bB = document.getElementById("r-spec-mode-blk");
     bB.classList.add("is-active"); bB.setAttribute("aria-pressed", "true");
     sB.classList.remove("is-active"); sB.setAttribute("aria-pressed", "false");
     renderSpecialistsTab();
+    if (typeof syncUrlState === "function") syncUrlState({ push: false });
   });
   document.getElementById("r-spec-m-slider").addEventListener("input", e => {
     const v = Number(e.target.value);
     if (state.specMode === "srv") state.specMSrv = v; else state.specMBlk = v;
     document.getElementById("r-spec-m-val").textContent = v;
-    renderSpecialistsTab();
+    renderSpecRaf();
   });
   const specUnqEl = document.getElementById("r-spec-show-unqual");
   specUnqEl.checked = state.specUnqual;
-  specUnqEl.addEventListener("change", e => { state.specUnqual = e.target.checked; renderSpecialistsTab(); });
+  specUnqEl.addEventListener("change", e => { state.specUnqual = e.target.checked; resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
   document.getElementById("r-spec-err-bars").addEventListener("change", e => { state.specErr = e.target.checked; renderSpecialistsTab(); });
   document.getElementById("r-spec-dim-low").addEventListener("change", e => { state.specDimLow = e.target.checked; renderSpecialistsTab(); });
-  document.getElementById("r-spec-recent").addEventListener("change", e => { state.specRecent = e.target.checked; renderSpecialistsTab(); });
-  document.getElementById("r-spec-search").addEventListener("input", e => { state.specSearch = e.target.value; renderSpecialistsTab(); });
+  document.getElementById("r-spec-recent").addEventListener("change", e => { state.specRecent = e.target.checked; resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
+  document.getElementById("r-spec-search").addEventListener("input", e => { state.specSearch = e.target.value; renderSpecSearch(); });
 
   function renderProfileRoleDossier(pl) {
     const el = document.getElementById("prof-role-dossier");
@@ -361,24 +381,29 @@
     const card = (lbl, obj, effFn, seVal, subTxt, tab, pickFn) => obj
       ? { lbl, val: `${fmt(effFn(obj), 2, true)} ±${fmt(seVal, 1)}`, sub: subTxt, tab, idx: obj.idx, pickFn }
       : { lbl, val: "-", sub: "Below sample min", tab: null };
+    const libSe = lb ? (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (lb.opp_n || lb.fc_n) + (rm.libero_opp_shrink || 550))) : 0;
     const cards = [
       card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmt(sp.true_hit, 3)}` : "", "spiker", i => { state.rKSel = i; }),
       card("Setter S-Eff (Arch EB)", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
-      card("Libero L-Eff", lb, o => (100 * o.sum_delta) / (o.fc_n + 40), lb ? (rm.lib_sigma || 16) / Math.sqrt(lb.fc_n + 40) : 0, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
+      card("Libero L-Eff", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
       card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
       ...(hasBlockers ? [card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
     ];
     el.classList.toggle("ledger-5", hasBlockers);
     el.classList.toggle("ledger-4", !hasBlockers);
     el.innerHTML = cards.map((c, ci) => `
-      <div class="ledger-item ${c.tab ? "is-clickable" : ""}" data-doss="${ci}">
+      <div class="ledger-item ${c.tab ? "is-clickable" : ""}" data-doss="${ci}"${c.tab ? ' role="button" tabindex="0"' : ""}>
         <div class="muted">${esc(c.lbl)}</div>
         <div class="kpi-val tabnum">${esc(c.val)}</div>
         <div class="ledger-sub tabnum">${esc(c.sub)}</div>
       </div>`).join("");
     el.querySelectorAll("[data-doss]").forEach(node => {
       const c = cards[Number(node.dataset.doss)];
-      if (c && c.tab) node.addEventListener("click", () => { c.pickFn(c.idx); switchTab(c.tab); });
+      if (c && c.tab) {
+        const act = () => { c.pickFn(c.idx); switchTab(c.tab); };
+        node.addEventListener("click", act);
+        bindKeyActivate(node, act);
+      }
     });
   }
 
@@ -390,7 +415,7 @@
         <table class="tabnum">
           <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
           <tbody>${rows.map(r => `
-            <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}">
+            <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}"${r[1] >= 0 ? ' tabindex="0"' : ""}>
               <td class="left"><b>${esc(safeName(r[0], ""))}</b></td>
               <td class="left muted">${r[2] === 0 ? "A" : "B"}</td>
               <td class="right">${r[3]}</td>
@@ -407,7 +432,11 @@
   function wireMatchGradeClicks(container) {
     container.querySelectorAll("tr[data-gmidx]").forEach(tr => {
       const idx = Number(tr.dataset.gmidx);
-      if (idx >= 0) tr.addEventListener("click", () => openPlayerProfile(idx));
+      if (idx >= 0) {
+        const act = () => openPlayerProfile(idx);
+        tr.addEventListener("click", act);
+        bindKeyActivate(tr, act);
+      }
     });
   }
 
@@ -421,7 +450,7 @@
       { lbl: "Spiker A-Eff", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r ? { v: (100 * r.sum_epa) / (r.att + 40), se: (rm.spk_sigma || 25) / Math.sqrt(r.att + 40), n: r.att + " att" } : null; } },
       { lbl: "Spiker A-Arch", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r && r.a_arch !== null ? { v: r.a_arch, se: r.a_arch_se || 0, n: r.att + " att" } : null; } },
       { lbl: "Setter S-Eff (Arch EB)", lo: -12, hi: 12, get: p => { const r = byNameId(roleSetters, p); return r && r.s_eff !== null ? { v: r.s_eff, se: r.s_arch_se || 0, n: r.act + " act" } : null; } },
-      { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: (100 * r.sum_delta) / (r.fc_n + 40), se: (rm.lib_sigma || 16) / Math.sqrt(r.fc_n + 40), n: r.fc_n + " FC" } : null; } },
+      { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: getLiberoEff(r), se: (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (r.opp_n || r.fc_n) + (rm.libero_opp_shrink || 550))), n: r.fc_n + " FC" } : null; } },
       { lbl: "Libero 2nd-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r && r.sec_eff !== null ? { v: r.sec_eff, se: (rm.lib2_sigma || 16) / Math.sqrt(r.sec_n + 25), n: r.sec_n + " 2nd" } : null; } },
       { lbl: "Serve SP-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(specServers, p); return r ? { v: (100 * r.sum_d) / (r.n + 40), se: (sm.srv_sigma || 20) / Math.sqrt(r.n + 40), n: r.n + " srv" } : null; } },
       { lbl: "Block Blk-Eff", lo: -20, hi: 20, get: p => { const r = byNameId(specBlockers, p); return r ? { v: (100 * r.sum_d) / (r.n + 25), se: (sm.blk_sigma || 30) / Math.sqrt(r.n + 25), n: r.n + " blk" } : null; } }

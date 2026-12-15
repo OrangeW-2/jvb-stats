@@ -1,0 +1,437 @@
+"""Hardening tests for sanitize, vbr_reader, ingest, pbp_ingest, and extra_metrics."""
+
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import io
+import json
+import pathlib
+import struct
+import sys
+import unittest.mock
+import zipfile
+import zlib
+
+import pytest
+
+SRC_DIR = pathlib.Path(__file__).resolve().parent.parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import extra_metrics  # noqa: E402
+import ingest  # noqa: E402
+import pbp_ingest  # noqa: E402
+import sanitize  # noqa: E402
+import vbr_reader  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Helpers to build synthetic Godot Variant / VBRP / GCPF payloads
+# ---------------------------------------------------------------------------
+
+def _pack_str(s: str) -> bytes:
+    raw = s.encode("utf-8")
+    pad = (-len(raw)) & 3
+    return struct.pack("<I", len(raw)) + raw + (b"\x00" * pad)
+
+
+def _encode_variant_body(val: object) -> bytes:
+    if val is None:
+        return struct.pack("<I", 0)
+    if isinstance(val, bool):
+        return struct.pack("<II", 1, int(val))
+    if isinstance(val, int):
+        if -(1 << 31) <= val < (1 << 31):
+            return struct.pack("<Ii", 2, val)
+        return struct.pack("<Iq", 2 | (1 << 16), val)
+    if isinstance(val, float):
+        return struct.pack("<Id", 3 | (1 << 16), val)
+    if isinstance(val, str):
+        return struct.pack("<I", 4) + _pack_str(val)
+    if isinstance(val, list):
+        parts = [struct.pack("<II", 28, len(val))]
+        for item in val:
+            parts.append(_encode_variant_body(item))
+        return b"".join(parts)
+    if isinstance(val, dict):
+        parts = [struct.pack("<II", 27, len(val))]
+        for k, v in val.items():
+            parts.append(_encode_variant_body(k))
+            parts.append(_encode_variant_body(v))
+        return b"".join(parts)
+    raise TypeError(f"Unsupported test Variant type: {type(val)}")
+
+
+def _encode_var_block(val: object) -> bytes:
+    body = _encode_variant_body(val)
+    return struct.pack("<I", len(body)) + body
+
+
+def _gzip_bytes(raw: bytes) -> bytes:
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gf:
+        gf.write(raw)
+    return buf.getvalue()
+
+
+def _build_gcpf(payload: bytes, bsize: int = 4096, poison_last_block: bool = False) -> bytes:
+    total = len(payload)
+    blocks = [payload[i : i + bsize] for i in range(0, total, bsize)] or [b""]
+    if total % bsize == 0:
+        blocks.append(b"")
+    comp_blocks = [_gzip_bytes(b) if b else b"" for b in blocks]
+    if poison_last_block:
+        # Make final block invalid gzip to verify target early-break stops before reading it
+        comp_blocks[-1] = b"NOT_GZIP"
+    hdr = b"GCPF" + struct.pack("<III", 3, bsize, total)
+    table = struct.pack(f"<{len(comp_blocks)}I", *(len(c) for c in comp_blocks))
+    return hdr + table + b"".join(comp_blocks)
+
+
+def _build_vbr_bytes(meta: dict, slots: list, events: list, bsize: int = 4096) -> bytes:
+    # Include trailing frame-data padding so target hits before the final GCPF block.
+    payload = (
+        b"VBRP"
+        + struct.pack("<I", 1)
+        + _encode_var_block(meta)
+        + _encode_var_block(slots)
+        + _encode_var_block(events)
+        + (b"\x00" * (bsize * 2))
+    )
+    return _build_gcpf(payload, bsize=bsize, poison_last_block=True)
+
+
+# ---------------------------------------------------------------------------
+# vbr_reader hardening tests
+# ---------------------------------------------------------------------------
+
+def test_vbr_roundtrip_and_early_target_break() -> None:
+    meta = {"online": True, "home_sets": 2, "away_sets": 0, "team_size": 4, "match_seed": 12345}
+    slots = [
+        {"side": 1, "name": "Alice", "is_bot": False},
+        {"side": -1, "name": "Bob", "is_bot": False},
+    ]
+    events = [
+        {"t": 1.5, "k": "sfx", "d": {"n": "spike"}},
+        {"t": 5.0, "k": "point", "d": {"set": 1, "h": 1, "a": 0, "w": 1}},
+        {"t": 6.0, "k": "seat", "d": {"s": 0, "bot": False, "name": "Alice"}},
+    ]
+    raw = _build_vbr_bytes(meta, slots, events, bsize=64)
+    got_meta, got_slots, got_events = vbr_reader.read_vbr_meta_slots_events(raw)
+    assert got_meta == meta
+    assert got_slots == slots
+    assert got_events == events
+
+    _, _, filtered = vbr_reader.read_vbr_meta_slots_events(raw, keep_event_kinds={"point", "seat"})
+    assert len(filtered) == 2
+    assert {e["k"] for e in filtered} == {"point", "seat"}
+
+
+def test_vbr_rejects_zero_bsize() -> None:
+    bad = b"GCPF" + struct.pack("<III", 3, 0, 100)
+    with pytest.raises(ValueError, match="block size"):
+        vbr_reader.read_vbr_meta_slots_events(bad)
+
+
+def test_vbr_rejects_huge_bc_and_truncated_stream() -> None:
+    # Claim total=400MB, bsize=1 => bc > MAX_VBR_BLOCKS
+    huge_bc = b"GCPF" + struct.pack("<III", 3, 1, 400_000_000)
+    with pytest.raises(ValueError):
+        vbr_reader.read_vbr_meta_slots_events(huge_bc)
+
+    # Small bc that still exceeds remaining stream bytes
+    trunc_tbl = b"GCPF" + struct.pack("<III", 3, 1, 50) + b"\x00" * 16
+    with pytest.raises(ValueError):
+        vbr_reader.read_vbr_meta_slots_events(trunc_tbl)
+
+
+def test_vbr_rejects_gzip_bomb_over_32mb() -> None:
+    bomb_uncomp = b"A" * (vbr_reader.MAX_VBR_DECOMP_BYTES + 4096)
+    comp = zlib.compress(bomb_uncomp, level=9, wbits=16 + zlib.MAX_WBITS)
+    hdr = b"GCPF" + struct.pack("<III", 3, len(bomb_uncomp), len(bomb_uncomp))
+    table = struct.pack("<II", len(comp), 0)
+    with pytest.raises(ValueError, match="exceeds"):
+        vbr_reader.read_vbr_meta_slots_events(hdr + table + comp)
+
+
+def test_vbr_rejects_deep_nesting_over_64() -> None:
+    # 70 nested arrays exceeds MAX_DEPTH = 64
+    depth = 70
+    nested = b"".join(struct.pack("<II", 28, 1) for _ in range(depth)) + struct.pack("<I", 0)
+    r = vbr_reader.GodotVarReader(struct.pack("<I", len(nested)) + nested)
+    with pytest.raises(ValueError, match="depth"):
+        r.read_var()
+
+    r_skip = vbr_reader.GodotVarReader(nested)
+    with pytest.raises(ValueError, match="depth"):
+        r_skip.skip_val()
+
+
+def test_vbr_rejects_truncated_lengths_and_unhashable_dict_key() -> None:
+    # Truncated string length
+    bad_str = struct.pack("<III", 4, 1000, 0)
+    with pytest.raises(ValueError):
+        vbr_reader.GodotVarReader(bad_str)._read_val()
+
+    # Truncated array count
+    bad_arr = struct.pack("<II", 28, 1000)
+    with pytest.raises(ValueError):
+        vbr_reader.GodotVarReader(bad_arr)._read_val()
+
+    # Truncated dict count
+    bad_dict = struct.pack("<II", 27, 1000)
+    with pytest.raises(ValueError):
+        vbr_reader.GodotVarReader(bad_dict)._read_val()
+
+    # Unhashable dict key: { [1]: 2 }
+    list_key = _encode_variant_body([1])
+    int_val = _encode_variant_body(2)
+    bad_map = struct.pack("<II", 27, 1) + list_key + int_val
+    with pytest.raises(ValueError, match="Unhashable"):
+        vbr_reader.GodotVarReader(bad_map)._read_val()
+
+
+# ---------------------------------------------------------------------------
+# sanitize.py tests
+# ---------------------------------------------------------------------------
+
+def test_sanitize_allowlist_and_forbidden_keys() -> None:
+    raw = {
+        "version": 1,
+        "active": 0,
+        "ui_prefs": {"scale": 1.0},
+        "profiles": [
+            {
+                "name": "OrangeW",
+                "uid": "76561198000000000",
+                "settings": {"vol": 0.5},
+                "match_history": [
+                    {
+                        "match_token": "tok_1",
+                        "rseed": 999,
+                        "lobby_id": "109775240000000000",
+                        "ip": "192.0.2.1",
+                        "chat": ["gg"],
+                        "ts": 1700000000,
+                        "rk": {"from": "Pro 1", "to": "All-Star 3", "d": 1, "secret": 1},
+                        "players": [
+                            {"name": "OrangeW", "sid": "76561198000000000", "side": 1, "pts": 10, "cfg": {"x": 1}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    cleaned = sanitize.scrub_profile_blob(raw)
+    sanitize.assert_no_forbidden_keys(cleaned)
+    m = cleaned["profiles"][0]["match_history"][0]
+    assert m["match_token"] == "tok_1"
+    assert m["rseed"] == 999
+    assert "lobby_id" not in m
+    assert "ip" not in m
+    assert "chat" not in m
+    assert m["rk"] == {"from": "Pro 1", "to": "All-Star 3", "d": 1}
+    assert m["players"][0] == {"name": "OrangeW", "sid": "76561198000000000", "side": 1, "pts": 10}
+    assert "ui_prefs" not in cleaned
+    assert "settings" not in cleaned["profiles"][0]
+
+
+def test_sanitize_strict_json_rejects_non_finite() -> None:
+    for bad in (b'{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):
+        with pytest.raises(ValueError, match="Non-finite"):
+            sanitize.loads_strict_json(bad)
+
+
+def test_sanitize_timestamp_bounds() -> None:
+    now = 1750000000.0
+    assert sanitize.validate_timestamp(1700000000, now_ts=now) == 1700000000.0
+    assert sanitize.validate_timestamp(0, now_ts=now, allow_zero=True) == 0.0
+    with pytest.raises(ValueError):
+        sanitize.validate_timestamp(0, now_ts=now, allow_zero=False)
+    with pytest.raises(ValueError):
+        sanitize.validate_timestamp(sanitize.MIN_VALID_TS - 1, now_ts=now)
+    with pytest.raises(ValueError):
+        sanitize.validate_timestamp(now + sanitize.MAX_FUTURE_SKEW_SEC + 10, now_ts=now)
+    with pytest.raises(ValueError):
+        sanitize.validate_timestamp(True, now_ts=now)
+    with pytest.raises(ValueError):
+        sanitize.validate_timestamp(float("nan"), now_ts=now)
+
+    assert sanitize.validate_iso_utc("2025-05-01T12:00:00Z", now_ts=now) == "2025-05-01T12:00:00Z"
+    with pytest.raises(ValueError):
+        sanitize.validate_iso_utc("2019-12-31T23:59:59Z", now_ts=now)
+    with pytest.raises(ValueError):
+        sanitize.validate_iso_utc("2030-01-01T00:00:00Z", now_ts=now)
+
+
+def test_sanitize_rank_validation() -> None:
+    assert sanitize.validate_rank_int(None) is None
+    assert sanitize.validate_rank_int(0) == 0
+    assert sanitize.validate_rank_int(18) == 18
+    assert sanitize.validate_rank_label("unranked") == -1
+    assert sanitize.validate_rank_label("Novice 3") == 0
+    assert sanitize.validate_rank_label("All-Star 1") == 17
+    assert sanitize.validate_rank_label("National") == 18
+
+    for bad_int in (True, False, "5", 1.5, -2, 19, float("nan")):
+        with pytest.raises(ValueError):
+            sanitize.validate_rank_int(bad_int)
+    for bad_lbl in ("Grandmaster 1", "Pro 4", 123):
+        with pytest.raises(ValueError):
+            sanitize.validate_rank_label(bad_lbl)
+
+    sanitize.validate_match_ranks({"rk": {"from": "Pro 2", "to": "Pro 1"}, "players": [{"rk": 13}]})
+    with pytest.raises(ValueError):
+        sanitize.validate_match_ranks({"rk": {"to": "BadTier 1"}})
+    with pytest.raises(ValueError):
+        sanitize.validate_match_ranks({"players": [{"rk": 99}]})
+
+
+def test_sanitize_iterative_deep_nesting_no_recursion_error() -> None:
+    depth = 2500
+    root: dict = {"chat": "secret", "ok": 1}
+    cur = root
+    for _ in range(depth):
+        nxt: dict = {"cfg": True}
+        cur["child"] = nxt
+        cur = nxt
+    cur["leaf"] = "keep"
+
+    with pytest.raises(ValueError, match="Forbidden unscrubbed key"):
+        sanitize.assert_no_forbidden_keys(root)
+
+    cleaned = sanitize.strip_forbidden_keys(root)
+    sanitize.assert_no_forbidden_keys(cleaned)
+    node = cleaned
+    for _ in range(depth):
+        assert "cfg" not in node
+        node = node["child"]
+    assert node["leaf"] == "keep"
+
+
+def test_sanitize_richness_and_rally_rank() -> None:
+    m = {"set_scores": [[21, 15]], "players": [{"sid": "765", "pts": 12}, {"sid": "0", "pts": 3}]}
+    assert sanitize.raw_match_richness(m) == (1, 2, 1, 15)
+    assert sanitize.rally_session_rank("archive", 10) > sanitize.rally_session_rank("vbr", 100)
+    assert sanitize.rally_session_rank("vbr", 0) == (-1, 0)
+
+
+# ---------------------------------------------------------------------------
+# pbp_ingest, extra_metrics, and ingest resilience tests
+# ---------------------------------------------------------------------------
+
+def test_pbp_ingest_atomic_write_and_failure_preserves_existing(tmp_path: pathlib.Path) -> None:
+    archive = tmp_path / "pbp_archive.json.gz"
+    rallies = [
+        {
+            "rally_id": "s1#1",
+            "session": "s1",
+            "seed": 42,
+            "ts": 1700000000.0,
+            "mode": "4v4",
+            "team_pos": ["SID::1"],
+            "team_neg": ["SID::2"],
+            "winner_side": 1,
+            "reason": "spike",
+            "src": "archive",
+            "contacts": [],
+        }
+    ]
+    pbp_ingest._write_json_gz_atomic(archive, {"rallies": rallies})
+    assert list(tmp_path.iterdir()) == [archive]
+    with gzip.open(archive, "rt", encoding="utf-8") as gf:
+        assert json.load(gf) == {"rallies": rallies}
+
+    orig_bytes = archive.read_bytes()
+    with unittest.mock.patch.object(pathlib.Path, "replace", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            pbp_ingest._write_json_gz_atomic(archive, {"rallies": []})
+    assert archive.read_bytes() == orig_bytes
+    assert list(tmp_path.iterdir()) == [archive]
+
+
+def test_extra_metrics_corrupt_zip_resilience(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    corrupt_zip = tmp_path / "aaa_corrupt.zip"
+    corrupt_zip.write_bytes(b"not a zip file")
+
+    good_zip = tmp_path / "bbb_valid.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({
+                "player_name": "OrangeW",
+                "player_sid": "76561198000000000",
+                "collected_at_utc": "2025-05-01T12:00:00Z",
+            }),
+        )
+
+    uploads = extra_metrics.extract_recent_uploads(tmp_path)
+    assert len(uploads) == 1
+    assert uploads[0]["name"] == "OrangeW"
+    assert "WARN:" in capsys.readouterr().err
+
+
+def test_ingest_utc_zip_vbr_and_malformed_json_skip(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Build a ZIP containing one valid .vbr and verify UTC timestamp conversion
+    meta = {"online": True, "home_sets": 2, "away_sets": 0, "team_size": 4, "match_seed": 777}
+    slots = [
+        {"side": 1, "name": "Alice", "is_bot": False},
+        {"side": -1, "name": "Bob", "is_bot": False},
+    ]
+    events = [
+        {"t": 2.0, "k": "point", "d": {"set": 1, "h": 1, "a": 0, "w": 1}},
+        {"t": 40.0, "k": "point", "d": {"set": 2, "h": 21, "a": 10, "w": -1}},
+    ]
+    vbr_raw = _build_vbr_bytes(meta, slots, events)
+
+    zp = tmp_path / "sub.zip"
+    zdt = (2025, 5, 1, 12, 30, 0)
+    with zipfile.ZipFile(zp, "w") as zf:
+        zi = zipfile.ZipInfo("replays/match.vbr", date_time=zdt)
+        zf.writestr(zi, vbr_raw)
+        zf.writestr("data/profiles.json", json.dumps({
+            "profiles": [{
+                "match_history": [
+                    {"online": True, "ts": "bad_ts", "players": []},
+                    {
+                        "online": True,
+                        "ts": 1700000000,
+                        "mode": "4v4",
+                        "home_sets": 2,
+                        "away_sets": 0,
+                        "my_name": "Alice",
+                        "my_sets": 2,
+                        "their_sets": 0,
+                        "set_scores": [["bad", 0]],
+                        "players": [{"name": "Alice", "sid": "76561198000000001", "side": 1, "pts": 5}],
+                    },
+                ]
+            }]
+        }))
+
+    blobs = ingest.discover_profile_blobs(None, tmp_path, include_local=False)
+    sid_lat, _, nm_sid = ingest.build_identity_maps(blobs)
+    box = ingest.extract_box_matches(blobs, sid_lat, nm_sid)
+    assert box["matches"] == []
+    assert box["skipped"].get("malformed", 0) >= 1
+
+    recs, _ = ingest.load_vbr_matches(None, tmp_path, include_local=False, sid_latest_name=sid_lat, name_to_sid=nm_sid)
+    assert len(recs) == 1
+    expected_utc_ts = dt.datetime(*zdt, tzinfo=dt.timezone.utc).timestamp()
+    assert recs[0].ts == expected_utc_ts
+    assert "WARN:" in capsys.readouterr().err
+
+
+def test_ingest_preserves_high_trust_conflict_assertion() -> None:
+    m1 = ingest.MatchRecord(
+        source="profiles", source_id="p1", ts=1700000000.0, mode="4v4", stage="beach",
+        team_a=["SID::1"], team_b=["SID::2"], winner="A", sets_a=2, sets_b=0,
+    )
+    m2 = ingest.MatchRecord(
+        source="vbr", source_id="v1", ts=1700000000.0, mode="4v4", stage="beach",
+        team_a=["SID::1"], team_b=["SID::2"], winner="B", sets_a=0, sets_b=2,
+        vbr_rank=(3, 100),
+    )
+    with pytest.raises(AssertionError, match="Winner mismatch"):
+        ingest.verify_and_deduplicate([m1], [m2], [])

@@ -1,4 +1,4 @@
-"""Gold layer static site exporter (split bucketed JSON + standalone inline fallback)."""
+"""Gold layer static site exporter (split hashed assets + bucketed JSON, or standalone inline HTML)."""
 
 from __future__ import annotations
 
@@ -6,23 +6,41 @@ import hashlib
 import json
 import math
 import pathlib
+import re
 import shutil
+import tempfile
 from typing import Any
 
 ELO_START = 1500.0
 ELO_K = 32.0
 ELO_SCALE = 400.0
 
-ASSET_FILES: tuple[tuple[str, str], ...] = (
-    ("__APP_SIMPLE_CSS__", "app_simple.css"),
-    ("__APP_CORE_JS__", "app_core.js"),
-    ("__APP_ROLES_JS__", "app_roles.js"),
-    ("__APP_EXTRA_JS__", "app_extra.js"),
-    ("__APP_VIEWS_JS__", "app_views.js"),
-    ("__APP_UPLOAD_JS__", "app_upload.js"),
-    ("__APP_SIMPLE_JS__", "app_simple.js"),
-    ("__APP_ABOUT_JS__", "app_about.js"),
-    ("__APP_PLAYER_CARD_JS__", "app_player_card.js"),
+CSS_FILES: tuple[str, ...] = (
+    "app_base.css",
+    "app_simple.css",
+)
+
+JS_FILES: tuple[str, ...] = (
+    "app_state.js",
+    "app_core.js",
+    "app_roles.js",
+    "app_extra.js",
+    "app_views.js",
+    "app_upload.js",
+    "app_simple.js",
+    "app_about.js",
+    "app_player_card.js",
+    "app_match_modal.js",
+    "app_router.js",
+)
+
+STATIC_ROOT_ASSETS: tuple[str, ...] = (
+    "favicon.svg",
+    "og-image.png",
+    "apple-touch-icon.png",
+    "robots.txt",
+    "sitemap.xml",
+    "manifest.webmanifest",
 )
 
 SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
@@ -35,6 +53,82 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "roles",
     "specialists",
 )
+
+_CSP_SPLIT = (
+    '<meta http-equiv="Content-Security-Policy" '
+    'content="default-src \'none\'; script-src \'self\'; '
+    'style-src \'self\' \'unsafe-inline\' https://fonts.googleapis.com; '
+    'font-src https://fonts.gstatic.com; '
+    'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
+    'img-src \'self\' data:; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
+)
+
+_CSP_INLINE = (
+    '<meta http-equiv="Content-Security-Policy" '
+    'content="default-src \'none\'; script-src \'unsafe-inline\'; '
+    'style-src \'unsafe-inline\' https://fonts.googleapis.com; '
+    'font-src https://fonts.gstatic.com; '
+    'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
+    'img-src \'self\' data:; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
+)
+
+_THEME_INIT_JS = (
+    '(function(){try{var t=localStorage.getItem("jv_theme");'
+    'document.documentElement.setAttribute("data-theme",t==="dark"?"dark":"light");}'
+    'catch(e){document.documentElement.setAttribute("data-theme","light");}})();'
+)
+
+_SPLIT_PREAMBLE_JS = """(async function () {
+  "use strict";
+  const metaVer = document.querySelector('meta[name="jvb-data-ver"]');
+  const DATA_VER = metaVer ? (metaVer.getAttribute("content") || "") : "";
+  const INLINE_SITE_DATA = null;
+  let SITE_DATA = INLINE_SITE_DATA;
+  while (!SITE_DATA) {
+    const hdr = document.getElementById("hdr-sub");
+    if (hdr) hdr.textContent = "loading stats...";
+    try {
+      const qs = DATA_VER ? `?v=${encodeURIComponent(DATA_VER)}` : "";
+      const opts = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? { signal: AbortSignal.timeout(15000) }
+        : undefined;
+      const res = await fetch(`data/summary.json${qs}`, opts);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      SITE_DATA = await res.json();
+    } catch (err) {
+      const msg = `Failed to load stats data (${err && err.message ? err.message : err}). If opening locally, serve via HTTP (e.g. python -m http.server).`;
+      if (hdr) hdr.textContent = msg;
+      const root = document.getElementById("simple-root");
+      if (!root) return;
+      const errPanel = document.createElement("div");
+      errPanel.className = "panel";
+      const h2 = document.createElement("h2");
+      h2.textContent = "Unable to load stats";
+      const p = document.createElement("p");
+      p.className = "muted prose";
+      p.textContent = msg;
+      const row = document.createElement("div");
+      row.className = "row";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm btn-primary";
+      btn.textContent = "Retry";
+      row.appendChild(btn);
+      errPanel.append(h2, p, row);
+      root.prepend(errPanel);
+      await new Promise(resolve => btn.addEventListener("click", resolve, { once: true }));
+      errPanel.remove();
+    }
+  }
+  if (DATA_VER && SITE_DATA && SITE_DATA.meta && SITE_DATA.meta.data_ver && SITE_DATA.meta.data_ver !== DATA_VER) {
+    const skewBanner = document.getElementById("data-skew-banner");
+    if (skewBanner) skewBanner.classList.remove("hidden");
+    const skewReload = document.getElementById("data-skew-reload");
+    if (skewReload) skewReload.addEventListener("click", () => location.reload());
+  }
+"""
+
+_UNREPLACED_TOKEN_RE = re.compile(r"__[A-Z0-9_]+__")
 
 
 def _dump_compact_json(obj: Any) -> str:
@@ -52,19 +146,42 @@ def _escape_inline_json(obj: Any) -> str:
     )
 
 
-def _render_html(web_dir: pathlib.Path, site_data_literal: str, data_ver: str) -> str:
+def _short_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _concat_web_files(web_dir: pathlib.Path, filenames: tuple[str, ...]) -> str:
+    parts: list[str] = []
+    for name in filenames:
+        path = web_dir / name
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing required web asset: {path}")
+        parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def _render_html(
+    web_dir: pathlib.Path,
+    *,
+    csp_meta: str,
+    head_assets: str,
+    body_scripts: str,
+    data_ver: str,
+) -> str:
     tpl_path = web_dir / "template.html"
     out_html = tpl_path.read_text(encoding="utf-8")
-    replacements: list[tuple[str, str]] = [
-        ("__SITE_DATA_JSON__", site_data_literal),
+    for ph, text in (
+        ("__CSP_META__", csp_meta),
+        ("__HEAD_ASSETS__", head_assets),
+        ("__BODY_SCRIPTS__", body_scripts),
         ("__DATA_VER__", data_ver),
-    ]
-    for ph, filename in ASSET_FILES:
-        replacements.append((ph, (web_dir / filename).read_text(encoding="utf-8")))
-    for ph, text in replacements:
+    ):
         if ph not in out_html:
             raise RuntimeError(f"Missing {ph} placeholder in {tpl_path}")
-        out_html = out_html.replace(ph, text, 1)
+        out_html = out_html.replace(ph, text)
+    leftover = _UNREPLACED_TOKEN_RE.findall(out_html)
+    if leftover:
+        raise RuntimeError(f"Unreplaced template placeholder(s) in {tpl_path}: {sorted(set(leftover))}")
     return out_html
 
 
@@ -169,11 +286,39 @@ def _precompute_player_history(
     return peak_elo, low_elo, cur_streak, longest_win, timelines, perfs
 
 
-def _clear_stale_buckets(bucket_dir: pathlib.Path) -> None:
-    if not bucket_dir.exists():
-        return
-    for stale in bucket_dir.glob("b_*.json"):
-        stale.unlink()
+def _swap_dir(staged_dir: pathlib.Path, target_dir: pathlib.Path, backup_dir: pathlib.Path) -> None:
+    """Replace target_dir with staged_dir safely, restoring backup_dir on failure."""
+    had_target = target_dir.exists()
+    if had_target:
+        target_dir.replace(backup_dir)
+    try:
+        staged_dir.replace(target_dir)
+    except Exception:
+        if had_target and backup_dir.exists() and not target_dir.exists():
+            backup_dir.replace(target_dir)
+        raise
+    if had_target and backup_dir.exists():
+        shutil.rmtree(backup_dir)
+
+
+def _copy_if_distinct(src: pathlib.Path, dst: pathlib.Path) -> None:
+    if src.is_file() and src.resolve() != dst.resolve():
+        shutil.copy2(src, dst)
+
+
+def _copy_static_assets(
+    root_dir: pathlib.Path,
+    out_dir: pathlib.Path,
+    favicon_path: pathlib.Path | None,
+) -> None:
+    if favicon_path is not None:
+        _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
+    for name in STATIC_ROOT_ASSETS:
+        _copy_if_distinct(root_dir / name, out_dir / name)
+    _copy_if_distinct(
+        root_dir / "scripts" / "collect_just_volleyball_data.bat",
+        out_dir / "collect_just_volleyball_data.bat",
+    )
 
 
 def export_site(
@@ -187,7 +332,7 @@ def export_site(
     match_buckets: int = 32,
     recent_matches_n: int = 24,
 ) -> dict[str, Any]:
-    """Export built site bundle as Gold split static JSON + shell HTML, or standalone inline HTML."""
+    """Export built site bundle as Gold split static JSON + external assets, or standalone inline HTML."""
     if player_buckets < 1 or match_buckets < 1:
         raise ValueError(f"Bucket counts must be >= 1 (got player_buckets={player_buckets}, match_buckets={match_buckets})")
     if recent_matches_n < 0:
@@ -195,17 +340,39 @@ def export_site(
     if not isinstance(bundle.get("meta"), dict):
         raise ValueError("Bundle is missing required 'meta' dict")
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    if favicon_path is not None and favicon_path.exists() and out_path.parent.resolve() != favicon_path.parent.resolve():
-        shutil.copy2(favicon_path, out_path.parent / "favicon.svg")
+    out_dir = out_path.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    css_text = _concat_web_files(web_dir, CSS_FILES)
+    js_modules_text = _concat_web_files(web_dir, JS_FILES)
 
     if not split:
+        if favicon_path is not None:
+            _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
         inline_bundle = dict(bundle)
         inline_meta = dict(bundle["meta"])
         inline_meta["split"] = False
         inline_bundle["meta"] = inline_meta
-        out_html = _render_html(web_dir, _escape_inline_json(inline_bundle), "")
-        out_path.write_text(out_html, encoding="utf-8")
+        site_literal = _escape_inline_json(inline_bundle)
+        head_assets = f"<script>\n{_THEME_INIT_JS}\n</script>\n  <style>\n{css_text}\n  </style>"
+        body_scripts = (
+            "<script>\n(async function () {\n"
+            '  "use strict";\n'
+            f"  const INLINE_SITE_DATA = {site_literal};\n"
+            '  const DATA_VER = "";\n'
+            "  let SITE_DATA = INLINE_SITE_DATA;\n"
+            f"{js_modules_text}\n"
+            "})();\n</script>"
+        )
+        out_html = _render_html(
+            web_dir,
+            csp_meta=_CSP_INLINE,
+            head_assets=head_assets,
+            body_scripts=body_scripts,
+            data_ver="",
+        )
+        tmp_html = out_dir / f".{out_path.name}.tmp"
+        tmp_html.write_text(out_html, encoding="utf-8")
+        tmp_html.replace(out_path)
         return {
             "split": False,
             "html_bytes": len(out_html.encode("utf-8")),
@@ -215,6 +382,7 @@ def export_site(
             "match_buckets_bytes": 0,
             "player_bucket_count": 0,
             "match_bucket_count": 0,
+            "assets_bytes": 0,
             "data_ver": "",
         }
 
@@ -263,44 +431,80 @@ def export_site(
         if key in bundle:
             summary[key] = bundle[key]
 
-    data_dir = out_path.parent / "data"
-    players_dir = data_dir / "players"
-    matches_dir = data_dir / "matches"
-    players_dir.mkdir(parents=True, exist_ok=True)
-    matches_dir.mkdir(parents=True, exist_ok=True)
-    _clear_stale_buckets(players_dir)
-    _clear_stale_buckets(matches_dir)
+    app_js_text = f"{_SPLIT_PREAMBLE_JS}{js_modules_text}\n}})();\n"
+    theme_filename = f"theme.{_short_hash(_THEME_INIT_JS)}.js"
+    css_filename = f"app.{_short_hash(css_text)}.css"
+    app_filename = f"app.{_short_hash(app_js_text)}.js"
 
-    summary_text = _dump_compact_json(summary)
-    (data_dir / "summary.json").write_text(summary_text, encoding="utf-8")
-    summary_bytes = len(summary_text.encode("utf-8"))
-
-    matches_index_text = _dump_compact_json({"matches": matches})
-    (data_dir / "matches_index.json").write_text(matches_index_text, encoding="utf-8")
-    matches_index_bytes = len(matches_index_text.encode("utf-8"))
+    head_assets = (
+        '<link rel="preload" href="data/summary.json?v=__DATA_VER__" as="fetch" crossorigin />\n'
+        f'  <script src="assets/{theme_filename}"></script>\n'
+        f'  <link rel="stylesheet" href="assets/{css_filename}" />'
+    )
+    body_scripts = f'<script src="assets/{app_filename}" defer></script>'
+    out_html = _render_html(
+        web_dir,
+        csp_meta=_CSP_SPLIT,
+        head_assets=head_assets,
+        body_scripts=body_scripts,
+        data_ver=data_ver,
+    )
 
     p_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(player_buckets)]
     for pi in range(len(mmr_players)):
         p_buckets[pi % player_buckets][str(pi)] = {"tl": timelines[pi], "perf": perfs[pi]}
 
-    player_buckets_bytes = 0
-    for k, b_obj in enumerate(p_buckets):
-        txt = _dump_compact_json(b_obj)
-        (players_dir / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
-        player_buckets_bytes += len(txt.encode("utf-8"))
-
     m_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(match_buckets)]
     for mi, m in enumerate(matches):
         m_buckets[mi % match_buckets][str(mi)] = {"m": m, "grades": match_grades.get(str(mi))}
 
-    match_buckets_bytes = 0
-    for k, b_obj in enumerate(m_buckets):
-        txt = _dump_compact_json(b_obj)
-        (matches_dir / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
-        match_buckets_bytes += len(txt.encode("utf-8"))
+    tmp_root = pathlib.Path(tempfile.mkdtemp(prefix=".gold_stage_", dir=out_dir))
+    try:
+        stage_data = tmp_root / "data"
+        stage_players = stage_data / "players"
+        stage_matches = stage_data / "matches"
+        stage_assets = tmp_root / "assets"
+        stage_players.mkdir(parents=True)
+        stage_matches.mkdir(parents=True)
+        stage_assets.mkdir(parents=True)
 
-    out_html = _render_html(web_dir, "null", data_ver)
-    out_path.write_text(out_html, encoding="utf-8")
+        summary_text = _dump_compact_json(summary)
+        (stage_data / "summary.json").write_text(summary_text, encoding="utf-8")
+        summary_bytes = len(summary_text.encode("utf-8"))
+
+        matches_index_text = _dump_compact_json({"matches": matches})
+        (stage_data / "matches_index.json").write_text(matches_index_text, encoding="utf-8")
+        matches_index_bytes = len(matches_index_text.encode("utf-8"))
+
+        player_buckets_bytes = 0
+        for k, b_obj in enumerate(p_buckets):
+            txt = _dump_compact_json({"ver": data_ver, "items": b_obj})
+            (stage_players / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
+            player_buckets_bytes += len(txt.encode("utf-8"))
+
+        match_buckets_bytes = 0
+        for k, b_obj in enumerate(m_buckets):
+            txt = _dump_compact_json({"ver": data_ver, "items": b_obj})
+            (stage_matches / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
+            match_buckets_bytes += len(txt.encode("utf-8"))
+
+        (stage_assets / theme_filename).write_text(_THEME_INIT_JS, encoding="utf-8")
+        (stage_assets / css_filename).write_text(css_text, encoding="utf-8")
+        (stage_assets / app_filename).write_text(app_js_text, encoding="utf-8")
+        assets_bytes = sum(len(s.encode("utf-8")) for s in (_THEME_INIT_JS, css_text, app_js_text))
+
+        stage_html = tmp_root / out_path.name
+        stage_html.write_text(out_html, encoding="utf-8")
+
+        root_dir = favicon_path.parent if favicon_path is not None else web_dir.parent
+        _copy_static_assets(root_dir, out_dir, favicon_path)
+
+        _swap_dir(stage_data, out_dir / "data", tmp_root / "_old_data")
+        _swap_dir(stage_assets, out_dir / "assets", tmp_root / "_old_assets")
+        stage_html.replace(out_path)
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
     return {
         "split": True,
         "html_bytes": len(out_html.encode("utf-8")),
@@ -310,5 +514,6 @@ def export_site(
         "match_buckets_bytes": match_buckets_bytes,
         "player_bucket_count": player_buckets,
         "match_bucket_count": match_buckets,
+        "assets_bytes": assets_bytes,
         "data_ver": data_ver,
     }

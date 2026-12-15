@@ -3,191 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://jvb-upload.jvb-stats.workers.dev; img-src 'self' data:; base-uri 'none'; form-action 'none';" />
+  __CSP_META__
+  <meta name="description" content="Just Volleyball player rankings, role efficiency analytics (Spiker, Setter, Libero, Server, Blocker), Elo history, and match recaps." />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="theme-color" content="#45d05e" />
+  <meta name="jvb-data-ver" content="__DATA_VER__" />
   <title>Just Volleyball Stats</title>
+  <link rel="canonical" href="https://orangew-2.github.io/jvb-stats/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta property="og:title" content="Just Volleyball Stats" />
+  <meta property="og:description" content="Player rankings, role analytics, Elo history, and match recaps for Just Volleyball." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://orangew-2.github.io/jvb-stats/" />
+  <meta property="og:image" content="https://orangew-2.github.io/jvb-stats/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Just Volleyball Stats" />
+  <meta name="twitter:description" content="Player rankings, role analytics, Elo history, and match recaps for Just Volleyball." />
+  <meta name="twitter:image" content="https://orangew-2.github.io/jvb-stats/og-image.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <style>
-    :root, [data-theme="light"] {
-      --topbar-bg: #45d05e; --topbar-border: #35b84d; --topbar-ink: #ffffff;
-      --topbar-muted: rgba(255, 255, 255, 0.90); --topbar-pill-bg: rgba(255, 255, 255, 0.94); --topbar-pill-ink: #111827;
-      --bg: #f2f6fb; --surface: #ffffff; --surface-subtle: #eef3f9; --surface-hover: #f5f8fc;
-      --ink: #111827; --ink-muted: #526277; --line: #dce5f0; --line-subtle: #e8eef6;
-      --brand-yellow: #ffd426; --brand-yellow-hover: #f5c614; --brand-yellow-ink: #111827;
-      --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: rgba(37, 99, 235, 0.12); --accent-ink: #ffffff;
-      --pos: #15803d; --neg: #b91c1c; --warn: #b4690e; --warn-soft: rgba(255, 212, 38, 0.16); --warn-border: rgba(180, 105, 14, 0.28);
-      --home-bg: #bbf7d0; --home-ink: #14532d; --away-bg: #fecaca; --away-ink: #7f1d1d; --score-bg: #e2e8f0; --score-ink: #0f172a;
-      --chart-1: #2563eb; --chart-2: #f97316; --chart-3: #22c55e; --chart-4: #64748b; --chart-5: #ec4899;
-      --link: #2563eb; --placeholder: #6b7f96;
-      --card-shadow: 0 4px 16px rgba(15, 23, 42, 0.06); --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.14); --watermark-opacity: 0.20;
-      --font-display: "Fredoka", ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, sans-serif;
-      --font-sans: "Nunito", ui-rounded, "Segoe UI", system-ui, -apple-system, sans-serif;
-      --text-heading: 1.125rem; --text-body: 0.9375rem; --text-sm: 0.8125rem;
-      --radius: 20px; --radius-sm: 14px; --ease: cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    [data-theme="dark"] {
-      --topbar-bg: #12141a; --topbar-border: #ffd426; --topbar-ink: #ffffff;
-      --topbar-muted: #a1a9ba; --topbar-pill-bg: #22252e; --topbar-pill-ink: #f8fafc;
-      --bg: #181a21; --surface: #22252e; --surface-subtle: #16181f; --surface-hover: #292d38;
-      --ink: #f8fafc; --ink-muted: #9aa4b8; --line: #2f3442; --line-subtle: #272c38;
-      --brand-yellow: #ffd426; --brand-yellow-hover: #ffe055; --brand-yellow-ink: #111827;
-      --accent: #3b82f6; --accent-hover: #60a5fa; --accent-soft: rgba(59, 130, 246, 0.18); --accent-ink: #ffffff;
-      --pos: #4ade80; --neg: #f87171; --warn: #ffd426; --warn-soft: rgba(255, 212, 38, 0.10); --warn-border: rgba(255, 212, 38, 0.30);
-      --home-bg: rgba(74, 222, 128, 0.22); --home-ink: #86efac; --away-bg: rgba(248, 113, 113, 0.22); --away-ink: #fca5a5; --score-bg: #16181f; --score-ink: #f8fafc;
-      --chart-1: #60a5fa; --chart-2: #fb923c; --chart-3: #4ade80; --chart-4: #94a3b8; --chart-5: #f472b6;
-      --link: #60a5fa; --placeholder: #6c778e;
-      --card-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55); --watermark-opacity: 0.12;
-    }
-    *, *::before, *::after { box-sizing: border-box; }
-    html { -webkit-text-size-adjust: 100%; }
-    body {
-      margin: 0; background: var(--bg); color: var(--ink);
-      font-family: var(--font-sans); font-size: var(--text-body); line-height: 1.5; -webkit-font-smoothing: antialiased;
-      transition: background-color 180ms var(--ease), color 180ms var(--ease);
-    }
-    h1, h2, h3, p { margin: 0; }
-    h1 { font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1; white-space: nowrap; }
-    h2 { font-family: var(--font-display); font-size: var(--text-heading); font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; }
-    h3 { font-family: var(--font-display); font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; }
-    p.prose, .muted-prose { max-width: 65ch; }
-    .muted { color: var(--ink-muted); font-size: var(--text-sm); }
-    .tabnum { font-variant-numeric: tabular-nums; }
-    .pos { color: var(--pos); }
-    .neg { color: var(--neg); }
-    .pri { color: var(--accent); }
-    .hidden { display: none !important; }
-    .rel { position: relative; }
-
-    /* Game-Style Sticky Masthead */
-    .topbar {
-      position: sticky; top: 0; z-index: 50; background: var(--topbar-bg);
-      border-bottom: 3px solid var(--topbar-border);
-      transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
-    }
-    [data-theme="dark"] .topbar { border-bottom-width: 2px; }
-    .topbar-inner {
-      max-width: 1320px; margin: 0 auto; padding: 6px 16px;
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; min-height: 60px;
-    }
-    .brand { display: inline-flex; align-items: center; gap: 9px; padding: 4px 0; flex-shrink: 0; }
-    .brand-mark { flex-shrink: 0; display: block; filter: drop-shadow(0 2px 0 #111827); }
-    .jvb-wordmark {
-      color: #ffffff;
-      text-shadow: -1.5px -1.5px 0 #111827, 1.5px -1.5px 0 #111827, -1.5px 1.5px 0 #111827, 1.5px 1.5px 0 #111827, 0 2.5px 0 #111827;
-    }
-    .brand-pill {
-      font-family: var(--font-display); font-weight: 700; font-size: 0.75rem; padding: 2px 10px;
-      border-radius: 9999px; background: var(--brand-yellow); color: var(--brand-yellow-ink); line-height: 1.35;
-    }
-    .nav-tabs {
-      display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none;
-      max-width: 100%; order: 3; width: 100%; border-top: 1px solid rgba(255, 255, 255, 0.22); margin: 0; padding: 6px 0 2px;
-    }
-    [data-theme="dark"] .nav-tabs { border-top-color: rgba(255, 255, 255, 0.08); }
-    .nav-tabs::-webkit-scrollbar { display: none; }
-    .tab-btn {
-      position: relative; appearance: none; background: transparent; border: none; border-radius: 9999px;
-      color: var(--topbar-muted); font-family: var(--font-display); font-size: 0.875rem; font-weight: 700;
-      padding: 7px 14px; cursor: pointer; white-space: nowrap; flex-shrink: 0; text-transform: lowercase;
-      transition: background-color 160ms var(--ease), color 160ms var(--ease);
-    }
-    #nav-tabs-advanced { gap: 2px; }
-    #nav-tabs-advanced .tab-btn { padding: 6px 8px; font-size: 0.8rem; }
-    .tab-btn:hover { color: var(--topbar-ink); background: rgba(255, 255, 255, 0.14); }
-    .tab-btn[aria-selected="true"] {
-      background: var(--brand-yellow); color: var(--brand-yellow-ink);
-      box-shadow: 0 2px 8px rgba(17, 24, 39, 0.16);
-    }
-    .nav-utils { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 2px 0; }
-    .topbar .btn {
-      background: var(--topbar-pill-bg); color: var(--topbar-pill-ink); border-color: transparent;
-      font-family: var(--font-display); font-weight: 700;
-    }
-    .topbar .btn:hover { background: var(--surface); border-color: var(--brand-yellow); color: var(--ink); }
-    .topbar .mode-switch { background: var(--topbar-pill-bg); border-color: transparent; }
-    .topbar .mode-switch .seg-btn { color: var(--topbar-pill-ink); opacity: 0.72; }
-    .topbar .mode-switch .seg-btn.is-active { background: var(--accent); color: var(--accent-ink); opacity: 1; }
-    @media (max-width: 639px) {
-      h1 { font-size: 1.05rem; }
-      .brand { gap: 7px; }
-      .nav-utils { gap: 4px; }
-      .nav-utils .btn-sm { padding: 5px 9px; }
-      .tab-btn { padding: 6px 10px; font-size: 0.8125rem; }
-      .search-meta-hide-sm { display: none !important; }
-    }
-    @media (min-width: 1024px) {
-      .topbar-inner { padding: 0 20px; flex-wrap: nowrap; min-height: 60px; gap: 8px 10px; }
-      .nav-tabs { order: 0; width: auto; border-top: none; margin: 0; padding: 0; flex: 1; min-width: 0; }
-      .nav-tabs .tab-btn:first-child { margin-left: auto; }
-      .nav-tabs .tab-btn:last-child { margin-right: auto; }
-    }
-
-    /* Main Workspace & Search */
-    .wrap { max-width: 1320px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
-    @media (min-width: 768px) { .wrap { padding: 20px 24px 28px; gap: 20px; } }
-    .disclaimer-banner {
-      display: flex; align-items: flex-start; gap: 10px;
-      background: var(--warn-soft); border: 1px solid var(--warn-border); border-left: 4px solid var(--warn);
-      border-radius: var(--radius-sm); padding: 10px 14px; font-size: var(--text-sm); color: var(--ink); line-height: 1.45;
-    }
-    .disclaimer-icon { color: var(--warn); flex-shrink: 0; margin-top: 2px; }
-    .disclaimer-banner a, .disclaimer-banner .disclaimer-link {
-      color: var(--link); font-weight: 700; text-decoration: underline; text-underline-offset: 2px;
-      background: none; border: none; padding: 0; font: inherit; font-weight: 700; cursor: pointer;
-    }
-    .disclaimer-banner a:hover, .disclaimer-banner .disclaimer-link:hover { opacity: 0.85; }
-    .workspace-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
-    .search-shell { position: relative; flex: 1 1 320px; max-width: 540px; min-width: 240px; }
-    .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-muted); pointer-events: none; }
-    input[type="text"].search-input {
-      width: 100%; background: var(--surface); color: var(--ink); border: 1.5px solid var(--line); border-radius: 9999px;
-      padding: 9px 150px 9px 40px; font-family: var(--font-sans); font-size: var(--text-sm); font-weight: 600; outline: none;
-      transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
-    }
-    @media (max-width: 639px) { input[type="text"].search-input { padding: 9px 72px 9px 40px; } }
-    input[type="text"].search-input::placeholder { color: var(--placeholder); }
-    input[type="text"].search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-    .search-meta { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 8px; pointer-events: none; }
-    .search-meta .clear-btn { pointer-events: auto; }
-    .clear-btn {
-      background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9999px; color: var(--ink-muted);
-      font-family: var(--font-display); font-size: var(--text-sm); font-weight: 600; padding: 2px 10px; cursor: pointer;
-      transition: color 140ms var(--ease), border-color 140ms var(--ease);
-    }
-    .clear-btn:hover { color: var(--ink); border-color: var(--accent); }
-    .kbd-hint {
-      border: 1px solid var(--line); background: var(--surface-subtle); color: var(--ink-muted);
-      border-radius: 9999px; padding: 1px 8px; font-size: 0.75rem; font-weight: 700; line-height: 1.4;
-    }
-
-    /* Layout Grids & Surfaces */
-    .panel {
-      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0;
-      box-shadow: var(--card-shadow); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
-      transition: background-color 180ms var(--ease), border-color 180ms var(--ease);
-    }
-    @media (min-width: 768px) { .panel { padding: 18px 20px; } }
-    .band { background: var(--surface-subtle); border-radius: var(--radius-sm); padding: 12px 14px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .between { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
-    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-    .grid-12 { display: grid; grid-template-columns: 1fr; gap: 16px; }
-    .grid-2 > *, .grid-12 > *, .grid-4 > * { min-width: 0; }
-    @media (min-width: 640px) { .grid-4 { grid-template-columns: repeat(4, 1fr); } }
-    @media (min-width: 1024px) {
-      .grid-2 { grid-template-columns: 1fr 1fr; }
-      .grid-12 { grid-template-columns: repeat(12, 1fr); }
-      .col-4 { grid-column: span 4; } .col-5 { grid-column: span 5; }
-      .col-7 { grid-column: span 7; } .col-8 { grid-column: span 8; }
-    }
-
-__APP_SIMPLE_CSS__
-  </style>
+  __HEAD_ASSETS__
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -235,7 +78,16 @@ __APP_SIMPLE_CSS__
     </div>
   </header>
 
-  <div class="wrap">
+  <main id="main-content" class="wrap">
+    <noscript>
+      <div class="disclaimer-banner" role="alert">
+        <p>Just Volleyball Stats requires JavaScript to load and display player rankings and match analytics.</p>
+      </div>
+    </noscript>
+    <div id="data-skew-banner" class="skew-banner hidden" role="status" aria-live="polite">
+      <span>A newer stats update is live. Reload to refresh the page and avoid stale data mismatches.</span>
+      <button id="data-skew-reload" type="button" class="btn btn-sm btn-primary">Reload</button>
+    </div>
     <div class="disclaimer-banner" role="note">
       <svg class="disclaimer-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="10"></circle>
@@ -250,13 +102,13 @@ __APP_SIMPLE_CSS__
           <circle cx="11" cy="11" r="8"></circle>
           <path d="m21 21-4.3-4.3"></path>
         </svg>
-        <input id="main-player-search" class="search-input" type="text" aria-label="Search players" placeholder="search any player by name or steamid..." autocomplete="off" />
+        <input id="main-player-search" class="search-input" type="text" role="combobox" aria-expanded="false" aria-controls="main-search-results" aria-autocomplete="list" aria-label="Search players" placeholder="search any player by name or steamid..." autocomplete="off" />
         <div class="search-meta">
-          <span id="main-search-status" class="muted tabnum search-meta-hide-sm"></span>
+          <span id="main-search-status" class="muted tabnum search-meta-hide-sm" aria-live="polite"></span>
           <button id="main-search-clear" type="button" class="clear-btn hidden">clear</button>
           <kbd id="main-search-kbd" class="kbd-hint search-meta-hide-sm" aria-hidden="true">/</kbd>
         </div>
-        <div id="main-search-results" class="dropdown hidden"></div>
+        <div id="main-search-results" class="dropdown hidden" role="listbox" aria-label="Player search results"></div>
       </div>
       <p id="hdr-sub" class="muted tabnum" style="font-weight:600;"></p>
     </div>
@@ -281,17 +133,19 @@ __APP_SIMPLE_CSS__
         <div id="s-home-upsell"></div>
       </section>
       <section id="simple-player" class="simple-panel hidden">
+        <div id="pc-not-found" class="pc-not-found hidden" role="status" aria-live="polite"></div>
         <div id="pc-hero" class="pc-hero"></div>
         <div class="pc-subnav">
           <div class="pc-subnav-left">
             <select id="s-player-select" aria-label="Select player card"></select>
           </div>
           <div id="pc-subtabs" class="seg-control pc-subtabs" role="tablist" aria-label="Player card sections">
-            <button type="button" class="seg-btn is-active" data-pc-tab="matches" aria-selected="true">matches</button>
-            <button type="button" class="seg-btn" data-pc-tab="roles" aria-selected="false">roles</button>
-            <button type="button" class="seg-btn" data-pc-tab="duos" aria-selected="false">duos</button>
+            <button type="button" role="tab" class="seg-btn is-active" data-pc-tab="matches" aria-selected="true">matches</button>
+            <button type="button" role="tab" class="seg-btn" data-pc-tab="roles" aria-selected="false">roles</button>
+            <button type="button" role="tab" class="seg-btn" data-pc-tab="duos" aria-selected="false">duos</button>
           </div>
           <div class="pc-subnav-actions">
+            <button id="pc-copy-link" type="button" class="btn btn-sm copy-link-btn">Copy Link</button>
             <button id="s-player-cmp-btn" type="button" class="btn btn-sm btn-yellow">compare</button>
             <button id="s-player-adv-link" type="button" class="btn btn-sm btn-primary">full profile</button>
           </div>
@@ -309,7 +163,7 @@ __APP_SIMPLE_CSS__
       </section>
       <section id="simple-compare" class="simple-panel hidden">
         <div class="panel">
-          <div class="between"><h2>head-to-head comparison</h2><div class="row"><select id="s-cmp-a" aria-label="First player"></select><button id="s-cmp-swap" type="button" class="btn btn-sm btn-yellow">swap</button><select id="s-cmp-b" aria-label="Second player"></select></div></div>
+          <div class="between"><h2>head-to-head comparison</h2><div class="row"><select id="s-cmp-a" aria-label="First player"></select><button id="s-cmp-swap" type="button" class="btn btn-sm btn-yellow">swap</button><select id="s-cmp-b" aria-label="Second player"></select><button id="s-cmp-copy-link" type="button" class="btn btn-sm copy-link-btn">Copy Link</button></div></div>
           <div id="s-cmp-quick" class="quick-links"></div><div id="s-cmp-summary" style="display:flex;flex-direction:column;gap:12px;"></div>
         </div>
         <div class="panel"><h3>skill &amp; rating breakdown</h3><div id="s-cmp-bars"></div></div>
@@ -414,7 +268,7 @@ __APP_SIMPLE_CSS__
             <h2>Player percentile radar</h2>
             <span id="radar-qual-lbl" class="muted"></span>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;">
+          <div class="cmp-select-grid">
             <label><span class="muted" style="display:block;margin-bottom:4px;">Player A (Solid)</span><select id="cmp-a" style="width:100%;"></select></label>
             <label><span class="muted" style="display:block;margin-bottom:4px;">Player B (Dashed)</span><select id="cmp-b" style="width:100%;"></select></label>
             <button id="cmp-swap" type="button" class="btn btn-sm" title="Swap Player A and Player B">Swap</button>
@@ -440,8 +294,8 @@ __APP_SIMPLE_CSS__
       <div class="panel">
         <div class="between">
           <div class="seg-control" role="tablist" aria-label="Leaderboard dataset">
-            <button id="tbl-mode-eff" type="button" class="seg-btn is-active" aria-selected="true"></button>
-            <button id="tbl-mode-mmr" type="button" class="seg-btn" aria-selected="false"></button>
+            <button id="tbl-mode-eff" type="button" role="tab" class="seg-btn is-active" aria-selected="true"></button>
+            <button id="tbl-mode-mmr" type="button" role="tab" class="seg-btn" aria-selected="false"></button>
           </div>
           <div class="row">
             <select id="tbl-arch-filter" aria-label="Filter by archetype">
@@ -462,6 +316,7 @@ __APP_SIMPLE_CSS__
             <tbody id="main-tbl-body"></tbody>
           </table>
         </div>
+        <div id="main-tbl-more" class="tbl-pager"></div>
       </div>
     </section>
 
@@ -528,6 +383,7 @@ __APP_SIMPLE_CSS__
               <tbody id="prof-match-log"></tbody>
             </table>
           </div>
+          <div id="prof-log-more" class="tbl-pager"></div>
         </div>
       </div>
     </section>
@@ -856,7 +712,7 @@ __APP_SIMPLE_CSS__
         </div>
       </div>
     </footer>
-  </div>
+  </main>
 
   <!-- Searchable Glossary Modal -->
   <div id="glossary-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="glossary-title">
@@ -891,42 +747,15 @@ __APP_SIMPLE_CSS__
     <div class="modal-box" style="max-width:680px;">
       <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
         <h2 id="match-modal-title">match recap</h2>
-        <button id="close-match-modal" type="button" class="btn btn-sm">close</button>
+        <div class="row">
+          <button id="match-copy-link" type="button" class="btn btn-sm copy-link-btn">Copy Link</button>
+          <button id="close-match-modal" type="button" class="btn btn-sm">close</button>
+        </div>
       </div>
       <div id="match-modal-body" class="upload-body"></div>
     </div>
   </div>
 
-  <script>
-  (async function () {
-    const INLINE_SITE_DATA = __SITE_DATA_JSON__;
-    const DATA_VER = "__DATA_VER__";
-    let SITE_DATA = INLINE_SITE_DATA;
-    if (!SITE_DATA) {
-      const hdr = document.getElementById("hdr-sub");
-      if (hdr) hdr.textContent = "loading stats...";
-      try {
-        const qs = DATA_VER ? `?v=${encodeURIComponent(DATA_VER)}` : "";
-        const res = await fetch(`data/summary.json${qs}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        SITE_DATA = await res.json();
-      } catch (err) {
-        const msg = `Failed to load stats data (${err && err.message ? err.message : err}). If opening locally, serve via HTTP (e.g. python -m http.server).`;
-        if (hdr) hdr.textContent = msg;
-        const root = document.getElementById("simple-root");
-        if (root) { const p = document.createElement("p"); p.className = "muted prose"; p.textContent = msg; const pnl = document.createElement("div"); pnl.className = "panel"; pnl.innerHTML = "<h2>Unable to load stats</h2>"; pnl.appendChild(p); root.replaceChildren(pnl); }
-        return;
-      }
-    }
-__APP_CORE_JS__
-__APP_ROLES_JS__
-__APP_EXTRA_JS__
-__APP_VIEWS_JS__
-__APP_UPLOAD_JS__
-__APP_SIMPLE_JS__
-__APP_ABOUT_JS__
-__APP_PLAYER_CARD_JS__
-  })();
-  </script>
+  __BODY_SCRIPTS__
 </body>
 </html>

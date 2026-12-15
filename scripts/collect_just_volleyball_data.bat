@@ -43,6 +43,25 @@ using System.Web.Script.Serialization;
 
 public static class JvCollector {
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    private const int MaxVbrUncompBytes = 32 * 1024 * 1024;
+    private static readonly HashSet<string> ForbiddenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "chat", "cfg", "bindings", "seals", "achievements", "cosmetics",
+        "settings", "ui_prefs", "steam_token", "token", "auth_token",
+        "password", "frames", "pose_frames", "poses"
+    };
+    private static readonly HashSet<string> MatchKeepKeys = new HashSet<string>(StringComparer.Ordinal) {
+        "away_score", "away_sets", "home_score", "home_sets", "kind", "left",
+        "match_token", "mode", "my_name", "my_score", "my_sets", "net_role",
+        "online", "players", "replay", "rk", "rseed", "set_scores", "stage",
+        "their_score", "their_sets", "tod", "ts", "won"
+    };
+    private static readonly HashSet<string> PlayerKeepKeys = new HashSet<string>(StringComparer.Ordinal) {
+        "ace", "ast", "blk", "dev", "dig", "left", "name", "pts",
+        "rcv", "ready_name", "rk", "set", "sid", "side", "spk"
+    };
+    private static readonly HashSet<string> RkKeepKeys = new HashSet<string>(StringComparer.Ordinal) {
+        "d", "from", "to"
+    };
 
     private static string ReadAllTextShared(string path) {
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -81,6 +100,7 @@ public static class JvCollector {
             var res = new Dictionary<string, object>(dict.Count);
             foreach (DictionaryEntry de in dict) {
                 string key = de.Key == null ? "" : Convert.ToString(de.Key, CultureInfo.InvariantCulture);
+                if (ForbiddenKeys.Contains(key)) continue;
                 res[key] = SanitizeForJson(de.Value);
             }
             return res;
@@ -109,26 +129,31 @@ public static class JvCollector {
         }
     }
 
+    private static Dictionary<string, object> FilterDictKeys(IDictionary raw, HashSet<string> allow) {
+        var outDict = new Dictionary<string, object>(raw.Count);
+        foreach (DictionaryEntry de in raw) {
+            string k = de.Key == null ? "" : Convert.ToString(de.Key, CultureInfo.InvariantCulture);
+            if (ForbiddenKeys.Contains(k) || !allow.Contains(k)) continue;
+            outDict[k] = de.Value;
+        }
+        return outDict;
+    }
+
     private static Dictionary<string, object> CleanMatchDict(IDictionary raw) {
         var outDict = new Dictionary<string, object>();
         foreach (DictionaryEntry de in raw) {
-            string k = Convert.ToString(de.Key, CultureInfo.InvariantCulture);
-            if (k == "chat") continue;
+            string k = de.Key == null ? "" : Convert.ToString(de.Key, CultureInfo.InvariantCulture);
+            if (ForbiddenKeys.Contains(k) || !MatchKeepKeys.Contains(k)) continue;
             if (k == "players" && de.Value is IList) {
                 var rawPlayers = (IList)de.Value;
                 var cleanPlayers = new List<object>(rawPlayers.Count);
                 for (int i = 0; i < rawPlayers.Count; i++) {
                     var pd = rawPlayers[i] as IDictionary;
-                    if (pd == null) continue;
-                    var cp = new Dictionary<string, object>();
-                    foreach (DictionaryEntry pde in pd) {
-                        string pk = Convert.ToString(pde.Key, CultureInfo.InvariantCulture);
-                        if (pk == "cfg") continue;
-                        cp[pk] = pde.Value;
-                    }
-                    cleanPlayers.Add(cp);
+                    if (pd != null) cleanPlayers.Add(FilterDictKeys(pd, PlayerKeepKeys));
                 }
                 outDict["players"] = cleanPlayers;
+            } else if (k == "rk" && de.Value is IDictionary) {
+                outDict["rk"] = FilterDictKeys((IDictionary)de.Value, RkKeepKeys);
             } else {
                 outDict[k] = de.Value;
             }
@@ -508,7 +533,9 @@ public static class JvCollector {
                 throw new NotSupportedException("Unexpected GCPF compression mode " + cmode);
             }
             if (bsize == 0) throw new InvalidDataException("Zero GCPF block size");
-            int bc = (int)(total / bsize) + 1;
+            ulong bcLong = ((ulong)total / bsize) + 1UL;
+            if (bcLong > 1048576UL) throw new InvalidDataException("Invalid GCPF block count: " + bcLong);
+            int bc = (int)bcLong;
             uint[] csizes = new uint[bc];
             for (int i = 0; i < bc; i++) csizes[i] = br.ReadUInt32();
 
@@ -522,12 +549,16 @@ public static class JvCollector {
                 Dictionary<string, object> metaDict = null;
 
                 for (int bi = 0; bi < bc; bi++) {
+                    if (csizes[bi] > (uint)MaxVbrUncompBytes) throw new InvalidDataException("Oversized GCPF block");
                     byte[] cblock = br.ReadBytes((int)csizes[bi]);
                     if (cblock.Length < (int)csizes[bi]) throw new EndOfStreamException("Truncated GCPF block");
                     using (var cms = new MemoryStream(cblock))
                     using (var gz = new GZipStream(cms, CompressionMode.Decompress)) {
                         int read;
                         while ((read = gz.Read(copyBuf, 0, copyBuf.Length)) > 0) {
+                            if (ms.Length + read > MaxVbrUncompBytes) {
+                                throw new InvalidDataException("VBR decompression exceeded 32 MB limit");
+                            }
                             ms.Write(copyBuf, 0, read);
                         }
                     }
@@ -585,7 +616,7 @@ public static class JvCollector {
                         var cs = new Dictionary<string, object>(sd.Count);
                         foreach (DictionaryEntry de in sd) {
                             string k = Convert.ToString(de.Key, CultureInfo.InvariantCulture);
-                            if (k == "cfg") continue;
+                            if (ForbiddenKeys.Contains(k)) continue;
                             cs[k] = de.Value;
                         }
                         cleanSlots.Add(cs);
@@ -608,7 +639,7 @@ public static class JvCollector {
                                 var cd = new Dictionary<string, object>(dd.Count);
                                 foreach (DictionaryEntry dde in dd) {
                                     string dk = Convert.ToString(dde.Key, CultureInfo.InvariantCulture);
-                                    if (dk == "cfg") continue;
+                                    if (ForbiddenKeys.Contains(dk)) continue;
                                     cd[dk] = dde.Value;
                                 }
                                 ce["d"] = cd;
@@ -705,6 +736,10 @@ Add-Type -TypeDefinition $csCode -ReferencedAssemblies $refAssemblies
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $seenHashes = New-Object 'System.Collections.Generic.HashSet[string]'
 $errorsList = New-Object 'System.Collections.Generic.List[string]'
+function Scrub-ErrMsg([string]$m) {
+    if (-not $m) { return '' }
+    return ([regex]::Replace($m, '(?i)([A-Z]:\\Users\\|/Users/)[^\\/\r\n]+', '${1}<USER>'))
+}
 
 $counts = [ordered]@{
     profiles_scanned = 0
@@ -791,7 +826,7 @@ try {
             [System.IO.File]::WriteAllBytes($outPath, $bytes)
             $counts.profiles_saved++
         } catch {
-            $msg = "profiles ($($item.Rel)): $($_.Exception.Message)"
+            $msg = Scrub-ErrMsg "profiles ($($item.Rel)): $($_.Exception.Message)"
             $errorsList.Add($msg)
             Write-Host "  [WARN] $msg" -ForegroundColor Yellow
         }
@@ -837,7 +872,7 @@ try {
                 [System.IO.File]::WriteAllBytes($outPath, $bytes)
                 $counts.save_backups_saved++
             } catch {
-                $msg = "save_backup ($rel): $($_.Exception.Message)"
+                $msg = Scrub-ErrMsg "save_backup ($rel): $($_.Exception.Message)"
                 $errorsList.Add($msg)
                 Write-Host "  [WARN] $msg" -ForegroundColor Yellow
             }
@@ -862,7 +897,7 @@ try {
                 }
             } catch {
                 $counts.vbr_errors++
-                $msg = "vbr ($($_.Name)): $($_.Exception.Message)"
+                $msg = Scrub-ErrMsg "vbr ($($_.Name)): $($_.Exception.Message)"
                 $errorsList.Add($msg)
                 Write-Host "  [WARN] $msg" -ForegroundColor Yellow
             }
@@ -889,12 +924,26 @@ try {
         )
         errors            = @($errorsList)
     }
+    if ($playerSid -notmatch '^7656119\d{10}$') {
+        Write-Host '[ERROR] Pre-flight check failed: missing valid 17-digit SteamID64 (7656119...) in profiles.' -ForegroundColor Red
+        exit 1
+    }
     [System.IO.File]::WriteAllText((Join-Path $stageDir 'manifest.json'), ($manifest | ConvertTo-Json -Depth 10), $utf8NoBom)
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stageDir -Recurse -File)
+    if ($stagedFiles.Count -gt 200) {
+        Write-Host "[ERROR] Pre-flight check failed: $($stagedFiles.Count) files exceeds Worker 200-entry limit." -ForegroundColor Red
+        exit 1
+    }
 
     Write-Host ''
     Write-Host 'Creating zip archive...'
     [JvCollector]::BuildZip($stageDir, $zipPath)
     $zipInfo = Get-Item -LiteralPath $zipPath
+    if ($zipInfo.Length -gt 15728640) {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+        Write-Host "[ERROR] Pre-flight check failed: zip ($($zipInfo.Length) bytes) exceeds Worker 15 MB limit." -ForegroundColor Red
+        exit 1
+    }
     $sizeStr = if ($zipInfo.Length -ge 1MB) { ('{0:N2} MB' -f ($zipInfo.Length / 1MB)) } else { ('{0:N1} KB' -f ($zipInfo.Length / 1KB)) }
 
     Write-Host ''

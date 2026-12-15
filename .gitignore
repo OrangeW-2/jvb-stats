@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local caches & refresh monitor state
+.cache/
+
+# Local / CI staging & build outputs
+_r2_staging/
+_site/
+*.tmp
+
+# Submitted player bundles & historical PBP archive
+data/submissions/*.zip
+data/submissions/*.json.gz
+data/pbp_archive.json.gz
+
+# Cloudflare Worker local state & secrets
+worker/.wrangler/
+worker/.dev.vars
+worker/node_modules/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Local-only agent rules
+AGENTS.md
+GEMINI.md

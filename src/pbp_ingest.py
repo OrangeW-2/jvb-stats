@@ -7,11 +7,32 @@ import datetime as dt
 import gzip
 import json
 import pathlib
+import sys
+import tempfile
 import zipfile
 from collections import Counter, defaultdict
 
 import ingest as _ing
 import r2_sync
+import sanitize
+
+
+def _write_json_gz_atomic(path: pathlib.Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_path = pathlib.Path(tf.name)
+            with gzip.GzipFile(fileobj=tf, mode="wb") as gf:
+                gf.write(raw_bytes)
+        tmp_path.replace(path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _clean_rally(r: dict) -> dict:
@@ -107,9 +128,15 @@ def _merge_rallies_by_session(archived: list[dict], live: list[dict]) -> list[di
 
 def _vbr_entry_ts(item: dict) -> float:
     mt = str(item.get("mtime_utc") or "")
+    if not mt:
+        return 0.0
     try:
-        return dt.datetime.fromisoformat(mt.replace("Z", "+00:00")).timestamp()
-    except Exception:
+        parsed = dt.datetime.fromisoformat(mt.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    except Exception as exc:
+        print(f"WARN: Invalid VBR mtime_utc {mt!r}: {exc}", file=sys.stderr)
         return 0.0
 
 
@@ -149,8 +176,11 @@ def _collect_vbr_pbp_rallies(
                     raw_vbr = r2_sync.read_zip_member_limited(
                         zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES
                     )
-                    entries = json.loads(raw_vbr.decode("utf-8"))
-            except Exception:
+                    entries = sanitize.loads_strict_json(raw_vbr)
+                    if not isinstance(entries, list):
+                        raise ValueError("replays/vbr_replays.json must be a list")
+            except Exception as exc:
+                print(f"WARN: Failed reading ZIP VBR JSON {zp}: {exc}", file=sys.stderr)
                 stats["zip_vbr_read_errors"] += 1
                 continue
             for item in entries:
@@ -248,21 +278,31 @@ def extract_pbp_rallies(
                                 raw = r2_sync.read_zip_member_limited(zf, info.filename, r2_sync.MAX_ZIP_PBP_BYTES)
                                 if nm_low.endswith(".gz"):
                                     raw = r2_sync.read_gzip_bytes_limited(raw, r2_sync.MAX_ZIP_PBP_BYTES)
-                                doc = json.loads(raw.decode("utf-8"))
+                                doc = sanitize.loads_strict_json(raw)
                                 rs = doc.get("rallies", []) if isinstance(doc, dict) else []
                                 comm_rallies.extend(r for r in rs if isinstance(r, dict))
                                 stats["zip_pbp_json_files"] += 1
-                            except Exception:
+                            except Exception as exc:
+                                print(f"WARN: Failed reading ZIP PBP member {zp.name}:{info.filename}: {exc}", file=sys.stderr)
                                 continue
-            except Exception:
+            except Exception as exc:
+                print(f"WARN: Failed opening ZIP {zp} for PBP: {exc}", file=sys.stderr)
                 continue
 
     comm_rallies.extend(r2_sync.iter_json_gz_pbp_rallies(submissions_dir))
 
     archived: list[dict] = []
     if archive_path is not None and archive_path.exists():
-        with gzip.open(archive_path, "rt", encoding="utf-8") as gf:
-            archived = json.load(gf).get("rallies", [])
+        raw_arch = r2_sync.read_gzip_bytes_limited(
+            archive_path.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES
+        )
+        arch_doc = sanitize.loads_strict_json(raw_arch)
+        if not isinstance(arch_doc, dict):
+            raise ValueError(f"Expected JSON object in PBP archive {archive_path}")
+        raw_rallies = arch_doc.get("rallies", [])
+        if not isinstance(raw_rallies, list):
+            raise ValueError(f"Expected list for 'rallies' in PBP archive {archive_path}")
+        archived = raw_rallies
 
     archived_full_seeds = {
         r.get("seed") for r in (*archived, *comm_rallies)
@@ -286,9 +326,7 @@ def extract_pbp_rallies(
         merged_sess = {_session_key(r) for r in merged}
         stats["merged_rallies"] = len(merged)
         if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess:
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            with gzip.open(archive_path, "wt", encoding="utf-8") as gf:
-                json.dump({"rallies": merged}, gf, ensure_ascii=False, separators=(",", ":"))
+            _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
     return {"rallies": rallies_out, "stats": dict(stats)}
@@ -302,7 +340,5 @@ if __name__ == "__main__":
     blobs = _ing.discover_profile_blobs(args.local_root, None, include_local=True)
     sid_lat, _, nm_sid = _ing.build_identity_maps(blobs)
     res = extract_pbp_rallies(args.local_root, True, sid_lat, nm_sid)
-    args.export_pbp.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(args.export_pbp, "wt", encoding="utf-8") as gf:
-        json.dump({"rallies": res["rallies"]}, gf, ensure_ascii=False, separators=(",", ":"))
+    _write_json_gz_atomic(args.export_pbp, {"rallies": res["rallies"]})
     print(f"Exported {len(res['rallies'])} rallies to {args.export_pbp}")
