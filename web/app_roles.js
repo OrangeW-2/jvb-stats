@@ -538,7 +538,7 @@
       xLabel: "Setting workload (2nd-touch sets + attacks / rally)",
       yLabel: "S-Eff (Archetype EB, legacy-scaled)",
       selIdx: state.rSSel,
-      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> (±${fmt(p.s_se, 1)}) · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}% · BlkEPA: ${fmt(p.blk_epa, 2, true)} (${p.blk_n})`,
+      tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> (±${fmt(p.s_se, 1)}) · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}%`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
     });
 
@@ -564,7 +564,6 @@
         ["Attackable% / Err%", `${fmt(p.att_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Box Ast/Set", p.box_ast_pct !== null ? `${fmt(p.box_ast_pct, 1)}% (${p.box_ast}/${p.box_sets})` : "-", ""],
         ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
-        ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
@@ -584,7 +583,6 @@
       { k: "err_pct", lbl: "Err%", tip: "Direct terminal set or 2nd-touch attack error rate" },
       { k: "tm_hit", lbl: "TmHit%", tip: "Teammate TrueHit% immediately after player's set" },
       { k: "box_ast_pct", lbl: "Ast/Set", tip: "Box-score assist conversion % (>=10 box sets)" },
-      { k: "blk_epa", lbl: "BlkEPA", tip: "Front-row block Markov EPA per 100 rallies (secondary setter role)" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-setter-tbl-head", "r-setter-tbl-body", list, cols, state.rSSort, state.rSSel,
@@ -602,7 +600,6 @@
         <td class="right">${fmt(r.err_pct, 1)}%</td>
         <td class="right">${fmt(r.tm_hit, 3)}</td>
         <td class="right">${r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-"}</td>
-        <td class="right">${fmt(r.blk_epa, 2, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
       r => (state.rSDimLow && r.low_conf ? "is-low-conf" : ""),
       renderSetterTab);
