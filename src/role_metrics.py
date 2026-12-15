@@ -552,7 +552,7 @@ def compute_role_metrics(
         lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0}
     )
     set_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"act": 0, "sets": 0, "dumps": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0}
+        lambda: {"act": 0, "sets": 0, "dumps": 0, "dump_win": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0}
     )
     spk_acc: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"att_n": 0, "spk_n": 0, "tip_n": 0, "sum_epa": 0.0, "true_kills": 0, "att_err": 0, "rec_d": 0.0, "rec_n": 0}
@@ -691,6 +691,8 @@ def compute_role_metrics(
                     if is_dump:
                         sa["dumps"] += 1
                         sa["dump_delta"] += delta
+                        if sg == "D_win":
+                            sa["dump_win"] += 1
                     else:
                         sa["sets"] += 1
                         if i + 1 < L:
@@ -804,6 +806,7 @@ def compute_role_metrics(
             box_ast_pct = (100.0 * bs["ast"] / bs["set"]) if bs["set"] >= 10 else None
             tm_hit = ((sa["tm_kill"] - sa["tm_err"]) / sa["tm_att"]) if sa["tm_att"] > 0 else None
             dump_100 = (100.0 * sa["dump_delta"] / sa["dumps"]) if sa["dumps"] > 0 else None
+            dump_win_pct = (100.0 * sa["dump_win"] / sa["dumps"]) if sa["dumps"] >= 5 else None
             qual_s = bool(s_nr >= SET_QUAL_MIN_RALLIES and act >= SET_QUAL_MIN_ACT)
             is_prim_s = bool((s_nr / max(1, nr)) >= 0.50)
             set_blk_epa_100r = _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2)
@@ -822,6 +825,7 @@ def compute_role_metrics(
                     set_blk_epa_100r, p_set_blk_n[k], _clean_num(rec_s_eff, 2), sa["rec_n"],
                     _clean_num(s_arch, 4), _clean_num(set_arch["se"].get(k), 4),
                     _clean_num(set_arch["lambdas"].get(k), 4), set_arch["clusters"].get(k, -1),
+                    _clean_num(dump_win_pct, 1), sa["dump_win"],
                 ],
             ))
 

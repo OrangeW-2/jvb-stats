@@ -34,7 +34,7 @@
     setter: {
       label: "Setter", short: "SET", advTab: "setter", color: "var(--role-setter)", ink: "var(--role-setter)", src: roleSetters,
       eff: r => r.s_eff,
-      gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
+      gridCols: "minmax(180px,1.6fr) repeat(6, minmax(62px,0.65fr))",
       desc: "Qualified Setters (min 250 rallies, 100 sets) ranked by how often their sets create clean, scoring swings.",
       primaryStat: r => `${fmt(r.att_pct, 1)}% attackable`,
       detail: r => `${r.act.toLocaleString()} sets · ${fmt(r.set_share, 1)}% of team · ${fmt(r.err_pct, 1)}% errors`,
@@ -46,6 +46,7 @@
         { lbl: "Set Share", sortKey: "set_share", tip: "Percent of their team's sets handled by this player", val: r => fmt(r.set_share, 1) + "%" },
         { lbl: "Attackable %", sortKey: "att_pct", tip: "How often a set gives a teammate a clean swing (or scores on a dump)", val: r => fmt(r.att_pct, 1) + "%" },
         { lbl: "Assist %", sortKey: "box_ast_pct", tip: "How often a set leads straight to a teammate's point in box-score games", val: r => r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-" },
+        { lbl: "2T Win %", sortKey: "dump_win_pct", tip: "How often a 2nd-touch attack, tip, or dump scores a point right away", val: r => r.dump_win_pct !== null ? fmt(r.dump_win_pct, 1) + "%" : "-" },
         { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a set or dump loses the point right away (lower is better)", val: r => fmt(r.err_pct, 1) + "%" }
       ]
     },
