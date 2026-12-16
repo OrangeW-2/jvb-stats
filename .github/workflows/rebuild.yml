@@ -67,7 +67,11 @@ jobs:
       - name: Build site
         run: |
           mkdir -p _site
-          python src/build_site.py --no-local --submissions _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --out _site/index.html --split
+          PBP_FLAG="--no-pbp-archive"
+          if [ -f _r2_staging/pbp_archive.json.gz ]; then
+            PBP_FLAG="--pbp-archive _r2_staging/pbp_archive.json.gz"
+          fi
+          python src/build_site.py --no-local --submissions _r2_staging $PBP_FLAG --out _site/index.html --split
           test -d _site
 
       - name: Verify built output

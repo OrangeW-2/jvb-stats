@@ -24,7 +24,7 @@ CORPUS_R2_KEY = "corpus/jvb.sqlite.zst"
 CORPUS_PREV_R2_KEY = "corpus/jvb.sqlite.prev.zst"
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
-DEFAULT_ZSTD_LEVEL = 9
+DEFAULT_ZSTD_LEVEL = 6
 DEFAULT_MAX_DECOMP_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ZIP_TOTAL_DECOMP_BYTES = 128 * 1024 * 1024
 MANIFEST_MAX_BYTES = 262144
@@ -150,9 +150,41 @@ def _open_existing_db(db_path: pathlib.Path) -> sqlite3.Connection:
         raise
 
 
+_SQLITE_READ_CACHE: dict[str, tuple[tuple[str, int, int], Any]] = {}
+
+
+def clear_read_caches(db_path: pathlib.Path | None = None) -> None:
+    """Drop cached SQLite query payloads (for all DBs or one resolved path)."""
+    if db_path is None:
+        _SQLITE_READ_CACHE.clear()
+        return
+    resolved = str(pathlib.Path(db_path).resolve())
+    for k in [k for k, v in _SQLITE_READ_CACHE.items() if v[0][0] == resolved]:
+        del _SQLITE_READ_CACHE[k]
+
+
+def _cached_sqlite_read(kind: str, db_path: pathlib.Path, loader: Any) -> Any:
+    path = pathlib.Path(db_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Corpus SQLite database not found: {path}")
+    st = path.stat()
+    stat_key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+    hit = _SQLITE_READ_CACHE.get(kind)
+    if hit is not None and hit[0] == stat_key:
+        return hit[1]
+    conn = _open_existing_db(path)
+    try:
+        data = loader(conn)
+    finally:
+        conn.close()
+    _SQLITE_READ_CACHE[kind] = (stat_key, data)
+    return data
+
+
 def init_db(db_path: pathlib.Path) -> sqlite3.Connection:
     """Open or create the portable SQLite corpus DB (journal_mode=DELETE, schema_version=1)."""
     path = pathlib.Path(db_path)
+    clear_read_caches(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     try:
@@ -190,7 +222,7 @@ def compress_db_zst(db_path: pathlib.Path, level: int = DEFAULT_ZSTD_LEVEL) -> b
     raw = path.read_bytes()
     if len(raw) < len(SQLITE_MAGIC) or not raw.startswith(SQLITE_MAGIC):
         raise ValueError(f"Refusing to compress non-SQLite file {path} (header={raw[:16]!r}, size={len(raw)})")
-    return zstd.ZstdCompressor(level=level).compress(raw)
+    return zstd.ZstdCompressor(level=level, threads=-1).compress(raw)
 
 
 def decompress_db_zst(
@@ -226,6 +258,7 @@ def decompress_db_zst(
                 f"Decompressed payload is not a valid SQLite database (header={bytes(head)!r}, size={total})"
             )
         tmp_path.replace(dest)
+        clear_read_caches(dest)
         return dest
     except Exception:
         if tmp_path is not None and tmp_path.exists():
@@ -713,6 +746,10 @@ def ingest_bundle(
     if pbp_deleted:
         conn.execute("VACUUM")
 
+    db_row = conn.execute("PRAGMA database_list").fetchone()
+    if db_row and db_row[2]:
+        clear_read_caches(pathlib.Path(str(db_row[2])))
+
     pbp_rallies_total = int(conn.execute("SELECT COUNT(*) FROM pbp_rallies").fetchone()[0])
     return {
         "skipped": 0,
@@ -756,27 +793,25 @@ def find_corpus_db(submissions_dir: pathlib.Path | None) -> pathlib.Path | None:
 
 def iter_sqlite_profile_blobs(db_path: pathlib.Path) -> list[tuple[str, dict[str, Any]]]:
     """Return profile match rows wrapped in the profile-blob shape expected by ingest/extra_metrics."""
-    conn = _open_existing_db(db_path)
-    try:
+    def _load(conn: sqlite3.Connection) -> list[tuple[str, dict[str, Any]]]:
         rows = conn.execute(
             "SELECT match_json FROM profile_matches ORDER BY ts_int, match_key"
         ).fetchall()
-    finally:
-        conn.close()
-    if not rows:
-        return []
-    return [
-        (
-            f"{CORPUS_DB_FILENAME}:profile_matches",
-            {"profiles": [{"match_history": [json.loads(r[0]) for r in rows]}]},
-        )
-    ]
+        if not rows:
+            return []
+        return [
+            (
+                f"{CORPUS_DB_FILENAME}:profile_matches",
+                {"profiles": [{"match_history": [json.loads(r[0]) for r in rows]}]},
+            )
+        ]
+
+    return list(_cached_sqlite_read("profile_blobs", db_path, _load))
 
 
 def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
     """Return VBR replay entries sorted deterministically by replay_key."""
-    conn = _open_existing_db(db_path)
-    try:
+    def _load(conn: sqlite3.Connection) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
         rows = conn.execute(
             """
             SELECT file_name, mtime_ts, meta_json, slots_json, events_json
@@ -784,30 +819,29 @@ def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dic
             ORDER BY replay_key
             """
         ).fetchall()
-    finally:
-        conn.close()
-    return [
-        (
-            f"{CORPUS_DB_FILENAME}:{fname}",
-            float(mtime_ts),
-            json.loads(meta_json),
-            json.loads(slots_json),
-            json.loads(events_json),
-        )
-        for fname, mtime_ts, meta_json, slots_json, events_json in rows
-    ]
+        return [
+            (
+                f"{CORPUS_DB_FILENAME}:{fname}",
+                float(mtime_ts),
+                json.loads(meta_json),
+                json.loads(slots_json),
+                json.loads(events_json),
+            )
+            for fname, mtime_ts, meta_json, slots_json, events_json in rows
+        ]
+
+    return list(_cached_sqlite_read("vbr_entries", db_path, _load))
 
 
 def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
     """Return all archived contact-only PBP rally dicts ordered deterministically by (session_key, rally_idx)."""
-    conn = _open_existing_db(db_path)
-    try:
+    def _load(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT rally_json FROM pbp_rallies ORDER BY session_key, rally_idx"
         ).fetchall()
-    finally:
-        conn.close()
-    return [json.loads(r[0]) for r in rows]
+        return [json.loads(r[0]) for r in rows]
+
+    return list(_cached_sqlite_read("pbp_rallies", db_path, _load))
 
 
 def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int = 30) -> list[dict[str, str]]:

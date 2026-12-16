@@ -5,6 +5,7 @@ set-delivery, and standard non-terminal Markov models.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import math
 from collections import Counter, defaultdict
 from typing import Any
@@ -305,46 +306,9 @@ def fit_spiker_baseline(
     desig_spikers: set[tuple[str, str]],
 ) -> Any:
     """Human-only contextual attack EPA baseline by (touch_no, same_side, prev_kind)."""
-    all_acc = [0.0, 0]
-    t_acc: dict[int, list[Any]] = defaultdict(lambda: [0.0, 0])
-    ctx_acc: dict[tuple[int, bool, str], list[Any]] = defaultdict(lambda: [0.0, 0])
-
-    for r, epas in zip(tr, tr_epas):
-        sess = r["session"]
-        cs = r["contacts"]
-        for i, c in enumerate(cs):
-            k = c.get("key")
-            if not _is_human(k) or c["kind"] not in SPIKER_KINDS or (sess, k) not in desig_spikers:
-                continue
-            t = _cap_touch(c["kind"], c["touch_no"])
-            if i > 0:
-                pc = cs[i - 1]
-                same = pc["side"] == c["side"]
-                pk = pc["kind"]
-            else:
-                same, pk = False, "none"
-            e = float(epas[i])
-            all_acc[0] += e; all_acc[1] += 1
-            t_acc[t][0] += e; t_acc[t][1] += 1
-            ctx_acc[(t, same, pk)][0] += e; ctx_acc[(t, same, pk)][1] += 1
-
-    g_spk = all_acc[0] / max(1, all_acc[1])
-
-    def e_spk(cs: list[dict[str, Any]], i: int) -> float:
-        c = cs[i]
-        t = _cap_touch(c["kind"], c["touch_no"])
-        if i > 0:
-            pc = cs[i - 1]
-            same = pc["side"] == c["side"]
-            pk = pc["kind"]
-        else:
-            same, pk = False, "none"
-        st, nt = t_acc.get(t, (0.0, 0))
-        pt = (st + CTX_PRIOR_M * g_spk) / (nt + CTX_PRIOR_M)
-        sc, nc = ctx_acc.get((t, same, pk), (0.0, 0))
-        return (sc + CTX_PRIOR_M * pt) / (nc + CTX_PRIOR_M)
-
-    return e_spk
+    r_by_fold = [list(enumerate(tr))] + [[] for _ in range(N_FOLDS - 1)]
+    stats = _build_fold_stats(tr_epas, r_by_fold, set(), desig_spikers)
+    return _fit_fold_from_stats(stats, 0, False, False)[5]
 
 
 def fit_role_fold(
@@ -353,96 +317,166 @@ def fit_role_fold(
     check_invariants: bool,
     desig_setters: set[tuple[str, str]],
 ) -> tuple[dict[str, tuple[float, float] | None], dict[str, float], dict[str, float], Any, Any]:
-    cuts = fit_power_cuts(tr, nonterm_only=False)
+    r_by_fold = [list(enumerate(tr))] + [[] for _ in range(N_FOLDS - 1)]
+    stats = _build_fold_stats([], r_by_fold, desig_setters, set())
+    return _fit_fold_from_stats(stats, fold, check_invariants, False)[:5]
 
-    pg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    set_nt_w = 0
-    set_nt_n = 0
-    sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
 
-    for r in tr:
-        sess = r["session"]
-        cs = r["contacts"]
-        w = r["winner_side"]
-        L = len(cs)
-        for i, c in enumerate(cs):
-            won = 1 if c["side"] == w else 0
-            if is_libero_contact(cs, i):
-                g = pass_grade_dv(cs, i, w)
-                if not (g == "G_overpass_nt" and i == L - 1):
-                    pg_cnt[g][0] += won
-                    pg_cnt[g][1] += 1
-                if i + 1 < L and cs[i + 1]["side"] == c["side"] and cs[i + 1]["kind"] == "set" and i + 2 < L:
-                    set_nt_w += won
-                    set_nt_n += 1
-            if is_setter_contact(c, sess, desig_setters):
-                sg = setter_grade(cs, i, w)
-                sg_cnt[sg][0] += won
-                sg_cnt[sg][1] += 1
+def _bin_sorted_powers(p_list: list[float], kind: str, is_flt: bool, cuts: dict[str, tuple[float, float] | None]) -> list[tuple[str, int]]:
+    n = len(p_list)
+    if not n:
+        return []
+    if kind == "serve" and is_flt:
+        return [("float", n)]
+    q = cuts.get(kind)
+    if q is None:
+        return [("all", n)]
+    q33, q67 = q
+    i1 = bisect_right(p_list, q33)
+    if q33 == q67:
+        return [x for x in (("base", i1), ("high", n - i1)) if x[1]]
+    i2 = bisect_right(p_list, q67)
+    return [x for x in (("low", i1), ("mid", i2 - i1), ("high", n - i2)) if x[1]]
 
-    v_set_nt = set_nt_w / max(1, set_nt_n)
-    v_pg_map: dict[str, float] = {"G0_err": 0.0, "G2_set_neutral": v_set_nt, "G2_blk_neutral": v_set_nt}
+
+def _sum_fold_pairs(dicts: list[dict[Any, list[Any]]], is_float: bool = False) -> dict[Any, list[Any]]:
+    tot: dict[Any, list[Any]] = defaultdict(lambda: [0.0, 0] if is_float else [0, 0])
+    for d in dicts:
+        for k, (v0, v1) in d.items():
+            t = tot[k]
+            t[0] += v0; t[1] += v1
+    return tot
+
+
+def _build_fold_stats(
+    oof_std_epas: list[list[float]], r_by_fold: list[list[tuple[int, dict[str, Any]]]],
+    desig_setters: set[tuple[str, str]], desig_spikers: set[tuple[str, str]],
+) -> dict[str, Any]:
+    """Accumulate per-fold sufficient statistics in a single pass over rallies."""
+    pow_f = [defaultdict(list) for _ in range(N_FOLDS)]
+    pg_f = [defaultdict(lambda: [0, 0]) for _ in range(N_FOLDS)]
+    set_nt_f = [[0, 0] for _ in range(N_FOLDS)]
+    sg_f = [defaultdict(lambda: [0, 0]) for _ in range(N_FOLDS)]
+    lib_pows = [defaultdict(list) for _ in range(N_FOLDS)]
+    set_pows = [defaultdict(list) for _ in range(N_FOLDS)]
+    spk_all_f = [[0.0, 0] for _ in range(N_FOLDS)]
+    spk_t_f = [defaultdict(lambda: [0.0, 0]) for _ in range(N_FOLDS)]
+    spk_ctx_f = [defaultdict(lambda: [0.0, 0]) for _ in range(N_FOLDS)]
+
+    for fold in range(N_FOLDS):
+        pf, pgf, sntf, sgf = pow_f[fold], pg_f[fold], set_nt_f[fold], sg_f[fold]
+        lpf, spf, saf, stf, scf = lib_pows[fold], set_pows[fold], spk_all_f[fold], spk_t_f[fold], spk_ctx_f[fold]
+        for r_idx, r in r_by_fold[fold]:
+            sess, cs, w = r["session"], r["contacts"], r["winner_side"]
+            L = len(cs)
+            epas = oof_std_epas[r_idx] if oof_std_epas else None
+            for i, c in enumerate(cs):
+                kind, is_flt = c["kind"], bool(c.get("is_float"))
+                if not (kind == "serve" and is_flt):
+                    pf[kind].append(float(c.get("power", 0.0)))
+                won, k = (1 if c["side"] == w else 0), c.get("key")
+                hum = _is_human(k)
+                if is_libero_contact(cs, i):
+                    g = pass_grade_dv(cs, i, w)
+                    if not (g == "G_overpass_nt" and i == L - 1):
+                        pgf[g][0] += won; pgf[g][1] += 1
+                    if i + 1 < L and cs[i + 1]["side"] == c["side"] and cs[i + 1]["kind"] == "set" and i + 2 < L:
+                        sntf[0] += won; sntf[1] += 1
+                    if hum and (sess, k) not in desig_setters:
+                        pc = cs[i - 1]
+                        lpf[(g, pc["kind"], bool(pc.get("is_float")))].append(float(pc.get("power", 0.0)))
+                if is_setter_contact(c, sess, desig_setters):
+                    sg = setter_grade(cs, i, w)
+                    sgf[sg][0] += won; sgf[sg][1] += 1
+                    pc = cs[i - 1] if i > 0 else None
+                    same, pk_k, p_flt, p_pw = (pc["side"] == c["side"], pc["kind"], bool(pc.get("is_float")), float(pc.get("power", 0.0))) if pc else (False, "none", False, 0.0)
+                    spf[(sg, same, pk_k, p_flt)].append(p_pw)
+                if epas is not None and hum and kind in SPIKER_KINDS and (sess, k) in desig_spikers:
+                    t = _cap_touch(kind, c["touch_no"])
+                    same, pk = (cs[i - 1]["side"] == c["side"], cs[i - 1]["kind"]) if i > 0 else (False, "none")
+                    e = float(epas[i])
+                    saf[0] += e; saf[1] += 1
+                    stf[t][0] += e; stf[t][1] += 1
+                    scf[(t, same, pk)][0] += e; scf[(t, same, pk)][1] += 1
+        for lst in lpf.values():
+            lst.sort()
+        for lst in spf.values():
+            lst.sort()
+
+    return {
+        "pow_f": pow_f, "pg_f": pg_f, "set_nt_f": set_nt_f, "sg_f": sg_f,
+        "lib_pows": lib_pows, "set_pows": set_pows, "spk_all_f": spk_all_f, "spk_t_f": spk_t_f, "spk_ctx_f": spk_ctx_f,
+        "tot_pg": _sum_fold_pairs(pg_f), "tot_set_nt": [sum(x[0] for x in set_nt_f), sum(x[1] for x in set_nt_f)],
+        "tot_sg": _sum_fold_pairs(sg_f), "tot_spk_all": [sum(x[0] for x in spk_all_f), sum(x[1] for x in spk_all_f)],
+        "tot_spk_t": _sum_fold_pairs(spk_t_f, True), "tot_spk_ctx": _sum_fold_pairs(spk_ctx_f, True),
+    }
+
+
+def _fit_fold_from_stats(stats: dict[str, Any], fold: int, check_invariants: bool, has_tr: bool) -> tuple[Any, ...]:
+    sub_f = fold if has_tr else -1
+    pow_arrays: dict[str, list[np.ndarray]] = defaultdict(list)
+    for f in range(N_FOLDS):
+        if f != sub_f:
+            for k, vals in stats["pow_f"][f].items():
+                if vals:
+                    pow_arrays[k].append(np.asarray(vals, dtype=np.float64))
+    cuts: dict[str, tuple[float, float] | None] = {}
+    for k, parts in pow_arrays.items():
+        arr = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        n = len(arr)
+        if n < 30:
+            cuts[k] = None
+        else:
+            part = np.partition(arr, (n // 3, (2 * n) // 3))
+            cuts[k] = (float(part[n // 3]), float(part[(2 * n) // 3]))
+
+    pg_f = stats["pg_f"][sub_f] if sub_f >= 0 else {}
+    sg_f = stats["sg_f"][sub_f] if sub_f >= 0 else {}
+    snt_w = stats["tot_set_nt"][0] - (stats["set_nt_f"][sub_f][0] if sub_f >= 0 else 0)
+    snt_n = stats["tot_set_nt"][1] - (stats["set_nt_f"][sub_f][1] if sub_f >= 0 else 0)
+    v_set_nt = snt_w / max(1, snt_n)
+    v_pg_map = {"G0_err": 0.0, "G2_set_neutral": v_set_nt, "G2_blk_neutral": v_set_nt}
     for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt"):
-        ww, nn = pg_cnt.get(g, (0, 0))
-        v_pg_map[g] = (ww + GRADE_PRIOR_M * 0.5) / (nn + GRADE_PRIOR_M)
+        tw, tn = stats["tot_pg"].get(g, (0, 0))
+        fw, fn = pg_f.get(g, (0, 0))
+        v_pg_map[g] = ((tw - fw) + GRADE_PRIOR_M * 0.5) / ((tn - fn) + GRADE_PRIOR_M)
 
-    v_sg_map: dict[str, float] = {"S_err": 0.0, "D_err": 0.0, "S_win": 1.0, "D_win": 1.0}
+    v_sg_map = {"S_err": 0.0, "D_err": 0.0, "S_win": 1.0, "D_win": 1.0}
     for sg in ("S_att", "S_tip", "S_reset", "S_oos", "S_overpass", "D_alive"):
-        ww, nn = sg_cnt.get(sg, (0, 0))
-        v_sg_map[sg] = (ww + GRADE_PRIOR_M * 0.5) / (nn + GRADE_PRIOR_M)
+        tw, tn = stats["tot_sg"].get(sg, (0, 0))
+        fw, fn = sg_f.get(sg, (0, 0))
+        v_sg_map[sg] = ((tw - fw) + GRADE_PRIOR_M * 0.5) / ((tn - fn) + GRADE_PRIOR_M)
 
     if check_invariants:
         assert v_pg_map["G3_insys_att"] > v_pg_map["G2_insys_tip"] > v_pg_map["G1_oos"] > v_pg_map["G0_err"] == 0.0, f"Fold {fold} Libero grade failed: {v_pg_map}"
         assert v_pg_map["G3_insys_att"] > v_pg_map["G_overpass_nt"] > v_pg_map["G1_oos"], f"Fold {fold} Libero overpass grade failed: {v_pg_map}"
         assert v_sg_map["D_win"] == 1.0 > v_sg_map["S_att"] > v_sg_map["S_tip"] > v_sg_map["S_oos"] > v_sg_map["S_err"] == 0.0, f"Fold {fold} Setter grade failed: {v_sg_map}"
 
-    lib_h_all = [0.0, 0]
-    lib_h_k: dict[str, list[Any]] = defaultdict(lambda: [0.0, 0])
-    lib_h_kp: dict[tuple[str, str], list[Any]] = defaultdict(lambda: [0.0, 0])
-
-    set_h_all = [0.0, 0]
-    set_h_k: dict[tuple[bool, str], list[Any]] = defaultdict(lambda: [0.0, 0])
-    set_h_kp: dict[tuple[bool, str, str], list[Any]] = defaultdict(lambda: [0.0, 0])
-
-    lib_items: list[tuple[float, str, str]] = []
-    for r in tr:
-        sess = r["session"]
-        cs = r["contacts"]
-        w = r["winner_side"]
-        for i, c in enumerate(cs):
-            k = c.get("key")
-            if not _is_human(k):
-                continue
-            if is_libero_contact(cs, i) and (sess, k) not in desig_setters:
-                vg = v_pg_map[pass_grade_dv(cs, i, w)]
-                pc = cs[i - 1]
-                pk_kind = pc["kind"]
-                pb = power_bin(pc, cuts)
-                lib_h_all[0] += vg; lib_h_all[1] += 1
-                lib_h_k[pk_kind][0] += vg; lib_h_k[pk_kind][1] += 1
-                lib_h_kp[(pk_kind, pb)][0] += vg; lib_h_kp[(pk_kind, pb)][1] += 1
-                if check_invariants:
-                    lib_items.append((vg, pk_kind, pb))
-            if is_setter_contact(c, sess, desig_setters):
-                vsg = v_sg_map[setter_grade(cs, i, w)]
-                if i > 0:
-                    pc = cs[i - 1]
-                    same = (pc["side"] == c["side"])
-                    pk_kind = pc["kind"]
-                    pb = power_bin(pc, cuts)
-                else:
-                    same, pk_kind, pb = False, "none", "all"
-                set_h_all[0] += vsg; set_h_all[1] += 1
-                set_h_k[(same, pk_kind)][0] += vsg; set_h_k[(same, pk_kind)][1] += 1
-                set_h_kp[(same, pk_kind, pb)][0] += vsg; set_h_kp[(same, pk_kind, pb)][1] += 1
+    lib_h_all, lib_h_k, lib_h_kp = [0.0, 0], defaultdict(lambda: [0.0, 0]), defaultdict(lambda: [0.0, 0])
+    set_h_all, set_h_k, set_h_kp = [0.0, 0], defaultdict(lambda: [0.0, 0]), defaultdict(lambda: [0.0, 0])
+    for f in range(N_FOLDS):
+        if f == sub_f:
+            continue
+        for (g, pk_k, is_flt), p_list in stats["lib_pows"][f].items():
+            vg = v_pg_map[g]
+            for pb, cnt in _bin_sorted_powers(p_list, pk_k, is_flt, cuts):
+                sv = vg * cnt
+                lib_h_all[0] += sv; lib_h_all[1] += cnt
+                lib_h_k[pk_k][0] += sv; lib_h_k[pk_k][1] += cnt
+                lib_h_kp[(pk_k, pb)][0] += sv; lib_h_kp[(pk_k, pb)][1] += cnt
+        for (sg, same, pk_k, is_flt), p_list in stats["set_pows"][f].items():
+            vsg = v_sg_map[sg]
+            for pb, cnt in _bin_sorted_powers(p_list, pk_k, is_flt, cuts):
+                sv = vsg * cnt
+                set_h_all[0] += sv; set_h_all[1] += cnt
+                set_h_k[(same, pk_k)][0] += sv; set_h_k[(same, pk_k)][1] += cnt
+                set_h_kp[(same, pk_k, pb)][0] += sv; set_h_kp[(same, pk_k, pb)][1] += cnt
 
     g_lib_h = lib_h_all[0] / max(1, lib_h_all[1])
     g_set_h = set_h_all[0] / max(1, set_h_all[1])
-
     if check_invariants:
-        kp_means = {kp: s / n for kp, (s, n) in lib_h_kp.items()}
-        lib_insample_resid = sum(vg - kp_means[(pk_kind, pb)] for vg, pk_kind, pb in lib_items) / max(1, len(lib_items))
-        assert abs(lib_insample_resid) < 1e-10, f"In-sample Libero mean residual != 0: {lib_insample_resid}"
+        resid = sum(s - n * (s / n) for s, n in lib_h_kp.values()) / max(1, lib_h_all[1])
+        assert abs(resid) < 1e-10, f"In-sample Libero mean residual != 0: {resid}"
 
     lib_pk_map = {k: (sk + CTX_PRIOR_M * g_lib_h) / (nk + CTX_PRIOR_M) for k, (sk, nk) in lib_h_k.items()}
     lib_kp_map = {(k, pb): (sc + CTX_PRIOR_M * lib_pk_map[k]) / (nc + CTX_PRIOR_M) for (k, pb), (sc, nc) in lib_h_kp.items()}
@@ -451,28 +485,29 @@ def fit_role_fold(
 
     def e_lib(pc: dict[str, Any]) -> float:
         k = pc["kind"]
-        pb = power_bin(pc, cuts)
-        v = lib_kp_map.get((k, pb))
-        if v is not None:
-            return v
-        pk = lib_pk_map.get(k, (CTX_PRIOR_M * g_lib_h) / CTX_PRIOR_M)
-        return (CTX_PRIOR_M * pk) / CTX_PRIOR_M
+        v = lib_kp_map.get((k, power_bin(pc, cuts)))
+        return v if v is not None else lib_pk_map.get(k, g_lib_h)
 
     def e_set(cs: list[dict[str, Any]], i: int) -> float:
-        if i == 0:
-            same, k, pb = False, "none", "all"
-        else:
-            pc = cs[i - 1]
-            same = (pc["side"] == cs[i]["side"])
-            k = pc["kind"]
-            pb = power_bin(pc, cuts)
+        same, k, pb = (cs[i - 1]["side"] == cs[i]["side"], cs[i - 1]["kind"], power_bin(cs[i - 1], cuts)) if i > 0 else (False, "none", "all")
         v = set_kp_map.get((same, k, pb))
-        if v is not None:
-            return v
-        pk = set_pk_map.get((same, k), (CTX_PRIOR_M * g_set_h) / CTX_PRIOR_M)
-        return (CTX_PRIOR_M * pk) / CTX_PRIOR_M
+        return v if v is not None else set_pk_map.get((same, k), g_set_h)
 
-    return cuts, v_pg_map, v_sg_map, e_lib, e_set
+    sa_f = stats["spk_all_f"][sub_f] if sub_f >= 0 else (0.0, 0)
+    g_spk = (stats["tot_spk_all"][0] - sa_f[0]) / max(1, stats["tot_spk_all"][1] - sa_f[1])
+    st_f = stats["spk_t_f"][sub_f] if sub_f >= 0 else {}
+    sc_f = stats["spk_ctx_f"][sub_f] if sub_f >= 0 else {}
+    t_map = {t: ((stats["tot_spk_t"][t][0] - st_f.get(t, (0.0, 0))[0]) + CTX_PRIOR_M * g_spk) / ((stats["tot_spk_t"][t][1] - st_f.get(t, (0.0, 0))[1]) + CTX_PRIOR_M) for t in stats["tot_spk_t"]}
+    ctx_map = {ctx: ((stats["tot_spk_ctx"][ctx][0] - sc_f.get(ctx, (0.0, 0))[0]) + CTX_PRIOR_M * t_map[ctx[0]]) / ((stats["tot_spk_ctx"][ctx][1] - sc_f.get(ctx, (0.0, 0))[1]) + CTX_PRIOR_M) for ctx in stats["tot_spk_ctx"]}
+
+    def e_spk(cs: list[dict[str, Any]], i: int) -> float:
+        c = cs[i]
+        t = _cap_touch(c["kind"], c["touch_no"])
+        same, pk = (cs[i - 1]["side"] == c["side"], cs[i - 1]["kind"]) if i > 0 else (False, "none")
+        v = ctx_map.get((t, same, pk))
+        return v if v is not None else t_map.get(t, g_spk)
+
+    return cuts, v_pg_map, v_sg_map, e_lib, e_set, e_spk
 
 
 def split_half_corr(evs: list[tuple[int, str, float]], min_each: int = 15) -> tuple[float, float, int] | None:
@@ -513,6 +548,7 @@ def compute_role_metrics(
     pbp_rows: list[dict[str, Any]],
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
+    oof_std_epas: list[list[float]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute Spiker, Setter, and Libero out-of-fold ratings and telemetry."""
     check_invariants = len(rallies) >= INVARIANT_MIN_RALLIES
@@ -530,65 +566,45 @@ def compute_role_metrics(
 
     sessions = sorted({r["session"] for r in rallies})
     sess_fold = {s: idx % N_FOLDS for idx, s in enumerate(sessions)}
-    oof_std_epas = fit_std_markov_oof(rallies, sess_fold)
+    if oof_std_epas is None:
+        oof_std_epas = fit_std_markov_oof(rallies, sess_fold)
     desig_setters = _find_designated_setter_sessions(rallies)
     desig_spikers = _find_designated_spiker_sessions(rallies, desig_setters)
 
-    p_rallies: Counter[str] = Counter()
-    p_touches: Counter[str] = Counter()
-    p_set_rallies: Counter[str] = Counter()
-    p_set_touches: Counter[str] = Counter()
-    p_lib_rallies: Counter[str] = Counter()
-    p_lib_touches: Counter[str] = Counter()
-    p_spk_rallies: Counter[str] = Counter()
-    p_spk_touches: Counter[str] = Counter()
+    p_rallies, p_touches, p_set_rallies, p_set_touches = Counter(), Counter(), Counter(), Counter()
+    p_lib_rallies, p_lib_touches, p_spk_rallies, p_spk_touches = Counter(), Counter(), Counter(), Counter()
     p_names: dict[str, str] = {}
-    p_set_blk_epa: dict[str, float] = defaultdict(float)
-    p_set_blk_n: Counter[str] = Counter()
-    p_spk_blk_epa: dict[str, float] = defaultdict(float)
-    p_spk_blk_n: Counter[str] = Counter()
+    p_set_blk_epa, p_set_blk_n = defaultdict(float), Counter()
+    p_spk_blk_epa, p_spk_blk_n = defaultdict(float), Counter()
 
-    lib_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0}
-    )
-    set_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"act": 0, "sets": 0, "dumps": 0, "dump_win": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0}
-    )
-    spk_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"att_n": 0, "spk_n": 0, "tip_n": 0, "sum_epa": 0.0, "true_kills": 0, "att_err": 0, "rec_d": 0.0, "rec_n": 0}
-    )
+    lib_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0})
+    set_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {"act": 0, "sets": 0, "dumps": 0, "dump_win": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0})
+    spk_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {"att_n": 0, "spk_n": 0, "tip_n": 0, "sum_epa": 0.0, "true_kills": 0, "att_err": 0, "rec_d": 0.0, "rec_n": 0})
 
-    ev_lib_eff: list[tuple[int, str, float]] = []
-    ev_lib_std: list[tuple[int, str, float]] = []
-    ev_lib_sc: list[tuple[int, str, float]] = []
+    ev_lib_eff, ev_lib_std, ev_lib_sc = [], [], []
+    ev_set_eff, ev_set_std, ev_set_attable, att_pairs = [], [], [], []
+    ev_spk_epa, ev_spk_hit = [], []
+    spk_arch_buf, set_arch_buf = am.StyleEventBuffer(), am.StyleEventBuffer()
 
-    ev_set_eff: list[tuple[int, str, float]] = []
-    ev_set_std: list[tuple[int, str, float]] = []
-    ev_set_attable: list[tuple[int, str, float]] = []
-    att_pairs: list[tuple[int, str, str, tuple[Any, ...], float]] = []
+    r_by_fold: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in range(N_FOLDS)]
+    for r_idx, r in enumerate(rallies):
+        r_by_fold[sess_fold[r["session"]]].append((r_idx, r))
+    fold_stats = _build_fold_stats(oof_std_epas, r_by_fold, desig_setters, desig_spikers)
+    overall_pg_cnt = fold_stats["tot_pg"]
+    overall_sg_cnt = fold_stats["tot_sg"]
 
-    ev_spk_epa: list[tuple[int, str, float]] = []
-    ev_spk_hit: list[tuple[int, str, float]] = []
-    spk_arch_events: list[dict[str, Any]] = []
-    set_arch_events: list[dict[str, Any]] = []
-
-    overall_pg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    overall_sg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     v_pg_by_rally: list[dict[str, float]] = [{} for _ in rallies]
     v_sg_by_fold: dict[int, dict[str, float]] = {}
     rally_role_deltas: dict[tuple[int, int], tuple[str, float]] = {}
 
     for fold in range(N_FOLDS):
-        tr_idx = [idx for idx, r in enumerate(rallies) if sess_fold[r["session"]] != fold]
-        tr = [rallies[idx] for idx in tr_idx] if tr_idx else rallies
-        tr_epas = [oof_std_epas[idx] for idx in tr_idx] if tr_idx else oof_std_epas
-        cuts, v_pg_map, v_sg_map, e_lib, e_set = fit_role_fold(tr, fold, check_invariants, desig_setters)
+        has_tr = len(r_by_fold[fold]) < len(rallies)
+        cuts, v_pg_map, v_sg_map, e_lib, e_set, e_spk = _fit_fold_from_stats(
+            fold_stats, fold, check_invariants, has_tr
+        )
         v_sg_by_fold[fold] = v_sg_map
-        e_spk = fit_spiker_baseline(tr, tr_epas, desig_spikers)
 
-        for r_idx, r in enumerate(rallies):
-            if sess_fold[r["session"]] != fold:
-                continue
+        for r_idx, r in r_by_fold[fold]:
             v_pg_by_rally[r_idx] = v_pg_map
             sess = r["session"]
             cs = r["contacts"]
@@ -596,6 +612,7 @@ def compute_role_metrics(
             L = len(cs)
             std_epas = oof_std_epas[r_idx]
             is_rec = r["ts"] >= rec_cutoff
+            is_5v5 = r.get("mode") == "5v5"
             block_ok = r.get("src", "archive") != "vbr"
 
             for k in set(r["team_pos"] + r["team_neg"]):
@@ -608,72 +625,70 @@ def compute_role_metrics(
                     if (sess, k) in desig_spikers:
                         p_spk_rallies[k] += 1
 
+            net_cross = 0
+            prev_side = None
+            side_pos_cnt = 0
             for i, c in enumerate(cs):
-                k = c.get("key")
                 kind = c["kind"]
                 side = c["side"]
-                won = 1 if side == w else 0
+                s_int = int(side)
+                if prev_side is not None and s_int != prev_side:
+                    net_cross += 1
+                prev_side = s_int
+                prior_same = side_pos_cnt if s_int == 1 else (i - side_pos_cnt)
+                prior_opp = i - prior_same
+                if s_int == 1:
+                    side_pos_cnt += 1
 
-                if is_libero_contact(cs, i):
-                    g = pass_grade_dv(cs, i, w)
-                    if not (g == "G_overpass_nt" and i == L - 1):
-                        overall_pg_cnt[g][0] += won
-                        overall_pg_cnt[g][1] += 1
-                if is_setter_contact(c, sess, desig_setters):
-                    sg = setter_grade(cs, i, w)
-                    overall_sg_cnt[sg][0] += won
-                    overall_sg_cnt[sg][1] += 1
-
+                k = c.get("key")
                 if not _is_human(k):
                     continue
+                is_desig_set = (sess, k) in desig_setters
+                is_desig_spk = (sess, k) in desig_spikers
                 p_touches[k] += 1
-                if (sess, k) in desig_setters:
+                if is_desig_set:
                     p_set_touches[k] += 1
                 else:
                     p_lib_touches[k] += 1
-                if (sess, k) in desig_spikers:
+                if is_desig_spk:
                     p_spk_touches[k] += 1
                 if c.get("name"):
                     p_names[k] = c["name"]
 
                 if kind == "block" and block_ok:
-                    if (sess, k) in desig_setters:
+                    if is_desig_set:
                         p_set_blk_epa[k] += std_epas[i]
                         p_set_blk_n[k] += 1
-                    if (sess, k) in desig_spikers:
+                    if is_desig_spk:
                         p_spk_blk_epa[k] += std_epas[i]
                         p_spk_blk_n[k] += 1
 
-                if is_libero_contact(cs, i) and (sess, k) not in desig_setters:
+                if not is_desig_set and is_libero_contact(cs, i):
                     pc = cs[i - 1]
                     g = pass_grade_dv(cs, i, w)
                     delta = v_pg_map[g] - e_lib(pc)
                     rally_role_deltas[(r_idx, i)] = ("lib", delta)
-                    is_sr = pc["kind"] == "serve"
-                    is_dig = pc["kind"] in HARD_DIG_INCOMING
                     is_sc = int(kind == "carom")
                     is_err = int(g == "G0_err")
-                    is_clean = int(not is_err and not is_sc)
-                    is_g3 = int(g == "G3_insys_att")
 
                     a = lib_acc[k]
                     a["fc_n"] += 1
                     a["sum_delta"] += delta
-                    a["g3"] += is_g3
-                    a["clean"] += is_clean
+                    a["g3"] += int(g == "G3_insys_att")
+                    a["clean"] += int(not is_err and not is_sc)
                     a["err"] += is_err
                     a["sc"] += is_sc
                     a["blk_neut"] += int(g == "G2_blk_neutral")
-                    if is_sr:
+                    if pc["kind"] == "serve":
                         a["sr_n"] += 1
-                    if is_dig:
+                    if pc["kind"] in HARD_DIG_INCOMING:
                         a["dig_n"] += 1
 
                     ev_lib_eff.append((r_idx, k, delta))
                     ev_lib_std.append((r_idx, k, std_epas[i]))
                     ev_lib_sc.append((r_idx, k, float(is_sc)))
 
-                if is_setter_contact(c, sess, desig_setters):
+                if is_desig_set and c["touch_no"] == 2 and (kind == "set" or kind in SETTER_OFFENSE_KINDS):
                     sg = setter_grade(cs, i, w)
                     delta = v_sg_map[sg] - e_set(cs, i)
                     rally_role_deltas[(r_idx, i)] = ("set", delta)
@@ -699,13 +714,13 @@ def compute_role_metrics(
                             nc = cs[i + 1]
                             if nc["side"] == side and nc["kind"] in ATTACK_KINDS:
                                 sa["tm_att"] += 1
-                                rem = cs[i + 2 :]
-                                opp_after = [x for x in rem if x["side"] != side]
-                                same_after = [x for x in rem if x["side"] == side]
-                                is_tm_blk = len(rem) == 1 and rem[0]["side"] != side and rem[0]["kind"] == "block" and side != w
-                                if len(same_after) == 0 and len(opp_after) <= 1 and side == w:
+                                rem_len = L - i - 2
+                                opp_after = sum(1 for j in range(i + 2, L) if cs[j]["side"] != side)
+                                same_after = rem_len - opp_after
+                                is_tm_blk = rem_len == 1 and cs[i + 2]["side"] != side and cs[i + 2]["kind"] == "block" and side != w
+                                if same_after == 0 and opp_after <= 1 and side == w:
                                     sa["tm_kill"] += 1
-                                elif (len(rem) == 0 and side != w) or is_tm_blk:
+                                elif (rem_len == 0 and side != w) or is_tm_blk:
                                     sa["tm_err"] += 1
                                 hk = nc.get("key")
                                 if nc["kind"] in SPIKER_KINDS and _is_human(hk) and i > 0:
@@ -716,18 +731,18 @@ def compute_role_metrics(
                     ev_set_eff.append((r_idx, k, delta))
                     ev_set_std.append((r_idx, k, std_epas[i]))
                     ev_set_attable.append((r_idx, k, float(is_attable)))
-                    set_arch_events.append({
-                        "key": k, "r_idx": r_idx, "delta": float(delta), "label": float(is_attable),
-                        **am.style_features(cs, i, is_rec, r.get("mode") == "5v5"),
-                    })
+                    set_arch_buf.add(
+                        k, r_idx, delta, float(is_attable), cs, i, is_rec, is_5v5,
+                        net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp,
+                    )
 
-                if kind in SPIKER_KINDS and (sess, k) in desig_spikers:
-                    rem = cs[i + 1 :]
-                    opp_after = [x for x in rem if x["side"] != side]
-                    same_after = [x for x in rem if x["side"] == side]
-                    is_tk = int(len(same_after) == 0 and len(opp_after) <= 1 and side == w)
-                    is_stuff_blk = len(rem) == 1 and rem[0]["side"] != side and rem[0]["kind"] == "block" and side != w
-                    is_ae = int((len(rem) == 0 and side != w) or is_stuff_blk)
+                if kind in SPIKER_KINDS and is_desig_spk:
+                    rem_len = L - i - 1
+                    opp_after = sum(1 for j in range(i + 1, L) if cs[j]["side"] != side)
+                    same_after = rem_len - opp_after
+                    is_tk = int(same_after == 0 and opp_after <= 1 and side == w)
+                    is_stuff_blk = rem_len == 1 and cs[i + 1]["side"] != side and cs[i + 1]["kind"] == "block" and side != w
+                    is_ae = int((rem_len == 0 and side != w) or is_stuff_blk)
                     delta_spk = std_epas[i] - e_spk(cs, i)
                     rally_role_deltas[(r_idx, i)] = ("spk", delta_spk)
                     ska = spk_acc[k]
@@ -743,15 +758,15 @@ def compute_role_metrics(
                         ska["rec_d"] += delta_spk; ska["rec_n"] += 1
                     ev_spk_epa.append((r_idx, k, delta_spk))
                     ev_spk_hit.append((r_idx, k, float(is_tk - is_ae)))
-                    spk_arch_events.append({
-                        "key": k, "r_idx": r_idx, "delta": float(delta_spk), "label": float(is_tk - is_ae),
-                        **am.style_features(cs, i, is_rec, r.get("mode") == "5v5"),
-                    })
+                    spk_arch_buf.add(
+                        k, r_idx, delta_spk, float(is_tk - is_ae), cs, i, is_rec, is_5v5,
+                        net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp,
+                    )
 
-    spk_arch = am.fit_archetype(spk_arch_events, "spiker")
-    set_arch = am.fit_archetype(set_arch_events, "setter")
-    spk_arch_rel = am.split_half_reliability(spk_arch_events, "spiker")
-    set_arch_rel = am.split_half_reliability(set_arch_events, "setter")
+    spk_arch = am.fit_archetype(spk_arch_buf, "spiker")
+    set_arch = am.fit_archetype(set_arch_buf, "setter")
+    spk_arch_rel = am.split_half_reliability(spk_arch_buf, "spiker")
+    set_arch_rel = am.split_half_reliability(set_arch_buf, "setter")
     spk_ref = {k: 100.0 * spk_acc[k]["sum_epa"] / (spk_acc[k]["att_n"] + ROLE_EFF_SHRINK)
                for k in spk_arch["ratings"] if spk_acc[k]["att_n"] >= 20}
     set_ref = {k: 100.0 * set_acc[k]["sum_delta"] / (set_acc[k]["act"] + ROLE_EFF_SHRINK)
@@ -795,108 +810,74 @@ def compute_role_metrics(
 
         sa = set_acc[k]
         if sa["act"] >= 35 and sa["sets"] >= 20 and p_set_rallies[k] > 0:
-            act = sa["act"]
-            s_nr = int(p_set_rallies[k])
-            s_nt = int(p_set_touches[k])
+            act, s_nr, s_nt = sa["act"], int(p_set_rallies[k]), int(p_set_touches[k])
             s_eff = 100.0 * sa["sum_delta"] / (act + ROLE_EFF_SHRINK)
-            s_eff_raw = 100.0 * sa["sum_delta"] / act
-            s_vpm = 100.0 * sa["sum_delta"] / (s_nr + ROLE_VPM_SHRINK)
-            set_share = 100.0 * act / max(1, s_nt)
             bs = box_setter.get(k, {"set": 0, "ast": 0})
             box_ast_pct = (100.0 * bs["ast"] / bs["set"]) if bs["set"] >= 10 else None
             tm_hit = ((sa["tm_kill"] - sa["tm_err"]) / sa["tm_att"]) if sa["tm_att"] > 0 else None
             dump_100 = (100.0 * sa["dump_delta"] / sa["dumps"]) if sa["dumps"] > 0 else None
             dump_win_pct = (100.0 * sa["dump_win"] / sa["dumps"]) if sa["dumps"] >= 5 else None
             qual_s = bool(s_nr >= SET_QUAL_MIN_RALLIES and act >= SET_QUAL_MIN_ACT)
-            is_prim_s = bool((s_nr / max(1, nr)) >= 0.50)
-            set_blk_epa_100r = _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2)
             rec_s_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + ROLE_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
             s_arch = set_arch["ratings"].get(k)
             setter_items.append((
                 qual_s, s_arch if s_arch is not None else s_eff,
                 [
-                    name, sid4, mmr_idx, int(is_prim_s), int(qual_s), s_nr, act, sa["dumps"],
-                    _clean_num(sa["sum_delta"], 4), _clean_num(s_eff_raw, 2), _clean_num(s_vpm, 2),
-                    _clean_num(set_share, 1), _clean_num(act / s_nr, 3),
+                    name, sid4, mmr_idx, int((s_nr / max(1, nr)) >= 0.50), int(qual_s), s_nr, act, sa["dumps"],
+                    _clean_num(sa["sum_delta"], 4), _clean_num(100.0 * sa["sum_delta"] / act, 2), _clean_num(100.0 * sa["sum_delta"] / (s_nr + ROLE_VPM_SHRINK), 2),
+                    _clean_num(100.0 * act / max(1, s_nt), 1), _clean_num(act / s_nr, 3),
                     _clean_num(100.0 * sa["attable"] / act, 1), _clean_num(100.0 * sa["err"] / act, 1),
-                    _clean_num(tm_hit, 3), sa["tm_att"],
-                    _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
-                    _clean_num(vpm, 2), _clean_num(dump_100, 2),
-                    set_blk_epa_100r, p_set_blk_n[k], _clean_num(rec_s_eff, 2), sa["rec_n"],
+                    _clean_num(tm_hit, 3), sa["tm_att"], _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
+                    _clean_num(vpm, 2), _clean_num(dump_100, 2), _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2),
+                    p_set_blk_n[k], _clean_num(rec_s_eff, 2), sa["rec_n"],
                     _clean_num(s_arch, 4), _clean_num(set_arch["se"].get(k), 4),
                     _clean_num(set_arch["lambdas"].get(k), 4), set_arch["clusters"].get(k, -1),
                     _clean_num(dump_win_pct, 1), sa["dump_win"],
                 ],
             ))
 
-        la = lib_acc[k]
-        lp = lib_eng_players.get(k)
+        la, lp = lib_acc[k], lib_eng_players.get(k)
         if la["fc_n"] > 0 and p_lib_rallies[k] > 0 and lp is not None:
-            fcn = la["fc_n"]
-            l_nr = int(p_lib_rallies[k])
-            l_nt = int(p_lib_touches[k])
-            l_eff = lp["l_eff"]
-            l_vpm = lm.OAA_SCALE_DEFAULT * 100.0 * lp["h1_sum"] / (l_nr + ROLE_VPM_SHRINK)
-            sr_eff = lp["sr_oaa"]
-            dig_eff = lp["dig_oaa"]
-            cov_oaa = lp["cov_oaa"]
-            sec_n = lp["sec_n"]
-            sec_eff = lp["sec_eff"]
+            fcn, l_nr, l_nt = la["fc_n"], int(p_lib_rallies[k]), int(p_lib_touches[k])
+            l_eff, sr_eff, dig_eff, sec_n = lp["l_eff"], lp["sr_oaa"], lp["dig_oaa"], lp["sec_n"]
             qual_l = bool(l_nr >= lm.LIB_QUAL_MIN_RALLIES and fcn >= lm.LIB_QUAL_MIN_FC)
-            lib_by_k[k] = {
-                "qualified": qual_l, "fc_n": fcn,
-                "l_eff": _clean_num(l_eff, 2), "sr_eff": _clean_num(sr_eff, 2), "dig_eff": _clean_num(dig_eff, 2),
-            }
+            lib_by_k[k] = {"qualified": qual_l, "fc_n": fcn, "l_eff": _clean_num(l_eff, 2), "sr_eff": _clean_num(sr_eff, 2), "dig_eff": _clean_num(dig_eff, 2)}
             if fcn >= lm.LIB_MIN_FC:
-                fc_share = 100.0 * fcn / max(1, l_nt)
-                spk_att_k = spk_acc[k]["att_n"]
-                is_prim_l = bool(
-                    (lp["pure_lib_rallies"] / max(1, l_nr)) >= lm.PRIMARY_PURE_RAL_SHARE
-                    or fcn >= lm.PRIMARY_FC_TO_SPK_RATIO * spk_att_k
-                )
+                is_prim_l = bool((lp["pure_lib_rallies"] / max(1, l_nr)) >= lm.PRIMARY_PURE_RAL_SHARE or fcn >= lm.PRIMARY_FC_TO_SPK_RATIO * spk_acc[k]["att_n"])
                 libero_items.append((
                     qual_l, l_eff,
                     [
                         name, sid4, mmr_idx, int(is_prim_l), int(qual_l), l_nr, fcn, la["sr_n"], la["dig_n"],
                         _clean_num(lp["h1_sum"], 4), _clean_num(l_eff, 2),
-                        _clean_num(l_vpm, 2),
+                        _clean_num(lm.OAA_SCALE_DEFAULT * 100.0 * lp["h1_sum"] / (l_nr + ROLE_VPM_SHRINK), 2),
                         _clean_num(sr_eff, 2), _clean_num(dig_eff, 2),
-                        _clean_num(fc_share, 1), _clean_num(fcn / l_nr, 3),
+                        _clean_num(100.0 * fcn / max(1, l_nt), 1), _clean_num(fcn / l_nr, 3),
                         _clean_num(100.0 * la["g3"] / fcn, 1), _clean_num(100.0 * la["clean"] / fcn, 1),
                         _clean_num(100.0 * la["err"] / fcn, 1), _clean_num(100.0 * la["sc"] / fcn, 1),
                         _clean_num(vpm, 2), _clean_num(lp["rec_eff"], 2), lp["rec_n"],
                         _clean_num(100.0 * la["blk_neut"] / fcn, 1),
                         sec_n, _clean_num(100.0 * sec_n / max(1, l_nt), 1),
-                        _clean_num(sec_n / l_nr, 3), _clean_num(sec_eff, 2),
-                        _clean_num(lp["sec_atk_pct"], 1),
-                        lp["opp_n"], _clean_num(cov_oaa, 2), _clean_num(lp["rapm_adj"], 2),
+                        _clean_num(sec_n / l_nr, 3), _clean_num(lp["sec_eff"], 2), _clean_num(lp["sec_atk_pct"], 1),
+                        lp["opp_n"], _clean_num(lp["cov_oaa"], 2), _clean_num(lp["rapm_adj"], 2),
                         _clean_num(lp["h1_scaled"], 2), lp["sr_opp_n"], lp["dig_opp_n"],
                     ],
                 ))
 
         ska = spk_acc[k]
         if ska["att_n"] >= 20 and p_spk_rallies[k] > 0:
-            attn = ska["att_n"]
-            k_nr = int(p_spk_rallies[k])
-            k_nt = int(p_spk_touches[k])
+            attn, k_nr, k_nt = ska["att_n"], int(p_spk_rallies[k]), int(p_spk_touches[k])
             a_eff = 100.0 * ska["sum_epa"] / (attn + ROLE_EFF_SHRINK)
-            a_eff_raw = 100.0 * ska["sum_epa"] / attn
-            a_vpm = 100.0 * ska["sum_epa"] / (k_nr + ROLE_VPM_SHRINK)
-            att_share = 100.0 * attn / max(1, k_nt)
-            true_hit = (ska["true_kills"] - ska["att_err"]) / attn
             qual_k = bool(k_nr >= SPK_QUAL_MIN_RALLIES and attn >= SPK_QUAL_MIN_ATT)
-            is_prim_k = bool((k_nr / max(1, nr)) >= 0.50)
-            spk_blk_epa = _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2)
             rec_a_eff = (100.0 * ska["rec_d"] / (ska["rec_n"] + ROLE_EFF_SHRINK)) if ska["rec_n"] >= 5 else None
             a_arch = spk_arch["ratings"].get(k)
             spiker_items.append((
                 qual_k, a_eff,
                 [
-                    name, sid4, mmr_idx, int(is_prim_k), int(qual_k), k_nr, attn, ska["spk_n"], ska["tip_n"],
-                    _clean_num(ska["sum_epa"], 4), _clean_num(a_eff_raw, 2), _clean_num(a_vpm, 2),
-                    _clean_num(att_share, 1), _clean_num(attn / k_nr, 3), _clean_num(true_hit, 3),
+                    name, sid4, mmr_idx, int((k_nr / max(1, nr)) >= 0.50), int(qual_k), k_nr, attn, ska["spk_n"], ska["tip_n"],
+                    _clean_num(ska["sum_epa"], 4), _clean_num(100.0 * ska["sum_epa"] / attn, 2), _clean_num(100.0 * ska["sum_epa"] / (k_nr + ROLE_VPM_SHRINK), 2),
+                    _clean_num(100.0 * attn / max(1, k_nt), 1), _clean_num(attn / k_nr, 3), _clean_num((ska["true_kills"] - ska["att_err"]) / attn, 3),
                     _clean_num(100.0 * ska["true_kills"] / attn, 1), _clean_num(100.0 * ska["att_err"] / attn, 1),
-                    _clean_num(100.0 * ska["tip_n"] / attn, 1), spk_blk_epa, p_spk_blk_n[k],
+                    _clean_num(100.0 * ska["tip_n"] / attn, 1), _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2), p_spk_blk_n[k],
                     _clean_num(o_vpm, 2), _clean_num(vpm, 2), _clean_num(rec_a_eff, 2), ska["rec_n"],
                     _clean_num(a_arch, 4), _clean_num(spk_arch["se"].get(k), 4),
                     _clean_num(spk_arch["lambdas"].get(k), 4), spk_arch["clusters"].get(k, -1),

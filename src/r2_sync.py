@@ -525,11 +525,14 @@ def cmd_pull(args: argparse.Namespace) -> int:
     needs_bootstrap = corpus_db.CORPUS_R2_KEY not in corpus_keys
     corpus_etag: str | None = None
 
+    zst_path = out_dir / f"{corpus_db.CORPUS_DB_FILENAME}.zst"
     if not needs_bootstrap:
         raw_zst, corpus_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
         corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
+        zst_path.write_bytes(raw_zst)
         counts["sqlite"] = 1
     else:
+        zst_path.unlink(missing_ok=True)
         baseline_keys = sorted(client.list_prefix("baseline/").keys())
         if not baseline_keys:
             raise RuntimeError(f"Refusing pull: neither {corpus_db.CORPUS_R2_KEY} nor baseline/ found in R2 bucket {client.bucket}")
@@ -573,6 +576,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
     }
     if not needs_bootstrap:
         pending_doc["corpus_etag"] = corpus_etag
+        pending_doc["corpus_zst"] = zst_path.name
     (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
     print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     return 0
@@ -643,6 +647,7 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
                     if isinstance(pending.get("staged"), dict):
                         pending["staged"].pop(k, None)
             finally:
+                corpus_db.clear_read_caches(cand_db)
                 shutil.rmtree(cand_dir, ignore_errors=True)
 
     if quarantined_keys and not args.dry_run:
@@ -658,7 +663,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
     staging_dir: pathlib.Path = args.staging_dir
     pending_path = staging_dir / ".pending_inbox.json"
-    _, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
+    pending, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
     if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap):
         print("No pending R2 submissions/ to compact.")
         return 0
@@ -669,8 +674,19 @@ def cmd_compact(args: argparse.Namespace) -> int:
     prev_bytes: bytes | None = None
     prev_etag: str | None = None
     if corpus_db.CORPUS_R2_KEY in corpus_keys:
-        prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
-        corpus_db.decompress_db_zst(prev_bytes, db_path)
+        staged_etag = _normalize_etag(pending.get("corpus_etag"))
+        zst_name = str(pending.get("corpus_zst") or f"{corpus_db.CORPUS_DB_FILENAME}.zst")
+        zst_path = staging_dir / zst_name
+        if zst_path.resolve().parent != staging_dir.resolve():
+            raise RuntimeError(f"Refusing path escape in staged corpus_zst {zst_name!r}")
+        head = client.head_object(corpus_db.CORPUS_R2_KEY) if (staged_etag and db_path.is_file() and zst_path.is_file()) else None
+        if head is not None and head.get("etag") == staged_etag and head.get("size") == zst_path.stat().st_size:
+            prev_bytes = zst_path.read_bytes()
+            prev_etag = staged_etag
+        else:
+            prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
+            corpus_db.decompress_db_zst(prev_bytes, db_path)
+            zst_path.write_bytes(prev_bytes)
         needs_bootstrap = False
     elif db_path.exists():
         db_path.unlink()

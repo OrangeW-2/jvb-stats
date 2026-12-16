@@ -329,7 +329,9 @@ def extract_pbp_rallies(
             _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
-    return {"rallies": rallies_out, "stats": dict(stats)}
+    relinked = [_relink_rally(r, sid_latest, name_to_sid) for r in rallies_out]
+    stats["merged_rallies"] = len(relinked)
+    return {"rallies": relinked, "stats": dict(stats)}
 
 
 if __name__ == "__main__":

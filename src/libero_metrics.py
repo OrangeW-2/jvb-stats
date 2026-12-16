@@ -137,6 +137,33 @@ def _threat_features(
     return feats
 
 
+def _compute_phase_pass_values_from_counts(
+    pg_cnt: dict[str, list[int]],
+    pg_ph: dict[tuple[str, str], list[int]],
+    set_nt_w: int,
+    set_nt_n: int,
+    set_nt_ph: dict[str, list[int]],
+) -> tuple[dict[str, float], dict[tuple[str, str], float]]:
+    v_set_nt = set_nt_w / max(1, set_nt_n)
+    v_pg: dict[str, float] = {"G0_err": 0.0, "G2_set_neutral": v_set_nt, "G2_blk_neutral": v_set_nt}
+    for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt"):
+        gw, gn = pg_cnt.get(g, (0, 0))
+        v_pg[g] = (gw + GRADE_PRIOR_M * 0.5) / (gn + GRADE_PRIOR_M)
+
+    v_pg_phase: dict[tuple[str, str], float] = {}
+    for ph in PHASES:
+        sw, sn = set_nt_ph.get(ph, (0, 0))
+        v_set_ph = (sw + PHASE_PRIOR_M * v_set_nt) / (sn + PHASE_PRIOR_M)
+        v_pg_phase[("G0_err", ph)] = 0.0
+        v_pg_phase[("G2_set_neutral", ph)] = v_set_ph
+        v_pg_phase[("G2_blk_neutral", ph)] = v_set_ph
+        for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt"):
+            gw, gn = pg_ph.get((g, ph), (0, 0))
+            v_pg_phase[(g, ph)] = (gw + PHASE_PRIOR_M * v_pg[g]) / (gn + PHASE_PRIOR_M)
+
+    return v_pg, v_pg_phase
+
+
 def _fit_phase_pass_values(
     tr_rallies: list[dict[str, Any]],
     is_libero_contact: Callable[[list[dict[str, Any]], int], bool],
@@ -173,24 +200,7 @@ def _fit_phase_pass_values(
                     set_nt_ph[ph][0] += won
                     set_nt_ph[ph][1] += 1
 
-    v_set_nt = set_nt_w / max(1, set_nt_n)
-    v_pg: dict[str, float] = {"G0_err": 0.0, "G2_set_neutral": v_set_nt, "G2_blk_neutral": v_set_nt}
-    for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt"):
-        gw, gn = pg_cnt[g]
-        v_pg[g] = (gw + GRADE_PRIOR_M * 0.5) / (gn + GRADE_PRIOR_M)
-
-    v_pg_phase: dict[tuple[str, str], float] = {}
-    for ph in PHASES:
-        sw, sn = set_nt_ph[ph]
-        v_set_ph = (sw + PHASE_PRIOR_M * v_set_nt) / (sn + PHASE_PRIOR_M)
-        v_pg_phase[("G0_err", ph)] = 0.0
-        v_pg_phase[("G2_set_neutral", ph)] = v_set_ph
-        v_pg_phase[("G2_blk_neutral", ph)] = v_set_ph
-        for g in ("G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt"):
-            gw, gn = pg_ph[(g, ph)]
-            v_pg_phase[(g, ph)] = (gw + PHASE_PRIOR_M * v_pg[g]) / (gn + PHASE_PRIOR_M)
-
-    return v_pg, v_pg_phase
+    return _compute_phase_pass_values_from_counts(pg_cnt, pg_ph, set_nt_w, set_nt_n, set_nt_ph)
 
 
 def _solve_prior_rapm(
@@ -317,6 +327,11 @@ def compute_libero_engine(
     sec_events: list[dict[str, Any]] = []
     p_pure_lib_rallies: Counter[str] = Counter()
 
+    pg_cnt_f: list[dict[str, list[int]]] = [defaultdict(lambda: [0, 0]) for _ in range(5)]
+    pg_ph_f: list[dict[tuple[str, str], list[int]]] = [defaultdict(lambda: [0, 0]) for _ in range(5)]
+    set_nt_f = [[0, 0] for _ in range(5)]
+    set_nt_ph_f: list[dict[str, list[int]]] = [defaultdict(lambda: [0, 0]) for _ in range(5)]
+
     for r_idx, r in enumerate(rallies):
         sess = r["session"]
         fold = sess_fold[sess]
@@ -336,6 +351,10 @@ def compute_libero_engine(
         net_cross = 0
         prev_side = None
         prior_touches: Counter[str] = Counter()
+        pgf = pg_cnt_f[fold]
+        pgphf = pg_ph_f[fold]
+        sntf = set_nt_f[fold]
+        sntphf = set_nt_ph_f[fold]
 
         for j, c in enumerate(cs):
             s = c["side"]
@@ -344,6 +363,21 @@ def compute_libero_engine(
             prev_side = s
             kind = c["kind"]
             ck = c.get("key")
+
+            if is_libero_contact(cs, j):
+                won = 1 if s == w else 0
+                ph_j = _rally_phase(net_cross)
+                g_j = pass_grade_dv(cs, j, w)
+                if not (g_j == "G_overpass_nt" and j == L - 1):
+                    pgf[g_j][0] += won
+                    pgf[g_j][1] += 1
+                    pgphf[(g_j, ph_j)][0] += won
+                    pgphf[(g_j, ph_j)][1] += 1
+                if j + 1 < L and cs[j + 1]["side"] == s and cs[j + 1]["kind"] == "set" and j + 2 < L:
+                    sntf[0] += won
+                    sntf[1] += 1
+                    sntphf[ph_j][0] += won
+                    sntphf[ph_j][1] += 1
 
             # Non-setter 2nd-touch events (evaluated on dedicated non-setter baseline)
             if (
@@ -406,7 +440,7 @@ def compute_libero_engine(
                         "n_set_slots": n_set_slots,
                         "opp_key": ck if _is_human(ck) else None,
                         "x_reach": _threat_features(kind, bool(c.get("is_float")), c.get("power"), su_kind, su_pow, nc_threat, is_5v5),
-                        "x_vtch": None,
+                        "t_prior": 0,
                     })
                 else:
                     nc = cs[j + 1]
@@ -432,7 +466,7 @@ def compute_libero_engine(
                             "n_set_slots": n_set_slots,
                             "opp_key": ck if _is_human(ck) else None,
                             "x_reach": _threat_features(kind, bool(c.get("is_float")), c.get("power"), su_kind, su_pow, nc_threat, is_5v5),
-                            "x_vtch": _threat_features(kind, bool(c.get("is_float")), c.get("power"), su_kind, su_pow, nc_threat, is_5v5, t_prior, True),
+                            "t_prior": t_prior,
                         })
             elif kind == "block" and j + 1 < L:
                 nc = cs[j + 1]
@@ -467,10 +501,57 @@ def compute_libero_engine(
     X_reach_all = np.asarray([t["x_reach"] for t in threats], dtype=np.float64) if n_threats else np.zeros((0, 31))
     y_reach_all = np.asarray([t["is_touched"] for t in threats], dtype=np.int32) if n_threats else np.zeros(0, dtype=np.int32)
     t_folds = np.asarray([t["fold"] for t in threats], dtype=np.int32) if n_threats else np.zeros(0, dtype=np.int32)
+    t_touched = y_reach_all == 1
+    touched_idx = np.flatnonzero(t_touched)
+    n_touched = len(touched_idx)
+    n_cd = len(cover_digs)
+
+    X_vtch_th = np.zeros((n_threats, 34), dtype=np.float64)
+    if n_threats:
+        X_vtch_th[:, :31] = X_reach_all
+
+    gp_keys = [
+        (g, ph)
+        for ph in PHASES
+        for g in ("G0_err", "G2_set_neutral", "G2_blk_neutral", "G3_insys_att", "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt")
+    ]
+    gp_idx_map = {gp: i for i, gp in enumerate(gp_keys)}
+
+    X_vtch_all = np.zeros((n_touched + n_cd, 34), dtype=np.float64)
+    vt_folds = np.empty(n_touched + n_cd, dtype=np.int32)
+    vt_gp_idx = np.empty(n_touched + n_cd, dtype=np.int32)
+    if n_touched:
+        X_vtch_all[:n_touched, :31] = X_reach_all[touched_idx]
+        t_priors = np.asarray([threats[i]["t_prior"] for i in touched_idx], dtype=np.float64)
+        X_vtch_all[:n_touched, 31] = np.minimum(t_priors, 8.0) / 4.0
+        X_vtch_all[:n_touched, 32] = (t_priors >= 4.0).astype(np.float64)
+        vt_folds[:n_touched] = t_folds[touched_idx]
+        vt_gp_idx[:n_touched] = [gp_idx_map[(threats[i]["pass_grade"], threats[i]["phase"])] for i in touched_idx]
+    if n_cd:
+        X_vtch_all[n_touched:] = np.asarray([cd["x_vtch"] for cd in cover_digs], dtype=np.float64)
+        vt_folds[n_touched:] = [cd["fold"] for cd in cover_digs]
+        vt_gp_idx[n_touched:] = [gp_idx_map[(cd["pass_grade"], cd["phase"])] for cd in cover_digs]
+
+    tot_pg_cnt: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    tot_pg_ph: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    tot_snt_w = sum(x[0] for x in set_nt_f)
+    tot_snt_n = sum(x[1] for x in set_nt_f)
+    tot_snt_ph: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for f in range(5):
+        for g, (ww, nn) in pg_cnt_f[f].items():
+            tot_pg_cnt[g][0] += ww; tot_pg_cnt[g][1] += nn
+        for gp, (ww, nn) in pg_ph_f[f].items():
+            tot_pg_ph[gp][0] += ww; tot_pg_ph[gp][1] += nn
+        for ph, (ww, nn) in set_nt_ph_f[f].items():
+            tot_snt_ph[ph][0] += ww; tot_snt_ph[ph][1] += nn
 
     for fold in range(5):
-        tr_rallies = [r for r in rallies if sess_fold[r["session"]] != fold]
-        _, v_pg_phase = _fit_phase_pass_values(tr_rallies, is_libero_contact, pass_grade_dv)
+        fold_pg = {g: [tot_pg_cnt[g][0] - pg_cnt_f[fold].get(g, (0, 0))[0], tot_pg_cnt[g][1] - pg_cnt_f[fold].get(g, (0, 0))[1]] for g in tot_pg_cnt}
+        fold_pg_ph = {gp: [tot_pg_ph[gp][0] - pg_ph_f[fold].get(gp, (0, 0))[0], tot_pg_ph[gp][1] - pg_ph_f[fold].get(gp, (0, 0))[1]] for gp in tot_pg_ph}
+        fold_snt_ph = {ph: [tot_snt_ph[ph][0] - set_nt_ph_f[fold].get(ph, (0, 0))[0], tot_snt_ph[ph][1] - set_nt_ph_f[fold].get(ph, (0, 0))[1]] for ph in tot_snt_ph}
+        _, v_pg_phase = _compute_phase_pass_values_from_counts(
+            fold_pg, fold_pg_ph, tot_snt_w - set_nt_f[fold][0], tot_snt_n - set_nt_f[fold][1], fold_snt_ph
+        )
         v_sg_map = v_sg_by_fold[fold]
 
         # 1. Reach probability model
@@ -485,65 +566,36 @@ def compute_libero_engine(
             p_va = np.full(int(va_m.sum()), base_p, dtype=np.float64)
 
         # 2. Conditional touch value model V_tch(T)
-        xv_tr: list[list[float]] = []
-        yv_tr: list[float] = []
-        for idx, t in enumerate(threats):
-            if t["fold"] != fold and t["is_touched"] == 1:
-                xv_tr.append(t["x_vtch"])
-                yv_tr.append(v_pg_phase[(t["pass_grade"], t["phase"])])
-        for cd in cover_digs:
-            if cd["fold"] != fold:
-                xv_tr.append(cd["x_vtch"])
-                yv_tr.append(v_pg_phase[(cd["pass_grade"], cd["phase"])])
-
-        if len(xv_tr) > 20:
+        v_pg_vec = np.array([v_pg_phase[gp] for gp in gp_keys], dtype=np.float64)
+        yv_all = v_pg_vec[vt_gp_idx]
+        vt_tr_m = vt_folds != fold
+        if int(vt_tr_m.sum()) > 20:
             vt_reg = Ridge(alpha=VTCH_RIDGE_ALPHA)
-            vt_reg.fit(np.asarray(xv_tr, dtype=np.float64), np.asarray(yv_tr, dtype=np.float64))
-            g_vt = float(np.mean(yv_tr))
+            vt_reg.fit(X_vtch_all[vt_tr_m], yv_all[vt_tr_m])
+            g_vt = float(np.mean(yv_all[vt_tr_m]))
         else:
             vt_reg = None
-            g_vt = float(np.mean(yv_tr)) if yv_tr else 0.5
+            g_vt = float(np.mean(yv_all[vt_tr_m])) if vt_tr_m.any() else 0.5
 
-        va_indices = np.flatnonzero(va_m)
-        if len(va_indices) > 0:
+        if va_m.any():
             # Evaluate threat-only V_tch(T) without toucher-conditional prior_touches
             # so reach credit (is_touched - p_reach) * V_tch(T) stays zero-centered.
-            xv_th = np.asarray([threats[i]["x_reach"] + [0.0, 0.0, 0.0] for i in va_indices], dtype=np.float64)
-            vt_th_arr = np.clip(vt_reg.predict(xv_th), 0.0, 1.0) if vt_reg is not None else np.full(len(va_indices), g_vt)
-            touched_pos = [pos for pos, i in enumerate(va_indices) if threats[i]["is_touched"] == 1]
-            vt_touched_map: dict[int, float] = {}
-            if touched_pos and vt_reg is not None:
-                xv_tch = np.asarray([threats[va_indices[pos]]["x_vtch"] for pos in touched_pos], dtype=np.float64)
-                vt_tch = np.clip(vt_reg.predict(xv_tch), 0.0, 1.0)
-                vt_touched_map = {pos: float(vt_tch[k]) for k, pos in enumerate(touched_pos)}
-            for pos, idx in enumerate(va_indices):
-                t = threats[idx]
-                pr = float(p_va[pos])
-                vt_th = float(vt_th_arr[pos])
-                if t["is_touched"] == 1:
-                    va_val = v_pg_phase[(t["pass_grade"], t["phase"])]
-                    vt = vt_touched_map.get(pos, g_vt)
-                    sc = (1.0 - pr) * vt_th
-                    qc = va_val - vt
-                else:
-                    sc = -pr * vt_th
-                    qc = 0.0
-                save_arr[idx] = sc
-                qual_arr[idx] = qc
-                res_arr[idx] = sc + qc
-                if t["is_touched"] == 1 and t["toucher"] is not None and not t["toucher_is_setter"]:
-                    rally_role_deltas[(t["r_idx"], t["contact_idx"])] = ("lib", qc + OAA_TOUCH_SHARE * sc)
+            vt_th_arr = np.clip(vt_reg.predict(X_vtch_th[va_m]), 0.0, 1.0) if vt_reg is not None else np.full(int(va_m.sum()), g_vt)
+            va_touched = t_touched[va_m]
+            sc_va = np.where(va_touched, (1.0 - p_va) * vt_th_arr, -p_va * vt_th_arr)
+            qc_va = np.zeros(len(p_va), dtype=np.float64)
+            tch_va_m = vt_folds[:n_touched] == fold
+            if tch_va_m.any():
+                vt_tch_arr = np.clip(vt_reg.predict(X_vtch_all[:n_touched][tch_va_m]), 0.0, 1.0) if vt_reg is not None else np.full(int(tch_va_m.sum()), g_vt)
+                qc_va[va_touched] = yv_all[:n_touched][tch_va_m] - vt_tch_arr
+            save_arr[va_m] = sc_va
+            qual_arr[va_m] = qc_va
+            res_arr[va_m] = sc_va + qc_va
 
-        cd_va_idx = [ci for ci, cd in enumerate(cover_digs) if cd["fold"] == fold]
-        if cd_va_idx:
-            xcd_va = np.asarray([cover_digs[ci]["x_vtch"] for ci in cd_va_idx], dtype=np.float64)
-            vcd_va = np.clip(vt_reg.predict(xcd_va), 0.0, 1.0) if vt_reg is not None else np.full(len(cd_va_idx), g_vt)
-            for pos, ci in enumerate(cd_va_idx):
-                cd = cover_digs[ci]
-                qc = v_pg_phase[(cd["pass_grade"], cd["phase"])] - float(vcd_va[pos])
-                cd_qual_arr[ci] = qc
-                if cd["toucher"] is not None and not cd["toucher_is_setter"]:
-                    rally_role_deltas[(cd["r_idx"], cd["contact_idx"])] = ("lib", qc)
+        cd_va_m = vt_folds[n_touched:] == fold
+        if cd_va_m.any():
+            vcd_va = np.clip(vt_reg.predict(X_vtch_all[n_touched:][cd_va_m]), 0.0, 1.0) if vt_reg is not None else np.full(int(cd_va_m.sum()), g_vt)
+            cd_qual_arr[cd_va_m] = yv_all[n_touched:][cd_va_m] - vcd_va
 
         # 3. Non-setter 2nd-touch baseline e_sec_ns(prev_kind, phase)
         sec_all = [0.0, 0]
@@ -569,6 +621,14 @@ def compute_libero_engine(
             if se["fold"] == fold:
                 e_ns = pkp_map.get((se["prev_kind"], se["phase"]), pk_map.get(se["prev_kind"], g_sec))
                 sec_delta_arr[si] = v_sg_map[se["sg"]] - e_ns
+
+    for idx in touched_idx:
+        t = threats[idx]
+        if t["toucher"] is not None and not t["toucher_is_setter"]:
+            rally_role_deltas[(t["r_idx"], t["contact_idx"])] = ("lib", float(qual_arr[idx] + OAA_TOUCH_SHARE * save_arr[idx]))
+    for ci, cd in enumerate(cover_digs):
+        if cd["toucher"] is not None and not cd["toucher_is_setter"]:
+            rally_role_deltas[(cd["r_idx"], cd["contact_idx"])] = ("lib", float(cd_qual_arr[ci]))
 
     mean_threat_res_100 = float(np.mean(res_arr)) * 100.0 if n_threats else 0.0
     touched_q = [qual_arr[i] for i, t in enumerate(threats) if t["is_touched"] == 1]

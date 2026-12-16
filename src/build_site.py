@@ -5,6 +5,7 @@ EPA, Rally RAPM, VPM, V-WAR) and build a standalone, player-agnostic HTML site.
 from __future__ import annotations
 
 import argparse, datetime as dt, inspect, json, math, os, pathlib, re, shutil, sys
+from bisect import bisect_right
 from collections import Counter, defaultdict
 
 for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -12,7 +13,9 @@ for _env_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import numpy as np
 from scipy import sparse
-from scipy.linalg import cho_factor, cho_solve, solve_triangular
+from scipy.linalg import cho_factor, solve_triangular
+from scipy.linalg.lapack import dpotri
+from scipy.optimize import minimize
 from scipy.stats import pearsonr, spearmanr
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
@@ -111,24 +114,36 @@ def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], la
         y[mi] = 1.0 if m.winner == "A" else 0.0
 
     X = sparse.csr_matrix((m_vals, (m_rows, m_cols)), shape=(len(matches), n), dtype=np.float64)
-    theta = np.zeros(n, dtype=np.float64)
-    diag_idx = np.diag_indices(n)
-    H = np.eye(n, dtype=np.float64) * lam
-    for _ in range(50):
-        logits = X @ theta
-        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
-        grad = X.T @ (probs - y) + lam * theta
-        w = probs * (1.0 - probs)
-        H = (X.T @ sparse.diags(w) @ X).toarray()
-        H[diag_idx] += lam
-        if np.linalg.norm(grad, ord=np.inf) < 1e-9:
-            break
-        c, low = cho_factor(H, lower=True, check_finite=False)
-        theta -= cho_solve((c, low), grad, check_finite=False)
 
-    c, low = cho_factor(H, lower=True, check_finite=False)
-    L_inv = solve_triangular(c, np.eye(n, dtype=np.float64), lower=low, check_finite=False)
-    cov_diag = np.sum(L_inv * L_inv, axis=0)
+    def _bt_obj(th: np.ndarray) -> tuple[float, np.ndarray]:
+        lg = X @ th
+        pr = 1.0 / (1.0 + np.exp(-np.clip(lg, -30.0, 30.0)))
+        loss = float(np.sum(np.logaddexp(0.0, lg) - y * lg) + 0.5 * lam * np.dot(th, th))
+        grad = X.T @ (pr - y) + lam * th
+        return loss, grad
+
+    res = minimize(
+        _bt_obj, np.zeros(n, dtype=np.float64), method="L-BFGS-B", jac=True,
+        options={"gtol": 1e-11, "ftol": 0.0, "maxiter": 200},
+    )
+    theta = res.x
+    lg = X @ theta
+    probs = 1.0 / (1.0 + np.exp(-np.clip(lg, -30.0, 30.0)))
+    w = probs * (1.0 - probs)
+    if 0 < len(matches) < n:
+        S = (sparse.diags(np.sqrt(w)) @ X).toarray()
+        B = S @ S.T
+        B[np.diag_indices(len(matches))] += lam
+        c_b, low_b = cho_factor(B, lower=True, check_finite=False)
+        Z = solve_triangular(c_b, S, lower=low_b, check_finite=False)
+        cov_diag = np.maximum(0.0, (1.0 - np.sum(Z * Z, axis=0)) / lam)
+    else:
+        H = (X.T @ sparse.diags(w) @ X).toarray()
+        H[np.diag_indices(n)] += lam
+        c, _ = cho_factor(H, lower=True, check_finite=False)
+        inv_H, info = dpotri(c, lower=1, overwrite_c=1)
+        assert info == 0, f"dpotri failed with info={info}"
+        cov_diag = np.diag(inv_H)
     scale = 400.0 / math.log(10.0)
     raw = {p: 1500.0 + scale * float(theta[idx[p]]) for p in players}
     se_map = {p: scale * math.sqrt(max(0.0, float(cov_diag[idx[p]]))) for p in players}
@@ -232,53 +247,7 @@ def _fit_power_cuts(rallies: list[dict], nonterm_only: bool) -> dict[str, tuple[
 def _markov_key(c: dict, cuts: dict[str, tuple[float, float] | None]) -> tuple[str, int, str]:
     k = c["kind"]
     t = 0 if k == "block" else (1 if k == "serve" else min(max(int(c["touch_no"]), 1), 3))
-    if k == "serve" and c.get("is_float"):
-        return k, t, "float"
-    q = cuts.get(k)
-    if q is None:
-        return k, t, "all"
-    q33, q67 = q
-    p = float(c.get("power", 0.0))
-    pb = ("base" if p <= q33 else "high") if q33 == q67 else ("low" if p <= q33 else ("mid" if p <= q67 else "high"))
-    return k, t, pb
-
-
-def fit_markov_model(train_rallies: list[dict], nonterm_only: bool = True, m_hier: tuple[float, float, float] = (5.0, 20.0, 40.0)):
-    cuts = _fit_power_cuts(train_rallies, nonterm_only=nonterm_only)
-    c_k: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    c_kt: dict[tuple[str, int], list[int]] = defaultdict(lambda: [0, 0])
-    c_st: dict[tuple[str, int, str], list[int]] = defaultdict(lambda: [0, 0])
-    sw = sn = 0
-    for r in train_rallies:
-        cs, w = r["contacts"], r["winner_side"]
-        sw += 1 if cs[0]["side"] == w else 0
-        sn += 1
-        end = len(cs) - 1 if nonterm_only else len(cs)
-        for i in range(end):
-            c = cs[i]
-            won = 1 if c["side"] == w else 0
-            k, t, pb = _markov_key(c, cuts)
-            c_k[k][0] += won; c_k[k][1] += 1
-            c_kt[(k, t)][0] += won; c_kt[(k, t)][1] += 1
-            c_st[(k, t, pb)][0] += won; c_st[(k, t, pb)][1] += 1
-
-    m1, m2, m3 = m_hier
-    v_start = sw / sn if sn else 0.5
-    vk_map = {k: (kw + m1 * 0.5) / (kn + m1) for k, (kw, kn) in c_k.items()}
-    vkt_map = {(k, t): (ktw + m2 * vk_map[k]) / (ktn + m2) for (k, t), (ktw, ktn) in c_kt.items()}
-    state_v = {(k, t, pb): (stw + m3 * vkt_map[(k, t)]) / (stn + m3) for (k, t, pb), (stw, stn) in c_st.items()}
-
-    def lookup(c: dict) -> float:
-        key = _markov_key(c, cuts)
-        v = state_v.get(key)
-        if v is not None:
-            return v
-        vkt = vkt_map.get((key[0], key[1]))
-        if vkt is None:
-            vkt = (m2 * vk_map.get(key[0], (m1 * 0.5) / m1)) / m2
-        return (m3 * vkt) / m3
-
-    return v_start, cuts, lookup
+    return k, t, _bin_power_val(k, k == "serve" and bool(c.get("is_float")), float(c.get("power", 0.0)), cuts)
 
 
 def _pad_team(team: list[str], mode: str) -> list[str]:
@@ -316,18 +285,93 @@ def _contact_role_bucket(cs: list[dict], i: int) -> str:
     return "other"
 
 
-def _fit_role_means(sub_rallies: list[dict], sub_epas: list[list[float]]) -> dict[str, float]:
-    agg: dict[str, list[Any]] = defaultdict(lambda: [0.0, 0])
-    for r, epas in zip(sub_rallies, sub_epas):
-        cs = r["contacts"]
-        for i, c in enumerate(cs):
-            k = c.get("key")
-            if not k or k == CPU_KEY:
-                continue
-            b = _contact_role_bucket(cs, i)
-            agg[b][0] += epas[i]
-            agg[b][1] += 1
-    return {b: tot / n for b, (tot, n) in agg.items() if n}
+_ROLE_BUCKETS = ("serve", "block", "first_contact", "set", "attack", "other")
+_ROLE_B_IDX = {b: i for i, b in enumerate(_ROLE_BUCKETS)}
+
+
+def _bin_power_val(k: str, is_flt: bool, p: float, cuts: dict[str, tuple[float, float] | None]) -> str:
+    if is_flt:
+        return "float"
+    q = cuts.get(k)
+    if q is None:
+        return "all"
+    q33, q67 = q
+    if q33 == q67:
+        return "base" if p <= q33 else "high"
+    return "low" if p <= q33 else ("mid" if p <= q67 else "high")
+
+
+def _build_markov_fold_stats(r_c_info: list[list[tuple[Any, ...]]], fold_of_r: list[int] | np.ndarray, n_folds: int) -> dict[str, Any]:
+    pow_f: list[dict[str, list[float]]] = [defaultdict(list) for _ in range(n_folds)]
+    nt_pows: list[dict[tuple[str, int, bool, int], list[float]]] = [defaultdict(list) for _ in range(n_folds)]
+    sw_f = [0] * n_folds
+    sn_f = [0] * n_folds
+    for ri, c_list in enumerate(r_c_info):
+        f = int(fold_of_r[ri])
+        sn_f[f] += 1
+        sw_f[f] += c_list[0][5]
+        pf, npf = pow_f[f], nt_pows[f]
+        for k, t, is_flt, p, _, won, _, _, _ in c_list[:-1]:
+            if not is_flt:
+                pf[k].append(p)
+            npf[(k, t, is_flt, won)].append(p)
+    for npf in nt_pows:
+        for lst in npf.values():
+            lst.sort()
+    return {"pow_f": pow_f, "nt_pows": nt_pows, "sw_f": sw_f, "sn_f": sn_f, "tot_sw": sum(sw_f), "tot_sn": sum(sn_f), "n_folds": n_folds}
+
+
+def _fit_markov_from_stats(stats: dict[str, Any], fold: int, m_hier: tuple[float, float, float] = (5.0, 20.0, 40.0)):
+    n_folds = stats["n_folds"]
+    sub_f = fold if stats["tot_sn"] > stats["sn_f"][fold] else -1
+    pow_parts: dict[str, list[np.ndarray]] = defaultdict(list)
+    for f in range(n_folds):
+        if f != sub_f:
+            for k, vals in stats["pow_f"][f].items():
+                if vals:
+                    pow_parts[k].append(np.asarray(vals, dtype=np.float64))
+    cuts: dict[str, tuple[float, float] | None] = {}
+    for k, parts in pow_parts.items():
+        arr = np.concatenate(parts) if len(parts) > 1 else parts[0]
+        n = len(arr)
+        if n < 30:
+            cuts[k] = None
+        else:
+            part = np.partition(arr, (n // 3, (2 * n) // 3))
+            cuts[k] = (float(part[n // 3]), float(part[(2 * n) // 3]))
+
+    c_k, c_kt, c_st = defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
+    for f in range(n_folds):
+        if f == sub_f:
+            continue
+        for (k, t, is_flt, won), p_list in stats["nt_pows"][f].items():
+            n = len(p_list)
+            q = None if is_flt else cuts.get(k)
+            if is_flt:
+                bins = (("float", n),)
+            elif q is None:
+                bins = (("all", n),)
+            else:
+                q33, q67 = q
+                i1 = bisect_right(p_list, q33)
+                if q33 == q67:
+                    bins = tuple(x for x in (("base", i1), ("high", n - i1)) if x[1])
+                else:
+                    i2 = bisect_right(p_list, q67)
+                    bins = tuple(x for x in (("low", i1), ("mid", i2 - i1), ("high", n - i2)) if x[1])
+            ck, ckt = c_k[k], c_kt[(k, t)]
+            ck[0] += won * n; ck[1] += n
+            ckt[0] += won * n; ckt[1] += n
+            for pb, cnt in bins:
+                c_st[(k, t, pb)][0] += won * cnt; c_st[(k, t, pb)][1] += cnt
+
+    m1, m2, m3 = m_hier
+    sw = stats["tot_sw"] - (stats["sw_f"][sub_f] if sub_f >= 0 else 0)
+    sn = stats["tot_sn"] - (stats["sn_f"][sub_f] if sub_f >= 0 else 0)
+    vk_map = {k: (kw + m1 * 0.5) / (kn + m1) for k, (kw, kn) in c_k.items()}
+    vkt_map = {(k, t): (ktw + m2 * vk_map[k]) / (ktn + m2) for (k, t), (ktw, ktn) in c_kt.items()}
+    state_v = {(k, t, pb): (stw + m3 * vkt_map[(k, t)]) / (stn + m3) for (k, t, pb), (stw, stn) in c_st.items()}
+    return (sw / sn if sn else 0.5), cuts, state_v, vkt_map, vk_map
 
 
 def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict]) -> dict:
@@ -342,34 +386,72 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     n_folds = min(5, len(sessions))
     sess_fold = {s: i % n_folds for i, s in enumerate(sessions)}
 
+    r_team_pads = [(_pad_team(r["team_pos"], r["mode"]), _pad_team(r["team_neg"], r["mode"])) for r in rallies]
+    all_keys = sorted({pk for tp, tn in r_team_pads for pk in (tp + tn)})
+    k_idx = {k: i for i, k in enumerate(all_keys)}
+    n_p = len(all_keys)
+    r_team_uniq = [tuple({k_idx[pk] for pk in (tp + tn)}) for tp, tn in r_team_pads]
+
+    r_c_info: list[list[tuple[Any, ...]]] = []
+    for r in rallies:
+        cs, w = r["contacts"], r["winner_side"]
+        row = []
+        for i, c in enumerate(cs):
+            k = c["kind"]
+            t = 0 if k == "block" else (1 if k == "serve" else min(max(int(c["touch_no"]), 1), 3))
+            is_flt = (k == "serve" and bool(c.get("is_float")))
+            p = float(c.get("power", 0.0))
+            side = c["side"]
+            won = 1 if side == w else 0
+            b_idx = _ROLE_B_IDX[_contact_role_bucket(cs, i)]
+            ck = c.get("key")
+            is_hum = bool(ck and ck != CPU_KEY)
+            pk_i = k_idx.get(ck or CPU_KEY, -1)
+            row.append((k, t, is_flt, p, side, won, b_idx, is_hum, pk_i))
+        r_c_info.append(row)
+
     # 1. OOF Markov EPA scoring (V_nonterm) + overall state table
+    s_fold_ids = [sess_fold[r["session"]] for r in rallies]
+    s_stats = _build_markov_fold_stats(r_c_info, s_fold_ids, n_folds)
     rally_epas: list[list[float]] = [[] for _ in rallies]
+    role_sum_f = np.zeros((n_folds, 6), dtype=np.float64)
+    role_cnt_f = np.zeros((n_folds, 6), dtype=np.int64)
     for fold in range(n_folds):
-        tr_r = [r for r in rallies if sess_fold[r["session"]] != fold]
-        v_start, _, lookup = fit_markov_model(tr_r, nonterm_only=True)
-        for ri, r in enumerate(rallies):
-            if sess_fold[r["session"]] != fold:
+        v_start, cuts, state_v, vkt_map, vk_map = _fit_markov_from_stats(s_stats, fold)
+        for ri, f_r in enumerate(s_fold_ids):
+            if f_r != fold:
                 continue
-            cs, w = r["contacts"], r["winner_side"]
-            v_prev, prev_s, last = v_start, cs[0]["side"], len(cs) - 1
+            c_list = r_c_info[ri]
+            v_prev, prev_s, last = v_start, c_list[0][4], len(c_list) - 1
             epas = []
-            for i, c in enumerate(cs):
-                s = c["side"]
+            for i, (k, t, is_flt, p, s, won, b_idx, is_hum, _) in enumerate(c_list):
                 vb = v_prev if s == prev_s else (1.0 - v_prev)
-                va = (1.0 if s == w else 0.0) if i == last else lookup(c)
-                epas.append(va - vb)
+                if i == last:
+                    va = float(won)
+                else:
+                    va = state_v.get((k, t, _bin_power_val(k, is_flt, p, cuts)))
+                    if va is None:
+                        va = vkt_map.get((k, t), vk_map.get(k, 0.5))
+                epa = va - vb
+                epas.append(epa)
+                if is_hum:
+                    role_sum_f[fold, b_idx] += epa
+                    role_cnt_f[fold, b_idx] += 1
                 v_prev, prev_s = va, s
             rally_epas[ri] = epas
 
+    tot_rsum, tot_rcnt = role_sum_f.sum(axis=0), role_cnt_f.sum(axis=0)
     adj_epas: list[list[float]] = [[] for _ in rallies]
+    fold_rm_rows = []
     for fold in range(n_folds):
-        tr_pairs = [(r, rally_epas[ri]) for ri, r in enumerate(rallies) if sess_fold[r["session"]] != fold]
-        rm_fold = _fit_role_means([x[0] for x in tr_pairs], [x[1] for x in tr_pairs]) if tr_pairs else _fit_role_means(rallies, rally_epas)
-        for ri, r in enumerate(rallies):
-            if sess_fold[r["session"]] != fold:
-                continue
-            cs, epas = r["contacts"], rally_epas[ri]
-            adj_epas[ri] = [epas[i] - rm_fold.get(_contact_role_bucket(cs, i), 0.0) for i in range(len(cs))]
+        has_tr = int(tot_rcnt.sum() - role_cnt_f[fold].sum()) > 0
+        rs = (tot_rsum - role_sum_f[fold]) if has_tr else tot_rsum
+        rc = (tot_rcnt - role_cnt_f[fold]) if has_tr else tot_rcnt
+        fold_rm_rows.append(np.divide(rs, rc, out=np.zeros(6), where=rc > 0))
+    for ri, f_r in enumerate(s_fold_ids):
+        rm_row = fold_rm_rows[f_r]
+        epas = rally_epas[ri]
+        adj_epas[ri] = [epas[i] - float(rm_row[c_list[6]]) for i, c_list in enumerate(r_c_info[ri])]
 
     # Markov kind summary + state table
     cuts_all = _fit_power_cuts(rallies, nonterm_only=False)
@@ -422,9 +504,8 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
 
     for ri, r in enumerate(rallies):
         cs, w, reason, epas = r["contacts"], r["winner_side"], r.get("reason", ""), adj_epas[ri]
-        is_rec = r["ts"] >= rec_cutoff
-        last = len(cs) - 1
-        tpos, tneg = _pad_team(r["team_pos"], r["mode"]), _pad_team(r["team_neg"], r["mode"])
+        is_rec, last = r["ts"] >= rec_cutoff, len(cs) - 1
+        tpos, tneg = r_team_pads[ri]
         n_m = len(tpos)
         for pk in set(tpos + tneg):
             if pk != CPU_KEY:
@@ -454,79 +535,67 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
             epa = epas[i]
             r_p_tot[k] += epa
             if is_rec:
-                p_rec_t[k] += 1
-                p_rec_tot[k] += epa
-            kind = c["kind"]
-            won = c["side"] == w
-            targets = (p_full[k], (p_even if parity[k] == 0 else p_odd)[k])
-            for acc in targets:
-                acc["t"] += 1
-                acc["tot"] += epa
-                if kind in OFFENSE_KINDS:
-                    acc["o"] += epa
-                else:
-                    acc["d"] += epa
-                if kind in ATTACK_KINDS:
-                    acc["att"] += 1
-                    if i == last:
-                        if won:
-                            acc["tk"] += 1
-                        else:
-                            acc["dae"] += 1
-                    elif i + 1 == last:
-                        nxt = cs[i + 1]
-                        if nxt["side"] != c["side"] and won and nxt["kind"] in FAILED_RETURN_KINDS:
-                            acc["tk"] += 1
-                        elif nxt["side"] != c["side"] and not won and nxt["kind"] == "block":
-                            acc["dae"] += 1
-                        elif nxt["side"] == c["side"] and not won and reason in DIRECT_ERROR_REASONS:
-                            acc["dae"] += 1
-                elif kind == "serve":
-                    acc["srv"] += 1
-                    if i == last:
-                        if won:
-                            acc["ace"] += 1
-                        else:
-                            acc["se"] += 1
-                    elif i + 1 == last:
-                        nxt = cs[i + 1]
-                        if nxt["side"] != c["side"] and won and nxt["kind"] in SERVE_FAILED_RETURN_KINDS:
-                            acc["ace"] += 1
-                        elif nxt["side"] == c["side"] and not won and reason == "serve foul":
-                            acc["se"] += 1
-                if kind in DEFENSE_KINDS:
-                    acc["dt"] += 1
-                    if kind == "shank" and rm.pass_grade_dv(cs, i, w) != "G3_insys_att":
-                        acc["shk"] += 1
+                p_rec_t[k] += 1; p_rec_tot[k] += epa
+            kind, won = c["kind"], (c["side"] == w)
+            is_off = kind in OFFENSE_KINDS
+            is_att = kind in ATTACK_KINDS
+            is_srv = kind == "serve"
+            is_def = kind in DEFENSE_KINDS
+            tk = dae = ace = se = shk = 0
+            if is_att:
+                if i == last:
+                    tk, dae = int(won), int(not won)
+                elif i + 1 == last:
+                    nxt = cs[i + 1]
+                    if nxt["side"] != c["side"] and won and nxt["kind"] in FAILED_RETURN_KINDS:
+                        tk = 1
+                    elif (nxt["side"] != c["side"] and not won and nxt["kind"] == "block") or (nxt["side"] == c["side"] and not won and reason in DIRECT_ERROR_REASONS):
+                        dae = 1
+            elif is_srv:
+                if i == last:
+                    ace, se = int(won), int(not won)
+                elif i + 1 == last:
+                    nxt = cs[i + 1]
+                    if nxt["side"] != c["side"] and won and nxt["kind"] in SERVE_FAILED_RETURN_KINDS:
+                        ace = 1
+                    elif nxt["side"] == c["side"] and not won and reason == "serve foul":
+                        se = 1
+            if is_def and kind == "shank" and rm.pass_grade_dv(cs, i, w) != "G3_insys_att":
+                shk = 1
+            for acc in (p_full[k], (p_even if parity[k] == 0 else p_odd)[k]):
+                acc["t"] += 1; acc["tot"] += epa
+                acc["o" if is_off else "d"] += epa
+                if is_att:
+                    acc["att"] += 1; acc["tk"] += tk; acc["dae"] += dae
+                elif is_srv:
+                    acc["srv"] += 1; acc["ace"] += ace; acc["se"] += se
+                if is_def:
+                    acc["dt"] += 1; acc["shk"] += shk
         for k in in_rally:
             rally_player_epas.append(100.0 * r_p_tot.get(k, 0.0))
 
     # 3. Full Rally RAPM & Serve/Sideout RAPM
-    all_keys = sorted({pk for r in rallies for pk in (_pad_team(r["team_pos"], r["mode"]) + _pad_team(r["team_neg"], r["mode"]))})
-    k_idx = {k: i for i, k in enumerate(all_keys)}
-    n_p = len(all_keys)
-    cpu_i = k_idx[CPU_KEY]
-
-    def build_rapm_mats(sub_rallies):
+    def build_rapm_mats(indices):
         rp, cp, vp = [], [], []
-        y_pm = np.empty(len(sub_rallies), dtype=np.float64)
-        y_bin = np.empty(len(sub_rallies), dtype=np.int64)
-        srv_cov = np.zeros(len(sub_rallies), dtype=np.float64)
+        y_pm = np.empty(len(indices), dtype=np.float64)
+        y_bin = np.empty(len(indices), dtype=np.int64)
+        srv_cov = np.zeros(len(indices), dtype=np.float64)
         s_rows, s_cols, s_vals, s_y = [], [], [], []
         srv_idx = 0
-        for ri, r in enumerate(sub_rallies):
-            tp, tn = _pad_team(r["team_pos"], r["mode"]), _pad_team(r["team_neg"], r["mode"])
+        for row_i, ri in enumerate(indices):
+            r = rallies[ri]
+            tp, tn = r_team_pads[ri]
             inv_n = 1.0 / len(tp)
             for pk in tp:
-                rp.append(ri); cp.append(k_idx[pk]); vp.append(inv_n)
+                rp.append(row_i); cp.append(k_idx[pk]); vp.append(inv_n)
             for pk in tn:
-                rp.append(ri); cp.append(k_idx[pk]); vp.append(-inv_n)
-            y_pm[ri] = 1.0 if r["winner_side"] == 1 else -1.0
-            y_bin[ri] = 1 if r["winner_side"] == 1 else 0
+                rp.append(row_i); cp.append(k_idx[pk]); vp.append(-inv_n)
+            y_pm[row_i] = 1.0 if r["winner_side"] == 1 else -1.0
+            y_bin[row_i] = 1 if r["winner_side"] == 1 else 0
             cs = r["contacts"]
             if cs and cs[0]["kind"] == "serve":
                 ss = cs[0]["side"]
-                srv_cov[ri] = float(ss)
+                srv_cov[row_i] = float(ss)
                 st_team = tp if ss == 1 else tn
                 rt_team = tn if ss == 1 else tp
                 for pk in st_team:
@@ -536,13 +605,13 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
                 s_y.append(1.0 if r["winner_side"] == ss else -1.0)
                 srv_idx += 1
         X_r = sparse.hstack(
-            [sparse.csr_matrix((vp, (rp, cp)), shape=(len(sub_rallies), n_p)), sparse.csr_matrix((srv_cov * 1000.0)[:, None])],
+            [sparse.csr_matrix((vp, (rp, cp)), shape=(len(indices), n_p)), sparse.csr_matrix((srv_cov * 1000.0)[:, None])],
             format="csr",
         )
         X_sp = sparse.csr_matrix((s_vals, (s_rows, s_cols)), shape=(srv_idx, 2 * n_p))
         return X_r, y_pm, y_bin, srv_cov, X_sp, np.array(s_y, dtype=np.float64)
 
-    X_r, y_pm, y_bin, srv_cov, X_sp, s_y = build_rapm_mats(rallies)
+    X_r, y_pm, y_bin, srv_cov, X_sp, s_y = build_rapm_mats(range(len(rallies)))
     rapm_reg = Ridge(alpha=RAPM_ALPHA, fit_intercept=True, solver="lsqr", tol=1e-10).fit(X_r, y_pm)
     w_rapm = rapm_reg.coef_[:n_p]
     rapm_se = em.compute_rapm_se(X_r, y_pm, rapm_reg, n_p, RAPM_ALPHA)
@@ -553,13 +622,25 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     X_p = X_r[:, :n_p].tocsr()
     gkf = GroupKFold(n_splits=n_folds)
     groups = np.array([r["session"] for r in rallies])
-    oof_srv = np.zeros(len(rallies))
-    oof_bt = np.zeros(len(rallies))
-    oof_epa = np.zeros(len(rallies))
-    oof_rapm = np.zeros(len(rallies))
+    folds = list(gkf.split(X_p, y_bin, groups))
+    gkf_fold = np.empty(len(rallies), dtype=np.int32)
+    for f_idx, (_, va_i) in enumerate(folds):
+        gkf_fold[va_i] = f_idx
+    gkf_stats = _build_markov_fold_stats(r_c_info, gkf_fold, n_folds)
+    fe_ral_f = np.zeros((n_folds, n_p), dtype=np.int64)
+    pk_b_f = np.zeros((n_folds, n_p, 6), dtype=np.int64)
+    for ri, f_idx in enumerate(gkf_fold):
+        for ip in r_team_uniq[ri]:
+            fe_ral_f[f_idx, ip] += 1
+        for _, _, _, _, _, _, b_idx, _, pk_i in r_c_info[ri]:
+            if pk_i >= 0:
+                pk_b_f[f_idx, pk_i, b_idx] += 1
+    tot_fe_ral = fe_ral_f.sum(axis=0)
+    tot_pk_b = pk_b_f.sum(axis=0)
 
-    for tr_i, va_i in gkf.split(X_p, y_bin, groups):
-        tr_r = [rallies[i] for i in tr_i]
+    oof_srv, oof_bt, oof_epa, oof_rapm = np.zeros(len(rallies)), np.zeros(len(rallies)), np.zeros(len(rallies)), np.zeros(len(rallies))
+
+    for f_idx, (tr_i, va_i) in enumerate(folds):
         oof_srv[va_i] = _make_lr(1e6).fit(srv_cov[tr_i, None], y_bin[tr_i]).decision_function(srv_cov[va_i, None])
 
         lr_bt = _make_lr(2.0, fit_intercept=False).fit(X_p[tr_i], y_bin[tr_i])
@@ -567,33 +648,25 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
         oof_bt[va_i] = bt_cal.decision_function(np.column_stack([X_p[va_i] @ lr_bt.coef_[0], srv_cov[va_i]]))
 
         # Fold EPA (role-centered OOF)
-        v_s, _, lk = fit_markov_model(tr_r, nonterm_only=True)
-        fe_ral, fe_tot = Counter(), defaultdict(float)
-        tr_epas: list[list[float]] = []
-        for r in tr_r:
-            for k in set(_pad_team(r["team_pos"], r["mode"]) + _pad_team(r["team_neg"], r["mode"])):
-                fe_ral[k] += 1
-            cs, w = r["contacts"], r["winner_side"]
-            vp, ps, last = v_s, cs[0]["side"], len(cs) - 1
-            ep_row = []
-            for i, c in enumerate(cs):
-                s = c["side"]
+        v_s, cuts_f, st_v, vkt_f, vk_f = _fit_markov_from_stats(gkf_stats, f_idx)
+        raw_tot = np.zeros(n_p, dtype=np.float64)
+        rm_sum, rm_cnt = np.zeros(6, dtype=np.float64), np.zeros(6, dtype=np.int64)
+        for ri in tr_i:
+            c_list = r_c_info[ri]
+            vp, ps, last = v_s, c_list[0][4], len(c_list) - 1
+            for i, (k, t, is_flt, p, s, won, b_idx, is_hum, pk_i) in enumerate(c_list):
                 vb = vp if s == ps else (1.0 - vp)
-                va = (1.0 if s == w else 0.0) if i == last else lk(c)
-                ep_row.append(va - vb)
+                va = float(won) if i == last else (st_v.get((k, t, _bin_power_val(k, is_flt, p, cuts_f))) or vkt_f.get((k, t), vk_f.get(k, 0.5)))
+                epa = va - vb
+                if pk_i >= 0:
+                    raw_tot[pk_i] += epa
+                if is_hum:
+                    rm_sum[b_idx] += epa; rm_cnt[b_idx] += 1
                 vp, ps = va, s
-            tr_epas.append(ep_row)
-        fold_rm = _fit_role_means(tr_r, tr_epas)
-        for r, ep_row in zip(tr_r, tr_epas):
-            cs = r["contacts"]
-            for i, c in enumerate(cs):
-                pk = c.get("key") or CPU_KEY
-                fe_tot[pk] += ep_row[i] - fold_rm.get(_contact_role_bucket(cs, i), 0.0)
-        e_vec = np.zeros(n_p)
-        for pk, ip in k_idx.items():
-            nr = fe_ral[pk]
-            if nr:
-                e_vec[ip] = (fe_tot[pk] / nr) * (nr / (nr + 200.0))
+        fold_rm = np.divide(rm_sum, rm_cnt, out=np.zeros(6), where=rm_cnt > 0)
+        fe_tot = raw_tot - (tot_pk_b - pk_b_f[f_idx]) @ fold_rm
+        nr = tot_fe_ral - fe_ral_f[f_idx]
+        e_vec = np.divide(fe_tot, nr, out=np.zeros(n_p), where=nr > 0) * np.divide(nr, nr + 200.0, out=np.zeros(n_p), where=nr > 0)
         ec = _make_lr(1e6).fit(np.column_stack([X_p[tr_i] @ e_vec, srv_cov[tr_i]]), y_bin[tr_i])
         oof_epa[va_i] = ec.decision_function(np.column_stack([X_p[va_i] @ e_vec, srv_cov[va_i]]))
 
@@ -603,55 +676,38 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
 
     def eval_lg(lg):
         pr = 1.0 / (1.0 + np.exp(-np.clip(lg, -20.0, 20.0)))
-        return [
-            round(float(brier_score_loss(y_bin, pr)), 5),
-            round(float(log_loss(y_bin, pr)), 5),
-            r4(np.mean((pr >= 0.5) == (y_bin >= 0.5))),
-            r4(roc_auc_score(y_bin, pr)),
-        ]
+        return [round(float(brier_score_loss(y_bin, pr)), 5), round(float(log_loss(y_bin, pr)), 5), r4(np.mean((pr >= 0.5) == (y_bin >= 0.5))), r4(roc_auc_score(y_bin, pr))]
 
-    oof_vpm = 0.25 * oof_rapm + 0.75 * oof_epa
     cv_bench = [
-        ["Serve Baseline"] + eval_lg(oof_srv),
-        ["In-fold BT MMR"] + eval_lg(oof_bt),
-        ["Rally RAPM (α=40)"] + eval_lg(oof_rapm),
-        ["PBP Markov EPA"] + eval_lg(oof_epa),
-        ["Blended VPM (0.25/0.75)"] + eval_lg(oof_vpm),
+        ["Serve Baseline"] + eval_lg(oof_srv), ["In-fold BT MMR"] + eval_lg(oof_bt),
+        ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Markov EPA"] + eval_lg(oof_epa),
+        ["Blended VPM (0.25/0.75)"] + eval_lg(0.25 * oof_rapm + 0.75 * oof_epa),
     ]
 
     # Calibrate k_epa
-    m_shr = 200.0
-    w_epa = 0.75
+    m_shr, w_epa = 200.0, 0.75
     epa_shr_vec = np.zeros(n_p)
     for pk, ip in k_idx.items():
-        if pk == CPU_KEY:
-            continue
-        acc = p_full[pk]
-        if acc["r"]:
-            epa_shr_vec[ip] = (100.0 * acc["tot"] / acc["r"]) * (acc["r"] / (acc["r"] + m_shr))
+        if pk != CPU_KEY and p_full[pk]["r"]:
+            nr_k = p_full[pk]["r"]
+            epa_shr_vec[ip] = (100.0 * p_full[pk]["tot"] / nr_k) * (nr_k / (nr_k + m_shr))
     cal_e = _make_lr(1e6).fit(np.column_stack([X_p @ epa_shr_vec, srv_cov]), y_bin)
     cal_r = _make_lr(1e6).fit(np.column_stack([X_p @ (100.0 * w_rapm), srv_cov]), y_bin)
     k_epa = float(cal_e.coef_[0][0] / cal_r.coef_[0][0]) if abs(cal_r.coef_[0][0]) > 1e-9 else 10.0
 
     # 5. Split-half reliability across qualified players
-    qual_keys = [
-        k for k, acc in p_full.items()
-        if acc["r"] >= QUAL_MIN_RALLIES and acc["t"] >= QUAL_MIN_TOUCHES
-    ]
+    qual_keys = [k for k, acc in p_full.items() if acc["r"] >= QUAL_MIN_RALLIES and acc["t"] >= QUAL_MIN_TOUCHES]
 
     def sb_pair(xs, ys):
         if len(xs) < 3 or np.std(xs) < 1e-12 or np.std(ys) < 1e-12:
             return [0.0, 0.0]
         r_val = float(pearsonr(xs, ys)[0])
-        sb_val = (2.0 * r_val / (1.0 + r_val)) if (1.0 + r_val) > 1e-9 else 0.0
-        return [r3(r_val), r3(sb_val)]
+        return [r3(r_val), r3((2.0 * r_val / (1.0 + r_val)) if (1.0 + r_val) > 1e-9 else 0.0)]
 
-    # RAPM odd-even split
-    sess_cnt = Counter()
-    r_even, r_odd = [], []
-    for r in rallies:
+    sess_cnt, r_even, r_odd = Counter(), [], []
+    for ri, r in enumerate(rallies):
         c = sess_cnt[r["session"]]; sess_cnt[r["session"]] += 1
-        (r_even if c % 2 == 0 else r_odd).append(r)
+        (r_even if c % 2 == 0 else r_odd).append(ri)
     q_idx = [k_idx[k] for k in qual_keys]
     Xa, ypa, _, _, Xsa, ysa = build_rapm_mats(r_even)
     Xb, ypb, _, _, Xsb, ysb = build_rapm_mats(r_odd)
@@ -732,47 +788,27 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
 
         bx = box_players.get(pk)
         rows_out.append({
-            "key": pk,
-            "is_qual": is_qual,
-            "name": mm.get("name") or display_names.get(pk) or _safe_display_name(pk),
-            "sid4": short_id(pk),
-            "arch": arch,
-            "vpm": r2(vpm), "o_vpm": r2(ovpm), "d_vpm": r2(dvpm), "v_eff": r2(veff),
-            "epa_100r": r2(ep_r), "o_epa_100r": r2(o_r), "d_epa_100r": r2(d_r),
-            "usage": r3(usage),
-            "true_hit": r3((acc["tk"] - acc["dae"]) / acc["att"]) if acc["att"] else None,
-            "att": acc["att"],
+            "key": pk, "is_qual": is_qual, "name": mm.get("name") or display_names.get(pk) or _safe_display_name(pk),
+            "sid4": short_id(pk), "arch": arch, "vpm": r2(vpm), "o_vpm": r2(ovpm), "d_vpm": r2(dvpm), "v_eff": r2(veff),
+            "epa_100r": r2(ep_r), "o_epa_100r": r2(o_r), "d_epa_100r": r2(d_r), "usage": r3(usage),
+            "true_hit": r3((acc["tk"] - acc["dae"]) / acc["att"]) if acc["att"] else None, "att": acc["att"],
             "true_ace": round(100.0 * acc["ace"] / acc["srv"], 1) if acc["srv"] else None,
             "srv_err": round(100.0 * acc["se"] / acc["srv"], 1) if acc["srv"] else None,
             "shank": round(100.0 * acc["shk"] / acc["dt"], 1) if acc["dt"] else None,
-            "rapm": r2(rp), "srv_rapm": r2(srp), "side_rapm": r2(sdp),
-            "v_war": r3(v_war), "slot_exp": r2(slot_exp),
-            "rallies": nr, "touches": nt,
-            "bt_mmr": bt_v, "elo_mmr": elo_v,
+            "rapm": r2(rp), "srv_rapm": r2(srp), "side_rapm": r2(sdp), "v_war": r3(v_war), "slot_exp": r2(slot_exp),
+            "rallies": nr, "touches": nt, "bt_mmr": bt_v, "elo_mmr": elo_v,
             "gp": mm.get("gp", 0), "w": mm.get("w", 0), "l": mm.get("l", 0),
-            "box_m": bx["matches"] if bx else 0,
-            "box_mvp_r": r3(bx["mvp_per_r"]) if bx else None,
-            "box_margin": r2(bx["margin_100"]) if bx else None,
-            "box_bpm8": r2(bx["bpm8"]) if bx else None,
-            "vpm_se": r2(vpm_se),
-            "rec_vpm": r2(rec_vpm) if rec_vpm is not None else None,
-            "rec_veff": r2(rec_veff) if rec_veff is not None else None,
-            "rec_r": rec_r,
-            "pbp_s": len(p_sess[pk]),
-            "box_rates": bx["rates"] if bx else None,
+            "box_m": bx["matches"] if bx else 0, "box_mvp_r": r3(bx["mvp_per_r"]) if bx else None,
+            "box_margin": r2(bx["margin_100"]) if bx else None, "box_bpm8": r2(bx["bpm8"]) if bx else None, "vpm_se": r2(vpm_se),
+            "rec_vpm": r2(rec_vpm) if rec_vpm is not None else None, "rec_veff": r2(rec_veff) if rec_veff is not None else None,
+            "rec_r": rec_r, "pbp_s": len(p_sess[pk]), "box_rates": bx["rates"] if bx else None,
         })
 
     rows_out.sort(key=lambda r: (-int(r["is_qual"]), -r["vpm"], -r["v_eff"]))
     return {
-        "k_epa": round(k_epa, 4),
-        "repl_vpm": round(repl_vpm, 3),
-        "n_qual": len(qual_keys),
-        "pbp_rows": rows_out,
-        "adj_epas": adj_epas,
-        "markov_kinds": markov_kinds,
-        "markov_states": markov_states,
-        "cv_bench": cv_bench,
-        "reliability": reliability,
+        "k_epa": round(k_epa, 4), "repl_vpm": round(repl_vpm, 3), "n_qual": len(qual_keys),
+        "pbp_rows": rows_out, "raw_epas": rally_epas, "adj_epas": adj_epas,
+        "markov_kinds": markov_kinds, "markov_states": markov_states, "cv_bench": cv_bench, "reliability": reliability,
     }
 
 
@@ -781,7 +817,7 @@ def build_site(
     submissions_dir: pathlib.Path | None,
     include_local: bool,
     out_path: pathlib.Path,
-    pbp_archive_path: pathlib.Path = ROOT_DIR / "data" / "pbp_archive.json.gz",
+    pbp_archive_path: pathlib.Path | None = ROOT_DIR / "data" / "pbp_archive.json.gz",
     split: bool = False,
 ) -> None:
     blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
@@ -867,9 +903,11 @@ def build_site(
     has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
 
     pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup) if has_pbp else {
-        "k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
+        "k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
     }
-    roles_res, role_ctx = rm.compute_role_metrics(rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names) if has_pbp else (None, None)
+    roles_res, role_ctx = rm.compute_role_metrics(
+        rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names, oof_std_epas=pbp_res["raw_epas"]
+    ) if has_pbp else (None, None)
     spec_res = em.compute_specialist_metrics(
         rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"], role_ctx["v_pg_by_rally"],
         mmr_key_to_idx, display_names, {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
@@ -878,19 +916,14 @@ def build_site(
         matches, rallies, pbp_res["adj_epas"], role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names
     ) if has_pbp and role_ctx else {}
 
-    pbp_players = [
-        [
-            r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
-            r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"],
-            r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
-            r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
-            r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"],
-            r["rallies"], r["touches"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"],
-            r["box_m"], r["box_mvp_r"], r["box_margin"], r["box_bpm8"],
-            r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
-        ]
-        for r in pbp_res["pbp_rows"]
-    ]
+    pbp_players = [[
+        r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
+        r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"], r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
+        r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
+        r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"], r["rallies"], r["touches"],
+        r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["box_m"], r["box_mvp_r"], r["box_margin"],
+        r["box_bpm8"], r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
+    ] for r in pbp_res["pbp_rows"]]
 
     date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
     date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
@@ -898,36 +931,18 @@ def build_site(
     bundle = {
         "meta": {
             "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "date_min": date_min,
-            "date_max": date_max,
-            "has_pbp": has_pbp,
-            "mmr_matches": len(matches),
-            "mmr_players": len(mmr_players),
-            "pbp_rallies": len(rallies),
-            "pbp_sessions": len({r["session"] for r in rallies}),
-            "pbp_contacts": sum(len(r["contacts"]) for r in rallies),
-            "pbp_qualified": pbp_res["n_qual"],
-            "box_matches": len(box_matches),
-            "k_epa": pbp_res["k_epa"],
-            "default_w_epa": 0.75,
-            "default_m": 200.0,
-            "repl_vpm": pbp_res["repl_vpm"],
-            "bo3_slope": BO3_21_SLOPE,
-            "bo3_rallies": BO3_21_RALLIES,
-            "bpm_r2": box_res["bpm_r2"],
-            "recent_uploads": em.extract_recent_uploads(submissions_dir),
+            "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
+            "mmr_matches": len(matches), "mmr_players": len(mmr_players),
+            "pbp_rallies": len(rallies), "pbp_sessions": len({r["session"] for r in rallies}),
+            "pbp_contacts": sum(len(r["contacts"]) for r in rallies), "pbp_qualified": pbp_res["n_qual"],
+            "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": 0.75, "default_m": 200.0,
+            "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
+            "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
         },
-        "mmr_players": mmr_players,
-        "matches": compact_matches,
-        "pbp_players": pbp_players,
-        "markov_kinds": pbp_res["markov_kinds"],
-        "markov_states": pbp_res["markov_states"],
-        "cv_bench": pbp_res["cv_bench"],
-        "bpm_weights": box_res["weights"],
-        "reliability": pbp_res["reliability"],
-        "roles": roles_res,
-        "specialists": spec_res,
-        "match_grades": match_grades,
+        "mmr_players": mmr_players, "matches": compact_matches, "pbp_players": pbp_players,
+        "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
+        "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
+        "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
     }
 
     check_finite(bundle)
@@ -947,10 +962,12 @@ def main() -> None:
     parser.add_argument("--local-root", type=pathlib.Path, default=ing.DEFAULT_LOCAL_ROOT, help="Local Godot userdata root")
     parser.add_argument("--no-local", action="store_true", help="Build strictly from submitted files without local userdata")
     parser.add_argument("--pbp-archive", type=pathlib.Path, default=ROOT_DIR / "data" / "pbp_archive.json.gz", help="Path to archived PBP rallies file")
+    parser.add_argument("--no-pbp-archive", action="store_true", help="Skip reading/writing data/pbp_archive.json.gz")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT_DIR / "index.html", help="Output HTML path")
     parser.add_argument("--split", action="store_true", help="Emit Gold split static JSON payloads alongside index.html")
     args = parser.parse_args()
-    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=args.pbp_archive, split=args.split)
+    pbp_arch = None if args.no_pbp_archive else args.pbp_archive
+    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=pbp_arch, split=args.split)
 
 
 if __name__ == "__main__":

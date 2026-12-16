@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import math
 import pathlib
 import sys
@@ -11,7 +12,8 @@ from typing import Any
 
 import numpy as np
 from scipy import sparse
-from scipy.linalg import cho_factor, solve_triangular
+from scipy.linalg import cho_factor
+from scipy.linalg.lapack import dpotri
 
 import role_metrics as rm
 import sanitize
@@ -42,9 +44,10 @@ def compute_rapm_se(X_r, y_pm: np.ndarray, reg, n_p: int, alpha: float) -> np.nd
         XtX = X_arr.T @ X_arr
     A = XtX - n_obs * np.outer(mu, mu)
     A[np.diag_indices(n_cols)] += alpha
-    c, low = cho_factor(A, lower=True, check_finite=False)
-    L_inv = solve_triangular(c, np.eye(n_cols, dtype=np.float64), lower=low, check_finite=False)
-    cov_diag = np.sum(L_inv * L_inv, axis=0)[:n_p]
+    c, _ = cho_factor(A, lower=True, check_finite=False)
+    inv_A, info = dpotri(c, lower=1, overwrite_c=1)
+    assert info == 0, f"dpotri failed with info={info}"
+    cov_diag = np.diag(inv_A)[:n_p]
     return 100.0 * np.sqrt(np.maximum(0.0, sigma2 * cov_diag))
 
 
@@ -270,13 +273,22 @@ def compute_match_grade_sheets(
                 sess_info[s]["humans"].add(k)
 
     # Greedy 1-to-1 matching prioritizing timestamp match and human overlap
+    sess_sorted = sorted(
+        ((float(sm["ts_max"]), s, sm["humans"]) for s, sm in sess_info.items()),
+        key=lambda x: x[0],
+    )
+    sess_ts = [x[0] for x in sess_sorted]
     cand_pairs = []
     for mi, m in enumerate(matches):
         mh = {k for k in m.team_a + m.team_b if rm._is_human(k)}
         req = max(2, len(mh) // 2)
-        for s, sm in sess_info.items():
-            dt_s = abs(float(m.ts) - float(sm["ts_max"]))
-            ov = len(mh & sm["humans"])
+        mts = float(m.ts)
+        lo = bisect_left(sess_ts, mts - 600.0 - 1e-9)
+        hi = bisect_right(sess_ts, mts + 600.0 + 1e-9)
+        for idx in range(lo, hi):
+            ts_max, s, sh = sess_sorted[idx]
+            dt_s = abs(mts - ts_max)
+            ov = len(mh & sh)
             if dt_s <= 600.0 and ov >= req:
                 cand_pairs.append((-ov, dt_s, mi, s))
     cand_pairs.sort()

@@ -42,11 +42,22 @@ DOUBLE_COMBO_WINDOW_S = 0.10
 DEFAULT_VY = 9.0
 
 
+_QUANT4 = Decimal("0.0001")
+
+
 def _round_half_up(value: float, digits: int) -> float:
     """Round like the collector (`MidpointRounding.AwayFromZero`) so a raw `.vbr`
     replay and a compacted `v1.1` payload yield identical contact telemetry."""
-    quant = Decimal(1).scaleb(-digits)
-    return float(Decimal(repr(float(value))).quantize(quant, rounding=ROUND_HALF_UP))
+    v = float(value)
+    if digits == 4 and 0.0 < v < 1e9:
+        scaled = v * 10000.0
+        n = int(scaled + 0.5)
+        if -0.499999 < scaled - n < 0.499999:
+            return n / 10000.0
+    elif digits == 4 and v == 0.0:
+        return v
+    quant = _QUANT4 if digits == 4 else Decimal(1).scaleb(-digits)
+    return float(Decimal(repr(v)).quantize(quant, rounding=ROUND_HALF_UP))
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -89,8 +100,20 @@ def normalize_events(events: list[dict]) -> list[dict]:
         kind = ev.get("k")
         if kind not in PBP_EVENT_KINDS:
             continue
+        raw_t = ev.get("t")
+        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
+            if 0.0 < raw_t < 1e9:
+                scaled = raw_t * 10000.0
+                n = int(scaled + 0.5)
+                t = n / 10000.0 if -0.499999 < scaled - n < 0.499999 else _round_half_up(raw_t, 4)
+            elif raw_t == 0.0:
+                t = float(raw_t)
+            else:
+                t = _round_half_up(raw_t, 4)
+        else:
+            t = _round_half_up(_num(raw_t, 0.0), 4)
         d = ev.get("d")
-        out.append({"t": _round_half_up(_num(ev.get("t"), 0.0), 4), "k": kind, "d": d if isinstance(d, dict) else {}})
+        out.append({"t": t, "k": kind, "d": d if isinstance(d, dict) else {}})
     return out
 
 
