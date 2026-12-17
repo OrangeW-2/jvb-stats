@@ -9,6 +9,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 ELO_START = 1500.0
@@ -310,6 +311,12 @@ def _copy_if_distinct(src: pathlib.Path, dst: pathlib.Path) -> None:
         shutil.copy2(src, dst)
 
 
+def _write_bucket(path: pathlib.Path, payload: dict[str, Any]) -> int:
+    txt = _dump_compact_json(payload)
+    path.write_text(txt, encoding="utf-8")
+    return len(txt.encode("utf-8"))
+
+
 def _copy_static_assets(
     root_dir: pathlib.Path,
     out_dir: pathlib.Path,
@@ -480,17 +487,15 @@ def export_site(
         (stage_data / "matches_index.json").write_text(matches_index_text, encoding="utf-8")
         matches_index_bytes = len(matches_index_text.encode("utf-8"))
 
-        player_buckets_bytes = 0
+        bucket_tasks: list[tuple[pathlib.Path, dict[str, Any]]] = []
         for k, b_obj in enumerate(p_buckets):
-            txt = _dump_compact_json({"ver": data_ver, "items": b_obj})
-            (stage_players / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
-            player_buckets_bytes += len(txt.encode("utf-8"))
-
-        match_buckets_bytes = 0
+            bucket_tasks.append((stage_players / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
         for k, b_obj in enumerate(m_buckets):
-            txt = _dump_compact_json({"ver": data_ver, "items": b_obj})
-            (stage_matches / f"b_{k:02d}.json").write_text(txt, encoding="utf-8")
-            match_buckets_bytes += len(txt.encode("utf-8"))
+            bucket_tasks.append((stage_matches / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(bucket_tasks)))) as b_ex:
+            bucket_sizes = list(b_ex.map(lambda it: _write_bucket(it[0], it[1]), bucket_tasks))
+        player_buckets_bytes = sum(bucket_sizes[: len(p_buckets)])
+        match_buckets_bytes = sum(bucket_sizes[len(p_buckets):])
 
         (stage_assets / theme_filename).write_text(_THEME_INIT_JS, encoding="utf-8")
         (stage_assets / css_filename).write_text(css_text, encoding="utf-8")

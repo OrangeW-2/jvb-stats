@@ -1,0 +1,785 @@
+"""Vectorized Libero engine over packed PBP arrays."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+import fast_ml
+import pbp_arrays as pa
+import role_fast as rf
+
+_GP_ORDER = (
+    "G0_err", "G2_set_neutral", "G2_blk_neutral", "G3_insys_att",
+    "G2_insys_tip", "G1_oos", "G1_carom_alive", "G_overpass_nt",
+)
+_PG_TO_GP = np.array([_GP_ORDER.index(g) for g in pa.PG_NAMES], dtype=np.int64)
+
+
+def _phase_code(nc: np.ndarray) -> np.ndarray:
+    out = np.zeros(nc.shape, dtype=np.int8)
+    out[nc > 1] = 1
+    out[nc > 2] = 2
+    out[nc > 3] = 3
+    return out
+
+
+def compute_libero_engine_packed(
+    p,
+    sess_fold: dict[str, int],
+    desig_setters,
+    desig_spikers,
+    v_sg_by_fold: dict[int, dict[str, float]],
+    recent_cutoff: float,
+    check_invariants: bool,
+    rally_role_deltas: dict,
+    role_code=None,
+    role_delta=None,
+):
+    import libero_metrics as lm
+
+    pid_hum = rf.human_pid_mask(p)
+    n_pid = p.n_pid
+    n_c = p.n_c
+    n_r = p.n_r
+    n_k = len(p.kinds)
+    kind_to_id = p.kind_to_id
+    serve_id = kind_to_id.get("serve", -1)
+    block_id = kind_to_id.get("block", -1)
+    set_id = kind_to_id.get("set", -1)
+    bump_id = kind_to_id.get("bump", -1)
+    kind_enc = {k: kk for kk, k in enumerate(("serve", "attack", "tip", "dump", "block"))}
+    k_enc_arr = np.zeros(n_k, dtype=np.int32)
+    for kname, code in kind_enc.items():
+        kid = kind_to_id.get(kname)
+        if kid is not None:
+            k_enc_arr[kid] = code
+    kind_cat_arr = np.zeros(n_k, dtype=np.int8)
+    kind_cat_arr[:] = 2
+    for kname in lm.THREAT_KINDS:
+        kid = kind_to_id.get(kname)
+        if kid is not None:
+            kind_cat_arr[kid] = 1
+    if serve_id >= 0:
+        kind_cat_arr[serve_id] = 0
+    threat_mask_k = np.zeros(n_k, dtype=bool)
+    for kname in lm.THREAT_KINDS:
+        kid = kind_to_id.get(kname)
+        if kid is not None:
+            threat_mask_k[kid] = True
+    su_enc_arr = np.zeros(n_k, dtype=np.int8)
+    if set_id >= 0:
+        su_enc_arr[set_id] = 1
+    if bump_id >= 0:
+        su_enc_arr[bump_id] = 2
+    active_dig_k = np.zeros(n_k, dtype=bool)
+    for kname in lm.DIG_THREAT_KINDS:
+        kid = kind_to_id.get(kname)
+        if kid is not None:
+            active_dig_k[kid] = True
+    r_fold = rf._fold_array(p, sess_fold)
+    c_fold = r_fold[p.c_rally] if n_c else np.zeros(0, dtype=np.int32)
+    c_sess = p.r_sess[p.c_rally] if n_c else np.zeros(0, dtype=np.int32)
+    r_is_rec = p.r_ts >= recent_cutoff if n_r else np.zeros(0, dtype=bool)
+    r_5v5 = p.r_is_5v5 if n_r else np.zeros(0, dtype=bool)
+    r_mode = np.where(r_5v5, 5, 4) if n_r else np.zeros(0, dtype=np.int32)
+    c_hum = (p.c_pid >= 0) & pid_hum[np.clip(p.c_pid, 0, max(n_pid - 1, 0))] if n_c else np.zeros(0, dtype=bool)
+    set_mat, spk_mat = rf._designation_matrices(p, desig_setters, desig_spikers)
+    c_is_set = np.zeros(n_c, dtype=bool)
+    if c_hum.any():
+        c_is_set[c_hum] = set_mat[c_sess[c_hum], p.c_pid[c_hum]]
+    # roster pairs and pure-lib rally counts
+    pos_pair, neg_pair = rf.roster_pairs(p, pid_hum)
+    if pos_pair.size or neg_pair.size:
+        upair = pa.unique_sorted(np.concatenate([pos_pair, neg_pair]))
+        ur = (upair // n_pid).astype(np.int32)
+        upid = (upair % n_pid).astype(np.int32)
+        usess = p.r_sess[ur]
+        pure_mask = (~set_mat[usess, upid]) & (~spk_mat[usess, upid])
+        pure_cnt = np.bincount(upid[pure_mask], minlength=n_pid)
+    else:
+        pure_cnt = np.zeros(n_pid, dtype=np.int64)
+    p_pure_lib_rallies = Counter()
+    for pid in np.flatnonzero(pure_cnt > 0):
+        p_pure_lib_rallies[p.pid_keys[int(pid)]] = int(pure_cnt[pid])
+    # prior contact counts per player within each rally
+    prior_count = np.zeros(n_c, dtype=np.int32)
+    if n_c:
+        h_idx = np.flatnonzero(c_hum)
+        if h_idx.size:
+            h_r = p.c_rally[h_idx]
+            h_pid = p.c_pid[h_idx]
+            h_pos = p.c_pos[h_idx]
+            order = np.lexsort((h_pos, h_pid, h_r))
+            r_s = h_r[order]
+            pid_s = h_pid[order]
+            key = r_s.astype(np.int64) * n_pid + pid_s
+            bounds = np.flatnonzero(np.diff(key)) + 1
+            starts = np.concatenate(([0], bounds))
+            ends = np.concatenate((bounds, [key.size]))
+            grp_start = np.repeat(starts, ends - starts)
+            rank = np.empty(h_idx.size, dtype=np.int32)
+            rank[order] = (np.arange(h_idx.size) - grp_start).astype(np.int32)
+            prior_count[h_idx] = rank
+    # per-fold pass grade/phase counts
+    n_g = len(pa.PG_NAMES)
+    pg_w = np.zeros((5, n_g))
+    pg_n = np.zeros((5, n_g))
+    pg_ph_w = np.zeros((5, n_g, 4))
+    pg_ph_n = np.zeros((5, n_g, 4))
+    set_nt_f = [[0.0, 0] for _ in range(5)]
+    set_nt_ph = [np.zeros((4, 2)) for _ in range(5)]
+    if n_c:
+        lib_idx = np.flatnonzero(p.c_is_lib)
+        if lib_idx.size:
+            f_l = c_fold[lib_idx]
+            g_l = p.c_pg[lib_idx].astype(np.int64)
+            ph_l = _phase_code(p.c_net_cross[lib_idx]).astype(np.int64)
+            won_l = p.c_won[lib_idx].astype(np.float64)
+            keep = ~((g_l == pa.PG_ID["G_overpass_nt"]) & p.c_is_last[lib_idx])
+            fk = f_l[keep]
+            gk = g_l[keep]
+            phk = ph_l[keep]
+            wk = won_l[keep]
+            pg_w = np.bincount(fk * n_g + gk, weights=wk, minlength=5 * n_g).reshape(5, n_g)
+            pg_n = np.bincount(fk * n_g + gk, minlength=5 * n_g).reshape(5, n_g)
+            pg_ph_w = np.bincount(
+                (fk * n_g + gk) * 4 + phk, weights=wk, minlength=5 * n_g * 4
+            ).reshape(5, n_g, 4)
+            pg_ph_n = np.bincount(
+                (fk * n_g + gk) * 4 + phk, minlength=5 * n_g * 4
+            ).reshape(5, n_g, 4)
+            nt_mask = (
+                (p.c_next_side == p.c_side)
+                & (p.c_next_kind == set_id)
+                & ~p.c_is_last
+                & ~p.c_is_penult
+            )
+            nt_sel = p.c_is_lib & nt_mask
+            nt_idx = np.flatnonzero(nt_sel)
+            if nt_idx.size:
+                f_nt = c_fold[nt_idx]
+                ph_nt = _phase_code(p.c_net_cross[nt_idx]).astype(np.int64)
+                w_nt = p.c_won[nt_idx].astype(np.float64)
+                ntw = np.bincount(f_nt * 4 + ph_nt, weights=w_nt, minlength=20).reshape(5, 4)
+                ntn = np.bincount(f_nt * 4 + ph_nt, minlength=20).reshape(5, 4)
+                for f in range(5):
+                    set_nt_f[f] = [float(ntw[f].sum()), int(ntn[f].sum())]
+                    set_nt_ph[f] = np.stack([ntw[f], ntn[f]], axis=1)
+    pg_cnt_f = []
+    pg_ph_f = []
+    set_nt_ph_f = []
+    for f in range(5):
+        pg_cnt_f.append({gname: [float(pg_w[f, gi]), int(pg_n[f, gi])] for gi, gname in enumerate(pa.PG_NAMES) if pg_n[f, gi] > 0})
+        dph = {}
+        for gi, gname in enumerate(pa.PG_NAMES):
+            for ph in range(4):
+                if pg_ph_n[f, gi, ph] > 0:
+                    dph[(gname, lm.PHASES[ph])] = [float(pg_ph_w[f, gi, ph]), int(pg_ph_n[f, gi, ph])]
+        pg_ph_f.append(dph)
+        snp = {}
+        for ph in range(4):
+            if set_nt_ph[f][ph, 1] > 0:
+                snp[lm.PHASES[ph]] = [float(set_nt_ph[f][ph, 0]), int(set_nt_ph[f][ph, 1])]
+        set_nt_ph_f.append(snp)
+    tot_pg_cnt = defaultdict(lambda: [0.0, 0])
+    tot_pg_ph = defaultdict(lambda: [0.0, 0])
+    for f in range(5):
+        for g, (ww, nn) in pg_cnt_f[f].items():
+            tot_pg_cnt[g][0] += ww
+            tot_pg_cnt[g][1] += nn
+        for gp, (ww, nn) in pg_ph_f[f].items():
+            tot_pg_ph[gp][0] += ww
+            tot_pg_ph[gp][1] += nn
+    tot_snt_w = float(sum(x[0] for x in set_nt_f))
+    tot_snt_n = int(sum(x[1] for x in set_nt_f))
+    tot_snt_ph = defaultdict(lambda: [0.0, 0])
+    for f in range(5):
+        for ph, (ww, nn) in set_nt_ph_f[f].items():
+            tot_snt_ph[ph][0] += ww
+            tot_snt_ph[ph][1] += nn
+    v_pg_phase_f = []
+    for fold in range(5):
+        fold_pg = {
+            g: [tot_pg_cnt[g][0] - pg_cnt_f[fold].get(g, (0, 0))[0], tot_pg_cnt[g][1] - pg_cnt_f[fold].get(g, (0, 0))[1]]
+            for g in tot_pg_cnt
+        }
+        fold_pg_ph = {
+            gp: [tot_pg_ph[gp][0] - pg_ph_f[fold].get(gp, (0, 0))[0], tot_pg_ph[gp][1] - pg_ph_f[fold].get(gp, (0, 0))[1]]
+            for gp in tot_pg_ph
+        }
+        fold_snt_ph = {
+            ph: [tot_snt_ph[ph][0] - set_nt_ph_f[fold].get(ph, (0, 0))[0], tot_snt_ph[ph][1] - set_nt_ph_f[fold].get(ph, (0, 0))[1]]
+            for ph in tot_snt_ph
+        }
+        _, v_pg_phase = lm._compute_phase_pass_values_from_counts(
+            fold_pg, fold_pg_ph, tot_snt_w - set_nt_f[fold][0], tot_snt_n - set_nt_f[fold][1], fold_snt_ph
+        )
+        v_pg_phase_f.append(v_pg_phase)
+    vsg_arr = np.array(
+        [[v_sg_by_fold[f][g] for g in pa.SG_NAMES] for f in range(5)], dtype=np.float64
+    )
+    # ---- threat events ----
+    tr_r = tr_fold = tr_is_rec = tr_kind_cat = tr_phase = np.empty(0)
+    tr_touched = tr_toucher_pid = tr_toucher_set = tr_cidx = tr_pgrade = None
+    tr_n_def = tr_n_set = tr_opp_pid = tr_t_prior = tr_kind_enc = tr_flt = tr_pow = None
+    tr_suk = tr_sup = tr_nc = tr_5v5 = tr_side = None
+    idx_t = np.flatnonzero(
+        (threat_mask_k[p.c_kind] if n_c else np.zeros(0, dtype=bool))
+        & (
+            ((~p.c_is_last) & (p.c_next_side != p.c_side) & (p.c_next_kind != block_id))
+            | (p.c_is_last & (p.c_won == 1.0))
+        )
+    ) if n_c else np.empty(0, dtype=np.int64)
+    n_threats = int(idx_t.size)
+    if n_threats:
+        tr_r = p.c_rally[idx_t].astype(np.int32)
+        tr_fold = c_fold[idx_t].astype(np.int32)
+        tr_is_rec = r_is_rec[tr_r]
+        kind_t = p.c_kind[idx_t]
+        tr_kind_cat = kind_cat_arr[kind_t].astype(np.int8)
+        tr_side = p.c_side[idx_t]
+        tr_nc = (p.c_net_cross[idx_t] + 1).astype(np.int32)
+        tr_phase = _phase_code(tr_nc)
+        touched_b = p.c_is_last[idx_t] == False  # noqa: E712
+        tr_touched = touched_b.astype(np.int8)
+        next_idx = np.where(touched_b, idx_t + 1, idx_t)
+        c_hum_next = c_hum[np.clip(next_idx, 0, max(n_c - 1, 0))]
+        tk_hum = touched_b & c_hum_next
+        tr_toucher_pid = np.where(tk_hum, p.c_pid[np.clip(next_idx, 0, max(n_c - 1, 0))], -1).astype(np.int32)
+        nxt_sess = c_sess[np.clip(next_idx, 0, max(n_c - 1, 0))]
+        tr_toucher_set = tk_hum & set_mat[nxt_sess, np.clip(p.c_pid[np.clip(next_idx, 0, max(n_c - 1, 0))], 0, n_pid - 1)]
+        tr_cidx = np.where(touched_b, idx_t + 1, -1).astype(np.int32)
+        tr_pgrade = np.where(touched_b, p.c_pg[np.clip(next_idx, 0, max(n_c - 1, 0))], -1).astype(np.int8)
+        tr_t_prior = np.where(tk_hum, prior_count[np.clip(next_idx, 0, max(n_c - 1, 0))], 0).astype(np.int32)
+        # defending roster slots
+        max_m = p.tp_pad.shape[1]
+        sids = np.arange(max_m, dtype=np.int32)[None, :]
+        def_pad = np.where((tr_side == 1)[:, None], p.tn_pad[tr_r], p.tp_pad[tr_r])
+        def_len = np.where(tr_side == 1, p.tn_len_pad[tr_r], p.tp_len_pad[tr_r])
+        valid = (sids < def_len[:, None]) & pid_hum[def_pad]
+        sess_t = p.r_sess[tr_r]
+        is_set_slot = valid & set_mat[sess_t[:, None], def_pad]
+        n_set = is_set_slot.sum(axis=1)
+        tr_n_set = n_set.astype(np.int32)
+        tr_n_def = np.maximum(1, r_mode[tr_r] - n_set).astype(np.int32)
+        tr_opp_pid = np.where(c_hum[idx_t], p.c_pid[idx_t], -1).astype(np.int32)
+        tr_kind_enc = k_enc_arr[kind_t].astype(np.int32)
+        tr_flt = p.c_is_flt[idx_t]
+        tr_pow = p.c_pow[idx_t].astype(np.float64)
+        tr_sup = p.c_prev_pow[idx_t].astype(np.float64)
+        same_prev = (p.c_pos[idx_t] > 0) & (p.c_prev_side[idx_t] == p.c_side[idx_t])
+        tr_suk = np.where(same_prev, su_enc_arr[p.c_prev_kind[idx_t]], 3).astype(np.int32)
+        tr_sup = np.where(same_prev, tr_sup, np.nan)
+        tr_5v5 = r_5v5[tr_r]
+    # ---- cover digs ----
+    idx_cd = np.flatnonzero(
+        (p.c_kind == block_id)
+        & (~p.c_is_last)
+        & (p.c_next_side != p.c_side)
+        & (p.c_next_kind != block_id)
+    ) if n_c else np.empty(0, dtype=np.int64)
+    n_cd = int(idx_cd.size)
+    if n_cd:
+        cd_r = p.c_rally[idx_cd].astype(np.int32)
+        cd_fold = c_fold[idx_cd].astype(np.int32)
+        cd_is_rec = r_is_rec[cd_r]
+        cd_5v5 = r_5v5[cd_r]
+        cd_next = idx_cd + 1
+        td_hum = c_hum[cd_next]
+        cd_toucher_pid = np.where(td_hum, p.c_pid[cd_next], -1).astype(np.int32)
+        cd_toucher_set = td_hum & set_mat[c_sess[cd_next], np.clip(p.c_pid[cd_next], 0, n_pid - 1)]
+        cd_cidx = cd_next.astype(np.int32)
+        cd_nc = (p.c_net_cross[idx_cd] + 1).astype(np.int32)
+        cd_phase = _phase_code(cd_nc)
+        cd_pgrade = p.c_pg[cd_next].astype(np.int8)
+        cd_pow = p.c_pow[idx_cd].astype(np.float64)
+        cd_prior = np.where(td_hum, prior_count[cd_next], 0).astype(np.int32)
+    # ---- second-touch events ----
+    sec_mask = (
+        c_hum
+        & ~c_is_set
+        & (p.c_touch == 2)
+        & (p.c_pos > 0)
+        & (p.c_prev_side == p.c_side)
+        & (p.c_prev_kind != block_id)
+    ) if n_c else np.zeros(0, dtype=bool)
+    idx_sec = np.flatnonzero(sec_mask)
+    n_sec = int(idx_sec.size)
+    if n_sec:
+        sec_r = p.c_rally[idx_sec].astype(np.int32)
+        sec_fold = c_fold[idx_sec].astype(np.int32)
+        sec_is_rec = r_is_rec[sec_r]
+        sec_pid = p.c_pid[idx_sec].astype(np.int32)
+        sec_sess = c_sess[idx_sec]
+        sec_pure = ~spk_mat[sec_sess, sec_pid]
+        sec_prev_kind = p.c_prev_kind[idx_sec].astype(np.int32)
+        sec_phase = _phase_code(p.c_net_cross[idx_sec])
+        sec_sg = p.c_sg[idx_sec].astype(np.int64)
+    # ---- build fit arrays ----
+    X_reach_all = fast_ml.build_libero_threat_features(
+        tr_kind_enc, tr_flt, tr_pow, tr_suk, tr_sup, tr_nc, tr_5v5
+    ) if n_threats else np.zeros((0, 31), dtype=np.float64)
+    y_reach_all = tr_touched.astype(np.int32) if n_threats else np.zeros(0, dtype=np.int32)
+    t_folds = tr_fold if n_threats else np.zeros(0, dtype=np.int32)
+    t_touched = y_reach_all == 1
+    touched_idx = np.flatnonzero(t_touched)
+    n_touched = int(touched_idx.size)
+    X_vtch_th = np.zeros((n_threats, 34), dtype=np.float64)
+    if n_threats:
+        X_vtch_th[:, :31] = X_reach_all
+    X_vtch_all = np.zeros((n_touched + n_cd, 34), dtype=np.float64)
+    vt_folds = np.empty(n_touched + n_cd, dtype=np.int32)
+    vt_gp_idx = np.empty(n_touched + n_cd, dtype=np.int32)
+    if n_touched:
+        X_vtch_all[:n_touched, :31] = X_reach_all[touched_idx]
+        t_priors = tr_t_prior[touched_idx].astype(np.float64)
+        X_vtch_all[:n_touched, 31] = np.minimum(t_priors, 8.0) / 4.0
+        X_vtch_all[:n_touched, 32] = (t_priors >= 4.0).astype(np.float64)
+        vt_folds[:n_touched] = t_folds[touched_idx]
+        vt_gp_idx[:n_touched] = tr_phase[touched_idx].astype(np.int64) * 8 + _PG_TO_GP[tr_pgrade[touched_idx]]
+    if n_cd:
+        cd_x31 = fast_ml.build_libero_threat_features(
+            np.full(n_cd, 4, dtype=np.int32),
+            np.zeros(n_cd, dtype=bool),
+            cd_pow,
+            np.full(n_cd, 3, dtype=np.int32),
+            np.full(n_cd, np.nan, dtype=np.float64),
+            cd_nc,
+            cd_5v5,
+        )
+        X_vtch_all[n_touched:, :31] = cd_x31
+        cd_pr = cd_prior.astype(np.float64)
+        X_vtch_all[n_touched:, 31] = np.minimum(cd_pr, 8.0) / 4.0
+        X_vtch_all[n_touched:, 32] = (cd_pr >= 4.0).astype(np.float64)
+        X_vtch_all[n_touched:, 33] = 1.0
+        vt_folds[n_touched:] = cd_fold
+        vt_gp_idx[n_touched:] = cd_phase.astype(np.int64) * 8 + _PG_TO_GP[cd_pgrade]
+    lr_w_init = None
+    if n_threats > 20 and y_reach_all.min() != y_reach_all.max():
+        fw, fb = fast_ml.logistic_l2_dense(
+            X_reach_all, y_reach_all.astype(np.float64), lam=1.0 / lm.REACH_LR_C, tol=1e-6
+        )
+        lr_w_init = np.append(fw, fb)
+    vt_fold_masks = [vt_folds == f for f in range(5)]
+    vt_xtx_f = [X_vtch_all[m].T @ X_vtch_all[m] for m in vt_fold_masks]
+    vt_xsum_f = [X_vtch_all[m].sum(axis=0) for m in vt_fold_masks]
+    vt_n_f = [int(m.sum()) for m in vt_fold_masks]
+    vt_xtx_tot = sum(vt_xtx_f, np.zeros((34, 34), dtype=np.float64))
+    vt_xsum_tot = sum(vt_xsum_f, np.zeros(34, dtype=np.float64))
+    vt_n_tot = sum(vt_n_f)
+    save_arr = np.zeros(n_threats, dtype=np.float64)
+    qual_arr = np.zeros(n_threats, dtype=np.float64)
+    res_arr = np.zeros(n_threats, dtype=np.float64)
+    cd_qual_arr = np.zeros(n_cd, dtype=np.float64)
+    sec_delta_arr = np.zeros(n_sec, dtype=np.float64)
+
+    def _fit_lib_fold(fold: int):
+        v_pg_phase = v_pg_phase_f[fold]
+        tr_m = t_folds != fold
+        va_m = t_folds == fold
+        p_va = np.empty(0, dtype=np.float64)
+        if va_m.any():
+            if int(tr_m.sum()) > 20 and int(y_reach_all[tr_m].min()) != int(y_reach_all[tr_m].max()):
+                w_lr, b_lr = fast_ml.logistic_l2_dense(
+                    X_reach_all[tr_m], y_reach_all[tr_m].astype(np.float64),
+                    lam=1.0 / lm.REACH_LR_C, w_init=lr_w_init, tol=1e-6,
+                )
+                z_va = X_reach_all[va_m] @ w_lr + b_lr
+                p_va = np.clip(1.0 / (1.0 + np.exp(-np.clip(z_va, -35.0, 35.0))), 0.02, 0.98)
+            else:
+                base_p = float(y_reach_all[tr_m].mean()) if int(tr_m.sum()) else 0.8
+                p_va = np.full(int(va_m.sum()), base_p, dtype=np.float64)
+        v_pg_vec = np.array(
+            [[v_pg_phase[(g, ph)] for g in _GP_ORDER] for ph in lm.PHASES], dtype=np.float64
+        ).ravel()
+        yv_all = v_pg_vec[vt_gp_idx]
+        n_vt_tr = vt_n_tot - vt_n_f[fold]
+        vt_tr_m = vt_folds != fold
+        ysum_tr = float(yv_all[vt_tr_m].sum()) if vt_tr_m.any() else 0.0
+        g_vt = ysum_tr / n_vt_tr if n_vt_tr > 0 else 0.5
+        if n_vt_tr > 20:
+            xty_tr = X_vtch_all[vt_tr_m].T @ yv_all[vt_tr_m]
+            vt_w, vt_b = fast_ml.ridge_from_gram(
+                vt_xtx_tot - vt_xtx_f[fold], xty_tr, vt_xsum_tot - vt_xsum_f[fold],
+                ysum_tr, n_vt_tr, lm.VTCH_RIDGE_ALPHA, fit_intercept=True,
+            )
+        else:
+            vt_w, vt_b = None, 0.0
+        sc_va = qc_va = None
+        if va_m.any():
+            vt_th_arr = np.clip(X_vtch_th[va_m] @ vt_w + vt_b, 0.0, 1.0) if vt_w is not None else np.full(int(va_m.sum()), g_vt)
+            va_touched = t_touched[va_m]
+            sc_va = np.where(va_touched, (1.0 - p_va) * vt_th_arr, -p_va * vt_th_arr)
+            qc_va = np.zeros(len(p_va), dtype=np.float64)
+            tch_va_m = vt_folds[:n_touched] == fold
+            if tch_va_m.any():
+                vt_tch_arr = np.clip(X_vtch_all[:n_touched][tch_va_m] @ vt_w + vt_b, 0.0, 1.0) if vt_w is not None else np.full(int(tch_va_m.sum()), g_vt)
+                qc_va[va_touched] = yv_all[:n_touched][tch_va_m] - vt_tch_arr
+        cd_va_m = vt_folds[n_touched:] == fold
+        cd_q_va = None
+        if cd_va_m.any():
+            vcd_va = np.clip(X_vtch_all[n_touched:][cd_va_m] @ vt_w + vt_b, 0.0, 1.0) if vt_w is not None else np.full(int(cd_va_m.sum()), g_vt)
+            cd_q_va = yv_all[n_touched:][cd_va_m] - vcd_va
+        # non-setter 2nd-touch baseline
+        sec_f = sec_fold if n_sec else np.zeros(0, dtype=np.int32)
+        sec_train = sec_f != fold
+        sec_sg_i = sec_sg if n_sec else np.zeros(0, dtype=np.int64)
+        sec_pk_i = sec_prev_kind if n_sec else np.zeros(0, dtype=np.int32)
+        sec_ph_i = sec_phase if n_sec else np.zeros(0, dtype=np.int8)
+        if n_sec:
+            val_tr = vsg_arr[fold][sec_sg_i[sec_train]]
+            g_sec = float(val_tr.sum()) / max(1, int(sec_train.sum()))
+            pk_sum = np.bincount(sec_pk_i[sec_train], weights=val_tr, minlength=max(1, n_k))
+            pk_n = np.bincount(sec_pk_i[sec_train], minlength=max(1, n_k))
+            pk_map_arr = (pk_sum + lm.SEC_NS_PRIOR_M * g_sec) / (pk_n + lm.SEC_NS_PRIOR_M)
+            pkp_code = sec_pk_i * 4 + sec_ph_i
+            pkp_sum = np.bincount(pkp_code[sec_train], weights=val_tr, minlength=max(1, n_k) * 4)
+            pkp_n = np.bincount(pkp_code[sec_train], minlength=max(1, n_k) * 4)
+            pkp_prior = np.repeat(pk_map_arr, 4)
+            pkp_map_arr = (pkp_sum + lm.SEC_NS_PRIOR_M * pkp_prior) / (pkp_n + lm.SEC_NS_PRIOR_M)
+            sec_val_m = sec_f == fold
+            sec_va_idx = np.flatnonzero(sec_val_m)
+            sec_va_vals = vsg_arr[fold][sec_sg_i[sec_val_m]] - pkp_map_arr[pkp_code[sec_val_m]]
+        else:
+            sec_va_idx = np.empty(0, dtype=np.int64)
+            sec_va_vals = np.empty(0, dtype=np.float64)
+        return fold, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals
+
+    with ThreadPoolExecutor(max_workers=min(8, __import__("os").cpu_count() or 4)) as ex:
+        for fold, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals in ex.map(_fit_lib_fold, range(5)):
+            if sc_va is not None and qc_va is not None:
+                save_arr[va_m] = sc_va
+                qual_arr[va_m] = qc_va
+                res_arr[va_m] = sc_va + qc_va
+            if cd_q_va is not None:
+                cd_qual_arr[cd_va_m] = cd_q_va
+            if sec_va_idx.size:
+                sec_delta_arr[sec_va_idx] = sec_va_vals
+
+    use_arrays = role_code is not None and role_delta is not None
+    if n_touched:
+        tk_pid_t = tr_toucher_pid[touched_idx]
+        tk_set_t = tr_toucher_set[touched_idx]
+        sel = (tk_pid_t >= 0) & (~tk_set_t)
+        sel_idx = touched_idx[sel]
+        sel_vals = qual_arr[sel_idx] + lm.OAA_TOUCH_SHARE * save_arr[sel_idx]
+        sel_r = tr_r[sel_idx]
+        sel_c = tr_cidx[sel_idx]
+        if use_arrays:
+            role_code[sel_c] = 1
+            role_delta[sel_c] = sel_vals
+        else:
+            for j in range(sel_idx.size):
+                rally_role_deltas[(int(sel_r[j]), int(sel_c[j]))] = ("lib", float(sel_vals[j]))
+    if n_cd:
+        sel = (cd_toucher_pid >= 0) & (~cd_toucher_set)
+        if use_arrays:
+            csel = np.flatnonzero(sel)
+            role_code[cd_cidx[csel]] = 1
+            role_delta[cd_cidx[csel]] = cd_qual_arr[csel]
+        else:
+            for j in np.flatnonzero(sel).tolist():
+                rally_role_deltas[(int(cd_r[j]), int(cd_cidx[j]))] = ("lib", float(cd_qual_arr[j]))
+    mean_threat_res_100 = float(np.mean(res_arr)) * 100.0 if n_threats else 0.0
+    mean_qual_100 = float(np.mean(qual_arr[t_touched])) * 100.0 if n_touched else 0.0
+    mean_sec_ns_100 = float(np.mean(sec_delta_arr)) * 100.0 if n_sec else 0.0
+    if check_invariants:
+        assert abs(mean_threat_res_100) < 0.35, f"OOF Libero threat residual drift too high: {mean_threat_res_100:.3f}"
+        assert abs(mean_qual_100) < 0.35, f"OOF Libero touch quality drift too high: {mean_qual_100:.3f}"
+        assert abs(mean_sec_ns_100) < 0.35, f"OOF non-setter 2nd-touch drift too high: {mean_sec_ns_100:.3f}"
+
+    # ---- OAA accumulation ----
+    def _new_acc():
+        return {
+            "opp_n": 0, "sum_oaa": 0.0, "sum_cov": 0.0, "sum_qual": 0.0,
+            "sr_opp_n": 0, "sr_oaa": 0.0, "dig_opp_n": 0, "dig_oaa": 0.0,
+            "sec_pure_sum": 0.0, "sec_n": 0, "sec_delta": 0.0, "sec_atk": 0,
+            "rec_h1_sum": 0.0, "rec_opp_n": 0,
+        }
+    acc = defaultdict(_new_acc)
+    halves = [defaultdict(_new_acc), defaultdict(_new_acc)]
+    # defender/setter/opponent sets from threat slots
+    if n_threats:
+        tr_sess = p.r_sess[tr_r]
+        def_pad = np.where((tr_side == 1)[:, None], p.tn_pad[tr_r], p.tp_pad[tr_r])
+        def_len = np.where(tr_side == 1, p.tn_len_pad[tr_r], p.tp_len_pad[tr_r])
+        max_m = def_pad.shape[1]
+        sids = np.arange(max_m, dtype=np.int32)[None, :]
+        valid = (sids < def_len[:, None]) & pid_hum[def_pad]
+        is_set_slot = valid & set_mat[tr_sess[:, None], def_pad]
+        ns_slot = valid & ~is_set_slot
+        def_pids = pa.unique_sorted(def_pad[ns_slot]) if ns_slot.any() else np.empty(0, dtype=np.int32)
+        set_pids = pa.unique_sorted(def_pad[is_set_slot]) if is_set_slot.any() else np.empty(0, dtype=np.int32)
+        opp_pids = pa.unique_sorted(tr_opp_pid[tr_opp_pid >= 0]) if (tr_opp_pid >= 0).any() else np.empty(0, dtype=np.int32)
+        def_list = sorted(def_pids.tolist(), key=lambda pid: p.pid_keys[int(pid)])
+        def_keys = [p.pid_keys[int(pid)] for pid in def_list]
+        set_list = sorted(set_pids.tolist(), key=lambda pid: p.pid_keys[int(pid)])
+        opp_list = sorted(opp_pids.tolist(), key=lambda pid: p.pid_keys[int(pid)])
+        n_def_cols, n_set_cols = len(def_list), len(set_list)
+        def_idx_arr = np.full(n_pid, -1, dtype=np.int32)
+        set_idx_arr = np.full(n_pid, -1, dtype=np.int32)
+        opp_idx_arr = np.full(n_pid, -1, dtype=np.int32)
+        for i, pid in enumerate(def_list):
+            def_idx_arr[pid] = i
+        for i, pid in enumerate(set_list):
+            set_idx_arr[pid] = n_def_cols + i
+        for i, pid in enumerate(opp_list):
+            opp_idx_arr[pid] = n_def_cols + n_set_cols + i
+        n_cols_prior = n_def_cols + n_set_cols + len(opp_list)
+        inv_def = 1.0 / tr_n_def.astype(np.float64)
+        inv_set = 1.0 / np.maximum(1, tr_n_set).astype(np.float64)
+        cols_mat = np.full((n_threats, 2 * max_m + 1), -1, dtype=np.int32)
+        vals_mat = np.zeros((n_threats, 2 * max_m + 1), dtype=np.float64)
+        if ns_slot.any():
+            cols_mat[:, :max_m][ns_slot] = def_idx_arr[def_pad][ns_slot]
+            vals_mat[:, :max_m][ns_slot] = np.broadcast_to(inv_def[:, None], ns_slot.shape)[ns_slot]
+        if is_set_slot.any():
+            cols_mat[:, max_m:2 * max_m][is_set_slot] = set_idx_arr[def_pad][is_set_slot]
+            vals_mat[:, max_m:2 * max_m][is_set_slot] = np.broadcast_to(inv_set[:, None], is_set_slot.shape)[is_set_slot]
+        opp_valid = tr_opp_pid >= 0
+        if opp_valid.any():
+            cols_mat[:, -1][opp_valid] = opp_idx_arr[tr_opp_pid[opp_valid]]
+            vals_mat[:, -1][opp_valid] = -1.0
+        col_valid = cols_mat >= 0
+        rows_p = np.repeat(np.arange(n_threats, dtype=np.int32), col_valid.sum(axis=1))
+        cols_p = cols_mat[col_valid]
+        vals_p = vals_mat[col_valid]
+        ns_rows = np.repeat(np.arange(n_threats, dtype=np.int32), ns_slot.sum(axis=1))
+        p_ti = ns_rows
+        p_di = def_idx_arr[def_pad[ns_slot]]
+        active_even = np.zeros(n_def_cols, dtype=bool)
+        active_odd = np.zeros(n_def_cols, dtype=bool)
+        x_prior_all = fast_ml.SparseMat(n_threats, n_cols_prior, rows_p, cols_p, vals_p) if n_cols_prior else None
+    else:
+        def_list = []
+        def_keys = []
+        set_list = []
+        opp_list = []
+        n_def_cols = n_cols_prior = 0
+        def_idx_arr = np.full(n_pid, -1, dtype=np.int32)
+        def_list = []
+        p_ti = np.empty(0, dtype=np.int32)
+        p_di = np.empty(0, dtype=np.int32)
+        x_prior_all = None
+        active_even = np.zeros(0, dtype=bool)
+        active_odd = np.zeros(0, dtype=bool)
+    if n_def_cols and p_ti.size:
+        is_ns_touch = t_touched & (tr_toucher_pid >= 0) & (~tr_toucher_set)
+        inv_n_arr = 1.0 / tr_n_def
+        share_s = np.where(is_ns_touch, (1.0 - lm.OAA_TOUCH_SHARE) * inv_n_arr, inv_n_arr) * save_arr
+        toucher_col = np.full(n_threats, -1, dtype=np.int32)
+        tk_ok = (tr_toucher_pid >= 0) & (~tr_toucher_set)
+        if tk_ok.any():
+            tcol = def_idx_arr[np.clip(tr_toucher_pid, 0, n_pid - 1)]
+            toucher_col[tk_ok] = tcol[tk_ok]
+        is_tp = is_ns_touch[p_ti] & (p_di == toucher_col[p_ti])
+        cov_d = share_s[p_ti] + np.where(is_tp, lm.OAA_TOUCH_SHARE * save_arr[p_ti], 0.0)
+        qual_d = np.where(is_tp, qual_arr[p_ti], 0.0)
+        tot_d = cov_d + qual_d
+        pair_bin = (p_di << 1) | (tr_r[p_ti] & 1)
+        m_sr = tr_kind_cat[p_ti] == 0
+        m_dig = tr_kind_cat[p_ti] == 1
+        m_rec = tr_is_rec[p_ti]
+        b_len = 2 * n_def_cols
+        b_opp = np.bincount(pair_bin, minlength=b_len)
+        b_oaa = np.bincount(pair_bin, weights=tot_d, minlength=b_len)
+        b_cov = np.bincount(pair_bin, weights=cov_d, minlength=b_len)
+        b_qual = np.bincount(pair_bin, weights=qual_d, minlength=b_len)
+        b_sr_n = np.bincount(pair_bin[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len, dtype=np.int64)
+        b_sr_oaa = np.bincount(pair_bin[m_sr], weights=tot_d[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len)
+        b_dig_n = np.bincount(pair_bin[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len, dtype=np.int64)
+        b_dig_oaa = np.bincount(pair_bin[m_dig], weights=tot_d[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len)
+        b_rec_n = np.bincount(pair_bin[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len, dtype=np.int64)
+        b_rec_h1 = np.bincount(pair_bin[m_rec], weights=tot_d[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len)
+        for di, pid in enumerate(def_list):
+            k = p.pid_keys[int(pid)]
+            e_i, o_i = 2 * di, 2 * di + 1
+            for h_slot, hi in ((acc[k], None), (halves[0][k] if b_opp[e_i] else None, e_i), (halves[1][k] if b_opp[o_i] else None, o_i)):
+                if h_slot is None:
+                    continue
+                if hi is None:
+                    h_slot["opp_n"] += int(b_opp[e_i] + b_opp[o_i])
+                    h_slot["sum_oaa"] += float(b_oaa[e_i] + b_oaa[o_i])
+                    h_slot["sum_cov"] += float(b_cov[e_i] + b_cov[o_i])
+                    h_slot["sum_qual"] += float(b_qual[e_i] + b_qual[o_i])
+                    h_slot["sr_opp_n"] += int(b_sr_n[e_i] + b_sr_n[o_i])
+                    h_slot["sr_oaa"] += float(b_sr_oaa[e_i] + b_sr_oaa[o_i])
+                    h_slot["dig_opp_n"] += int(b_dig_n[e_i] + b_dig_n[o_i])
+                    h_slot["dig_oaa"] += float(b_dig_oaa[e_i] + b_dig_oaa[o_i])
+                    h_slot["rec_opp_n"] += int(b_rec_n[e_i] + b_rec_n[o_i])
+                    h_slot["rec_h1_sum"] += float(b_rec_h1[e_i] + b_rec_h1[o_i])
+                else:
+                    h_slot["opp_n"] += int(b_opp[hi])
+                    h_slot["sum_oaa"] += float(b_oaa[hi])
+                    h_slot["sum_cov"] += float(b_cov[hi])
+                    h_slot["sum_qual"] += float(b_qual[hi])
+                    h_slot["sr_opp_n"] += int(b_sr_n[hi])
+                    h_slot["sr_oaa"] += float(b_sr_oaa[hi])
+                    h_slot["dig_opp_n"] += int(b_dig_n[hi])
+                    h_slot["dig_oaa"] += float(b_dig_oaa[hi])
+                    h_slot["rec_opp_n"] += int(b_rec_n[hi])
+                    h_slot["rec_h1_sum"] += float(b_rec_h1[hi])
+        active_even = b_opp[0::2] > 0
+        active_odd = b_opp[1::2] > 0
+    # cover digs contributions
+    if n_cd:
+        cv_mask = (cd_toucher_pid >= 0) & (~cd_toucher_set)
+        if cv_mask.any():
+            cpid = cd_toucher_pid[cv_mask]
+            cqc = cd_qual_arr[cv_mask]
+            crec = cd_is_rec[cv_mask]
+            chalf = (cd_r[cv_mask] & 1) == 0
+            for target, sel_m in ((acc, None), (halves[0], chalf), (halves[1], ~chalf)):
+                sp = cpid if sel_m is None else cpid[sel_m]
+                sq = cqc if sel_m is None else cqc[sel_m]
+                srec = crec if sel_m is None else crec[sel_m]
+                if sp.size == 0:
+                    continue
+                on_n = np.bincount(sp, minlength=n_pid)
+                ooaa = np.bincount(sp, weights=sq, minlength=n_pid)
+                orec_n = np.bincount(sp[srec], minlength=n_pid)
+                orec_h = np.bincount(sp[srec], weights=sq[srec], minlength=n_pid)
+                for pid in np.flatnonzero(on_n):
+                    k = p.pid_keys[int(pid)]
+                    a = target[k]
+                    a["opp_n"] += int(on_n[pid])
+                    a["sum_oaa"] += float(ooaa[pid])
+                    a["sum_qual"] += float(ooaa[pid])
+                    a["dig_opp_n"] += int(on_n[pid])
+                    a["dig_oaa"] += float(ooaa[pid])
+                    a["rec_h1_sum"] += float(orec_h[pid])
+                    a["rec_opp_n"] += int(orec_n[pid])
+    # second-touch contributions
+    if n_sec:
+        is_atk = active_dig_k[p.c_kind[idx_sec]].astype(np.float64)
+        shalf = (sec_r & 1) == 0
+        for target, sel_m in ((acc, None), (halves[0], shalf), (halves[1], ~shalf)):
+            pid_v = sec_pid if sel_m is None else sec_pid[sel_m]
+            dv = sec_delta_arr if sel_m is None else sec_delta_arr[sel_m]
+            pure_v = sec_pure if sel_m is None else sec_pure[sel_m]
+            rec_v = sec_is_rec if sel_m is None else sec_is_rec[sel_m]
+            atk_v = is_atk if sel_m is None else is_atk[sel_m]
+            if pid_v.size == 0:
+                continue
+            n_n = np.bincount(pid_v, minlength=n_pid)
+            d_sum = np.bincount(pid_v, weights=dv, minlength=n_pid)
+            atk_sum = np.bincount(pid_v, weights=atk_v, minlength=n_pid)
+            pure_sum = np.bincount(pid_v[pure_v], weights=dv[pure_v], minlength=n_pid)
+            rec_sum = np.bincount(pid_v[pure_v & rec_v], weights=dv[pure_v & rec_v], minlength=n_pid)
+            for pid in np.flatnonzero(n_n):
+                k = p.pid_keys[int(pid)]
+                a = target[k]
+                a["sec_n"] += int(n_n[pid])
+                a["sec_delta"] += float(d_sum[pid])
+                a["sec_atk"] += int(atk_sum[pid])
+                a["sec_pure_sum"] += float(pure_sum[pid])
+                a["rec_h1_sum"] += float(rec_sum[pid])
+    # ---- H1 / H2 / H4 ----
+    def _build_h1_map(src, shrink):
+        out = {}
+        for k, a in src.items():
+            if a["opp_n"] > 0:
+                h1_raw = 100.0 * (a["sum_oaa"] + a["sec_pure_sum"]) / (a["opp_n"] + shrink)
+                out[k] = lm.OAA_SCALE_DEFAULT * h1_raw
+        return out
+    h1_scaled = _build_h1_map(acc, lm.OAA_OPP_SHRINK)
+    h1_e = _build_h1_map(halves[0], lm.OAA_OPP_SHRINK * 0.5)
+    h1_o = _build_h1_map(halves[1], lm.OAA_OPP_SHRINK * 0.5)
+    if n_threats and n_def_cols and x_prior_all is not None:
+        y_prior_all = 100.0 * res_arr
+        even_idx = np.flatnonzero((tr_r & 1) == 0)
+        odd_idx = np.flatnonzero((tr_r & 1) == 1)
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_h2 = ex.submit(lm._solve_prior_rapm_mat, x_prior_all, y_prior_all, def_keys, h1_scaled, lm.DEF_RAPM_ALPHA)
+            f_h2e = ex.submit(lm._solve_prior_rapm_mat, x_prior_all.subset_rows(even_idx), y_prior_all[even_idx], def_keys, h1_e, lm.DEF_RAPM_ALPHA * 0.5, active_even)
+            f_h2o = ex.submit(lm._solve_prior_rapm_mat, x_prior_all.subset_rows(odd_idx), y_prior_all[odd_idx], def_keys, h1_o, lm.DEF_RAPM_ALPHA * 0.5, active_odd)
+            h2_rapm = f_h2.result()
+            h2_e = f_h2e.result()
+            h2_o = f_h2o.result()
+    else:
+        h2_rapm, h2_e, h2_o = {}, {}, {}
+    h4_by_k = {}
+    for k in set(h1_scaled.keys()) | set(h2_rapm.keys()):
+        h1v = h1_scaled.get(k, 0.0)
+        h2v = h2_rapm.get(k, h1v)
+        h4_by_k[k] = lm.H4_PRIOR_WEIGHT * h1v + (1.0 - lm.H4_PRIOR_WEIGHT) * h2v
+    rel_h4 = lm._sb_from_halves(
+        {k: (lm.H4_PRIOR_WEIGHT * h1_e.get(k, 0.0) + (1.0 - lm.H4_PRIOR_WEIGHT) * h2_e.get(k, h1_e.get(k, 0.0)), halves[0][k]["opp_n"]) for k in halves[0]},
+        {k: (lm.H4_PRIOR_WEIGHT * h1_o.get(k, 0.0) + (1.0 - lm.H4_PRIOR_WEIGHT) * h2_o.get(k, h1_o.get(k, 0.0)), halves[1][k]["opp_n"]) for k in halves[1]},
+        lm.MIN_SPLIT_HALF_OPPS,
+    )
+    rel_h1 = lm._sb_from_halves(
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * (a["sum_oaa"] + a["sec_pure_sum"]) / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[0].items()},
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * (a["sum_oaa"] + a["sec_pure_sum"]) / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[1].items()},
+        lm.MIN_SPLIT_HALF_OPPS,
+    )
+    rel_sr_oaa = lm._sb_from_halves(
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["sr_oaa"] / max(1, a["sr_opp_n"]), a["sr_opp_n"]) for k, a in halves[0].items()},
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["sr_oaa"] / max(1, a["sr_opp_n"]), a["sr_opp_n"]) for k, a in halves[1].items()},
+        lm.MIN_SPLIT_HALF_SUB_OPPS,
+    )
+    rel_dig_oaa = lm._sb_from_halves(
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["dig_oaa"] / max(1, a["dig_opp_n"]), a["dig_opp_n"]) for k, a in halves[0].items()},
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["dig_oaa"] / max(1, a["dig_opp_n"]), a["dig_opp_n"]) for k, a in halves[1].items()},
+        lm.MIN_SPLIT_HALF_SUB_OPPS,
+    )
+    rel_cov_oaa = lm._sb_from_halves(
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["sum_cov"] / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[0].items()},
+        {k: (lm.OAA_SCALE_DEFAULT * 100.0 * a["sum_cov"] / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[1].items()},
+        lm.MIN_SPLIT_HALF_OPPS,
+    )
+    rel_sec_ns = lm._sb_from_halves(
+        {k: (100.0 * a["sec_delta"] / max(1, a["sec_n"]), a["sec_n"]) for k, a in halves[0].items()},
+        {k: (100.0 * a["sec_delta"] / max(1, a["sec_n"]), a["sec_n"]) for k, a in halves[1].items()},
+        lm.MIN_SPLIT_HALF_SEC,
+    )
+    opp_sigma = round(float(np.std(res_arr)) * 100.0, 2) if n_threats else 35.0
+    sr_res = res_arr[tr_kind_cat == 0] if n_threats else np.empty(0)
+    dig_res = res_arr[tr_kind_cat == 1] if n_threats else np.empty(0)
+    sr_opp_sigma = round(float(np.std(sr_res)) * 100.0, 2) if sr_res.size else 30.0
+    dig_opp_sigma = round(float(np.std(dig_res)) * 100.0, 2) if dig_res.size else 38.0
+    sec_sigma = round(float(np.std(sec_delta_arr)) * 100.0, 2) if n_sec else 16.0
+    players = {}
+    for k, a in acc.items():
+        opp_n = a["opp_n"]
+        h1_sum = a["sum_oaa"] + a["sec_pure_sum"]
+        h1_sc = h1_scaled.get(k, 0.0)
+        h2_v = h2_rapm.get(k, h1_sc)
+        h4_v = h4_by_k.get(k, h1_sc)
+        sr_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["sr_oaa"] / (a["sr_opp_n"] + lm.OAA_SR_SHRINK)) if a["sr_opp_n"] > 0 else None
+        dig_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["dig_oaa"] / (a["dig_opp_n"] + lm.OAA_DIG_SHRINK)) if a["dig_opp_n"] > 0 else None
+        cov_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["sum_cov"] / (opp_n + lm.OAA_COV_SHRINK)) if opp_n > 0 else None
+        sec_n = a["sec_n"]
+        sec_eff = (100.0 * a["sec_delta"] / (sec_n + lm.SEC_SHRINK)) if sec_n >= lm.SEC_MIN_N else None
+        rec_eff = (lm.OAA_SCALE_DEFAULT * 100.0 * a["rec_h1_sum"] / (a["rec_opp_n"] + lm.OAA_OPP_SHRINK)) if a["rec_opp_n"] >= lm.RECENT_MIN_OPPS else None
+        players[k] = {
+            "opp_n": opp_n, "sr_opp_n": a["sr_opp_n"], "dig_opp_n": a["dig_opp_n"],
+            "h1_sum": h1_sum, "h1_scaled": h1_sc, "rapm_adj": h2_v, "l_eff": h4_v,
+            "sr_oaa": sr_oaa, "dig_oaa": dig_oaa, "cov_oaa": cov_oaa,
+            "sec_n": sec_n, "sec_eff": sec_eff,
+            "sec_atk_pct": (100.0 * a["sec_atk"] / sec_n) if sec_n > 0 else None,
+            "rec_eff": rec_eff, "rec_n": a["rec_opp_n"],
+            "pure_lib_rallies": int(p_pure_lib_rallies[k]),
+        }
+    return {
+        "players": players,
+        "meta": {
+            "libero_threats_n": n_threats,
+            "libero_oaa_scale": lm.OAA_SCALE_DEFAULT,
+            "libero_opp_shrink": int(lm.OAA_OPP_SHRINK),
+            "mean_threat_res_100": round(mean_threat_res_100, 3),
+            "mean_sec_ns_100": round(mean_sec_ns_100, 3),
+            "lib_opp_sigma": opp_sigma,
+            "sr_opp_sigma": sr_opp_sigma,
+            "dig_opp_sigma": dig_opp_sigma,
+            "lib2_sigma": sec_sigma,
+            "lib2_events_human": n_sec,
+        },
+        "rel": {
+            "h4": rel_h4, "h1": rel_h1, "sr_oaa": rel_sr_oaa,
+            "dig_oaa": rel_dig_oaa, "cov_oaa": rel_cov_oaa, "sec_ns": rel_sec_ns,
+        },
+    }

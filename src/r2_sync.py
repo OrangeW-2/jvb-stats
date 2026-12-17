@@ -13,15 +13,9 @@ import os
 import pathlib
 import posixpath
 import re
-import shutil
 import struct
-import subprocess
 import sys
-import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 import zipfile
 import zlib
 from typing import Any
@@ -241,6 +235,7 @@ class _R2Client:
         self, method: str, path: str, body: bytes | None = None,
         content_type: str | None = None, extra_headers: dict[str, str] | None = None,
     ) -> tuple[bytes, dict[str, str]]:
+        import urllib.error, urllib.parse, urllib.request
         url = (
             f"https://api.cloudflare.com/client/v4/accounts/{self._cf_account_id}"
             f"/r2/buckets/{urllib.parse.quote(self.bucket)}/{path}"
@@ -283,6 +278,7 @@ class _R2Client:
                 for obj in page.get("Contents", []):
                     out[obj["Key"]] = int(obj.get("Size") or 0)
             return out
+        import urllib.parse
         cursor = ""
         while True:
             qs = urllib.parse.urlencode({"prefix": prefix, "per_page": 1000, **({"cursor": cursor} if cursor else {})})
@@ -303,6 +299,7 @@ class _R2Client:
         if self.mode == "s3":
             resp = self._s3.get_object(Bucket=self.bucket, Key=key)
             return resp["Body"].read(), _normalize_etag(resp.get("ETag"))
+        import urllib.parse
         data, hdrs = self._cf_request_full("GET", f"objects/{urllib.parse.quote(key, safe='/')}")
         return data, _normalize_etag(hdrs.get("etag"))
 
@@ -319,6 +316,7 @@ class _R2Client:
                 if _is_s3_code(exc, {"404", "NoSuchKey", "NotFound"}, {404}):
                     return None
                 raise
+        import urllib.parse
         try:
             _, hdrs = self._cf_request_full("HEAD", f"objects/{urllib.parse.quote(key, safe='/')}")
         except _R2NotFoundError:
@@ -343,6 +341,7 @@ class _R2Client:
                 raise
             return _normalize_etag(resp.get("ETag"))
 
+        import urllib.parse
         extra_headers: dict[str, str] = {}
         if if_match is not None:
             extra_headers["If-Match"] = if_match
@@ -367,6 +366,7 @@ class _R2Client:
         if self.mode == "s3":
             self._s3.delete_object(Bucket=self.bucket, Key=key)
             return
+        import urllib.parse
         self._cf_request("DELETE", f"objects/{urllib.parse.quote(key, safe='/')}")
 
 
@@ -599,6 +599,7 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
 
     valid_count = 0
     quarantined_keys: list[str] = []
+    import shutil, tempfile
     with tempfile.TemporaryDirectory() as td:
         td_path = pathlib.Path(td)
         good_db = td_path / "good.sqlite"
@@ -724,6 +725,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
         conn.close()
 
     new_zst = corpus_db.compress_db_zst(db_path)
+    import tempfile
     with tempfile.TemporaryDirectory() as td:
         rt_path = corpus_db.decompress_db_zst(new_zst, pathlib.Path(td) / "rt.sqlite")
         rt_conn = corpus_db.init_db(rt_path)
@@ -797,6 +799,7 @@ def cmd_archive_replay(args: argparse.Namespace) -> int:
 
 
 def _node_check_inline(code: str) -> None:
+    import subprocess, tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
         tf.write(code)
         tmp_js = pathlib.Path(tf.name)
@@ -827,6 +830,7 @@ def _load_strict_no_sid64(path: pathlib.Path, sid64_re: re.Pattern[str]) -> Any:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     """Validate JS syntax via node --check and verify SITE_DATA (inline or Gold split) invariants."""
+    import subprocess
     html_path: pathlib.Path = args.html
     html = html_path.read_text(encoding="utf-8")
     if m_ph := re.search(r"__[A-Z0-9_]+__", html):

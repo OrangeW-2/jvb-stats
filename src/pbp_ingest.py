@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import gzip
 import json
@@ -16,6 +17,11 @@ import ingest as _ing
 import r2_sync
 import sanitize
 
+_CONTACT_EVENT_TOKENS = (
+    b'"combo"', b'"burst"', b'"bigspike"', b'"fx_impact"',
+    b'"combo_burst"', b'"shock"', b'"float"', b'"sfx"',
+)
+
 
 def _write_json_gz_atomic(path: pathlib.Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -26,7 +32,7 @@ def _write_json_gz_atomic(path: pathlib.Path, payload: dict) -> None:
             mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
         ) as tf:
             tmp_path = pathlib.Path(tf.name)
-            with gzip.GzipFile(fileobj=tf, mode="wb") as gf:
+            with gzip.GzipFile(fileobj=tf, mode="wb", compresslevel=6) as gf:
                 gf.write(raw_bytes)
         tmp_path.replace(path)
     except Exception:
@@ -83,15 +89,52 @@ def _relink_rally(
     r: dict,
     sid_latest: dict[str, str],
     name_to_sid: dict[str, str],
+    cache: dict[str | None, tuple[str | None, str | None]] | None = None,
+    inplace: bool = False,
 ) -> dict:
-    r = _clean_rally(r)
-    r["team_pos"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_pos"]]
-    r["team_neg"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_neg"]]
+    if not inplace:
+        r = _clean_rally(r)
+    if cache is None:
+        r["team_pos"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_pos"]]
+        r["team_neg"] = [_relink_key(k, sid_latest, name_to_sid)[0] for k in r["team_neg"]]
+        for c in r["contacts"]:
+            nk, disp = _relink_key(c.get("key"), sid_latest, name_to_sid)
+            c["key"] = nk
+            if disp:
+                c["name"] = disp
+        return r
+
+    for team_key in ("team_pos", "team_neg"):
+        team = r[team_key]
+        for idx, k in enumerate(team):
+            if not k or not k.startswith("NAME::"):
+                continue
+            res = cache.get(k)
+            if res is None:
+                res = _relink_key(k, sid_latest, name_to_sid)
+                cache[k] = res
+            if res[0] != k:
+                team[idx] = res[0]
+
     for c in r["contacts"]:
-        nk, disp = _relink_key(c.get("key"), sid_latest, name_to_sid)
-        c["key"] = nk
-        if disp:
-            c["name"] = disp
+        ck = c.get("key")
+        if ck and ck.startswith("SID::"):
+            res = cache.get(ck)
+            if res is None:
+                res = (ck, sid_latest.get(ck[5:]))
+                cache[ck] = res
+            if res[1]:
+                c["name"] = res[1]
+            continue
+        if not ck or not ck.startswith("NAME::"):
+            continue
+        res = cache.get(ck)
+        if res is None:
+            res = _relink_key(ck, sid_latest, name_to_sid)
+            cache[ck] = res
+        c["key"] = res[0]
+        if res[1]:
+            c["name"] = res[1]
     return r
 
 
@@ -149,13 +192,14 @@ def _collect_vbr_pbp_rallies(
     covered_seeds: set,
     archived_seeds: set,
     stats: Counter,
+    local_covered_seeds: set | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
 
     Reads `replays/vbr_replays.json` from collector `v1.1` submissions and, when
     local data is enabled, local `.vbr` replays whose seed is not already covered
-    by an archived full-contact session. Duplicate copies of one `match_seed`
-    keep the longest reconstruction.
+    by an archived session. Duplicate copies of one `match_seed` keep the
+    longest reconstruction.
     """
     import vbr_pbp
 
@@ -176,6 +220,8 @@ def _collect_vbr_pbp_rallies(
                     raw_vbr = r2_sync.read_zip_member_limited(
                         zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES
                     )
+                    if not any(tok in raw_vbr for tok in _CONTACT_EVENT_TOKENS):
+                        continue
                     entries = sanitize.loads_strict_json(raw_vbr)
                     if not isinstance(entries, list):
                         raise ValueError("replays/vbr_replays.json must be a list")
@@ -221,28 +267,44 @@ def _collect_vbr_pbp_rallies(
         keep(("seed", seed) if seed is not None else ("file", src_id), rallies)
 
     if include_local and local_root and (local_root / "replays").exists():
+        skip_local = covered_seeds | archived_seeds if local_covered_seeds is None else local_covered_seeds
+        uncovered_paths: list[tuple[pathlib.Path, Any]] = []
         for path in sorted((local_root / "replays").glob("*.vbr")):
             stats["local_vbr_scanned"] += 1
             try:
-                meta, _, _ = _ing.read_vbr_file_meta_slots_events(path, keep_event_kinds={"point"})
+                meta = _ing.read_vbr_file_meta(path)
             except Exception:
                 stats["vbr_read_errors"] += 1
                 continue
             seed = meta.get("match_seed")
-            if seed is not None and (seed in covered_seeds or seed in archived_seeds):
+            if seed is not None and seed in skip_local:
                 stats["local_vbr_skipped_covered"] += 1
                 continue
+            uncovered_paths.append((path, seed))
+
+        keep_kinds = set(vbr_pbp.PBP_EVENT_KINDS)
+
+        def _parse_local(item: tuple[pathlib.Path, Any]) -> tuple[pathlib.Path, Any, list[dict] | None]:
+            lp, lseed = item
             try:
-                meta, slots, events = _ing.read_vbr_file_meta_slots_events(
-                    path, keep_event_kinds=set(vbr_pbp.PBP_EVENT_KINDS)
+                meta, slots, events = _ing.read_vbr_file_meta_slots_events(lp, keep_event_kinds=keep_kinds)
+                rs, _ = vbr_pbp.reconstruct_with_stats(
+                    lp.name, lp.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid
                 )
-                rallies, _ = vbr_pbp.reconstruct_with_stats(
-                    path.name, path.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid
-                )
+                return lp, lseed, rs
             except Exception:
+                return lp, lseed, None
+
+        if len(uncovered_paths) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(uncovered_paths))) as ex:
+                parsed_local = list(ex.map(_parse_local, uncovered_paths))
+        else:
+            parsed_local = [_parse_local(item) for item in uncovered_paths]
+        for lp, lseed, rs in parsed_local:
+            if rs is None:
                 stats["vbr_read_errors"] += 1
-                continue
-            keep(("seed", seed) if seed is not None else ("file", path.name), rallies)
+            else:
+                keep(("seed", lseed) if lseed is not None else ("file", lp.name), rs)
 
     out: list[dict] = []
     for rallies in best.values():
@@ -259,6 +321,8 @@ def extract_pbp_rallies(
     name_to_sid: dict[str, str],
     archive_path: pathlib.Path | None = None,
     submissions_dir: pathlib.Path | None = None,
+    preloaded_archive_bytes: bytes | None = None,
+    preloaded_archive_doc: dict | None = None,
 ) -> dict:
     """Extract contact-only PBP rallies from `.vbr` replays and existing contact archives."""
     stats = Counter()
@@ -292,9 +356,21 @@ def extract_pbp_rallies(
     comm_rallies.extend(r2_sync.iter_json_gz_pbp_rallies(submissions_dir))
 
     archived: list[dict] = []
-    if archive_path is not None and archive_path.exists():
-        raw_arch = r2_sync.read_gzip_bytes_limited(
-            archive_path.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES
+    if preloaded_archive_doc is not None:
+        arch_doc = preloaded_archive_doc
+        if not isinstance(arch_doc, dict):
+            raise ValueError(f"Expected JSON object in PBP archive {archive_path}")
+        raw_rallies = arch_doc.get("rallies", [])
+        if not isinstance(raw_rallies, list):
+            raise ValueError(f"Expected list for 'rallies' in PBP archive {archive_path}")
+        archived = raw_rallies
+    elif archive_path is not None and archive_path.exists():
+        raw_arch = (
+            preloaded_archive_bytes
+            if preloaded_archive_bytes is not None
+            else r2_sync.read_gzip_bytes_limited(
+                archive_path.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES
+            )
         )
         arch_doc = sanitize.loads_strict_json(raw_arch)
         if not isinstance(arch_doc, dict):
@@ -304,13 +380,28 @@ def extract_pbp_rallies(
             raise ValueError(f"Expected list for 'rallies' in PBP archive {archive_path}")
         archived = raw_rallies
 
-    archived_full_seeds = {
-        r.get("seed") for r in (*archived, *comm_rallies)
-        if r.get("seed") is not None and r.get("src", "archive") != "vbr"
-    }
+    archived_full_seeds: set = set()
+    all_archived_seeds: set = set()
+    arch_sess: set[str] = set()
+    for r in archived:
+        if archive_path is not None:
+            arch_sess.add(_session_key(r))
+        sd = r.get("seed")
+        if sd is not None:
+            all_archived_seeds.add(sd)
+            if r.get("src", "archive") != "vbr":
+                archived_full_seeds.add(sd)
+    for r in comm_rallies:
+        sd = r.get("seed")
+        if sd is not None:
+            all_archived_seeds.add(sd)
+            if r.get("src", "archive") != "vbr":
+                archived_full_seeds.add(sd)
+
     vbr_rallies = _collect_vbr_pbp_rallies(
         local_root, include_local, submissions_dir, sid_latest, name_to_sid,
         set(), archived_full_seeds, stats,
+        local_covered_seeds=all_archived_seeds,
     )
 
     rallies_out: list[dict] = []
@@ -319,17 +410,31 @@ def extract_pbp_rallies(
     if vbr_rallies:
         rallies_out = _merge_rallies_by_session(vbr_rallies, rallies_out)
 
+    relink_cache: dict[str | None, tuple[str | None, str | None]] = {}
     if archive_path is not None:
-        arch_sess = {_session_key(r) for r in archived}
         stats["archived_sessions_loaded"] = len(arch_sess)
-        merged = [_relink_rally(r, sid_latest, name_to_sid) for r in _merge_rallies_by_session(archived, rallies_out)]
-        merged_sess = {_session_key(r) for r in merged}
+        if rallies_out:
+            archived_ids = {id(r) for r in archived}
+            to_relink = _merge_rallies_by_session(archived, rallies_out)
+            merged = [
+                _relink_rally(
+                    r, sid_latest, name_to_sid, cache=relink_cache, inplace=(id(r) in archived_ids)
+                )
+                for r in to_relink
+            ]
+            merged_sess = {_session_key(r) for r in merged}
+        else:
+            merged = [
+                _relink_rally(r, sid_latest, name_to_sid, cache=relink_cache, inplace=True)
+                for r in archived
+            ]
+            merged_sess = arch_sess
         stats["merged_rallies"] = len(merged)
         if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess:
             _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
-    relinked = [_relink_rally(r, sid_latest, name_to_sid) for r in rallies_out]
+    relinked = [_relink_rally(r, sid_latest, name_to_sid, cache=relink_cache) for r in rallies_out]
     stats["merged_rallies"] = len(relinked)
     return {"rallies": relinked, "stats": dict(stats)}
 

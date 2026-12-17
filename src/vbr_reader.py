@@ -211,10 +211,12 @@ class GodotVarReader:
         return kept
 
 
-def _update_vbr_target(out: bytearray, target: int | None) -> int | None:
+def _update_vbr_target(out: bytearray, target: int | None, meta_only: bool = False) -> int | None:
     if target is None and len(out) >= 12:
         (m_len,) = struct.unpack_from("<I", out, 8)
         p1 = 12 + m_len
+        if meta_only:
+            return p1
         if len(out) >= p1 + 4:
             (s_len,) = struct.unpack_from("<I", out, p1)
             p2 = p1 + 4 + s_len
@@ -224,11 +226,13 @@ def _update_vbr_target(out: bytearray, target: int | None) -> int | None:
     return target
 
 
-def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None) -> tuple[dict, list[dict], list[dict]]:
+def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None, meta_only: bool = False) -> tuple[dict, list[dict], list[dict]]:
     if len(out) < 8 or out[:4] != b"VBRP":
         raise ValueError("Bad VBRP magic")
     r = GodotVarReader(out, 8)
     meta = r.read_var()
+    if meta_only:
+        return meta, [], []
     slots = r.read_var()
     events = r.read_events_filtered(keep_event_kinds) if keep_event_kinds is not None else r.read_var()
     return meta, slots, events
@@ -253,6 +257,8 @@ def _decompress_vbr_block(comp: bytes, budget: int) -> bytes:
 def _read_vbr_stream(
     f: Any,
     keep_event_kinds: set[str] | None = None,
+    *,
+    meta_only: bool = False,
 ) -> tuple[dict, list[dict], list[dict]]:
     hdr = f.read(16)
     if len(hdr) < 16 or hdr[:4] != b"GCPF":
@@ -298,10 +304,10 @@ def _read_vbr_stream(
         if remaining is not None:
             remaining -= cs
         out.extend(_decompress_vbr_block(comp, MAX_VBR_DECOMP_BYTES - len(out)))
-        target = _update_vbr_target(out, target)
+        target = _update_vbr_target(out, target, meta_only=meta_only)
         if target is not None and len(out) >= target:
             break
-    return _parse_vbr_out(out, keep_event_kinds)
+    return _parse_vbr_out(out, keep_event_kinds, meta_only=meta_only)
 
 
 def read_vbr_meta_slots_events(
@@ -317,3 +323,10 @@ def read_vbr_file_meta_slots_events(
 ) -> tuple[dict, list[dict], list[dict]]:
     with open(path, "rb") as f:
         return _read_vbr_stream(f, keep_event_kinds)
+
+
+def read_vbr_file_meta(path: pathlib.Path) -> dict:
+    """Read only the metadata dict from a `.vbr` file without decoding slots/events."""
+    with open(path, "rb") as f:
+        meta, _, _ = _read_vbr_stream(f, meta_only=True)
+        return meta

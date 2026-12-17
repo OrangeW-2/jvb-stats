@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import math
 from typing import Any
 
 import numpy as np
-from scipy import sparse
-from sklearn.cluster import KMeans
-from sklearn.linear_model import Ridge
+
+import fast_ml
 
 ARCH_K = {"spiker": 5, "setter": 2}
 ARCH_MIN_STYLE = 10.0
@@ -45,15 +45,15 @@ def _style_tuple(
     net_cross: int | None = None,
     prior_same: int | None = None,
     prior_opp: int | None = None,
+    need_extra: bool = True,
 ) -> tuple[tuple[float, ...], tuple[str, str, str], str, float]:
     """Extract numeric and categorical pre-event style tuples at contact i."""
     c = cs[i]
+    ck = c["kind"]
     side = int(c["side"])
     if net_cross is None or prior_same is None or prior_opp is None:
-        nc = 0
+        nc = ps = po = 0
         prev_side = None
-        ps = 0
-        po = 0
         for j in range(i + 1):
             s = int(cs[j]["side"])
             if prev_side is not None and s != prev_side:
@@ -70,36 +70,63 @@ def _style_tuple(
     pc2 = cs[i - 2] if i > 1 else None
     pass_kind = "none"
     pass_power = 0.0
-    for j in range(max(0, i - 3), i):
-        if cs[j]["side"] == side:
-            pass_kind = cs[j]["kind"]
-            pass_power = float(cs[j].get("power") or 0.0)
+    j_start = i - 3 if i > 3 else 0
+    for j in range(j_start, i):
+        cj = cs[j]
+        if cj["side"] == side:
+            if need_extra:
+                pass_kind = cj["kind"]
+            pass_power = float(cj.get("power") or 0.0)
             break
-    has_set_pow = pc is not None and pc["kind"] == "set" and pc["side"] == side
-    set_power = float(pc.get("power") or 0.0) if has_set_pow else np.nan
-    set_power_num = set_power if (has_set_pow and np.isfinite(set_power)) else 0.0
-    prev_kind = pc["kind"] if pc else "none"
+    if pc is not None:
+        pk_kind = pc["kind"]
+        pk_pow = float(pc.get("power") or 0.0)
+        pk_flt = 1.0 if pc.get("is_float") else 0.0
+        pk_same = 1.0 if pc["side"] == side else 0.0
+        if pk_kind == "block":
+            pk_cap = 0.0
+        elif pk_kind == "serve":
+            pk_cap = 1.0
+        else:
+            tn = int(pc["touch_no"])
+            pk_cap = 1.0 if tn < 1 else (3.0 if tn > 3 else float(tn))
+        if pk_kind == "set" and pk_same:
+            set_power = pk_pow
+            set_power_num = pk_pow if math.isfinite(pk_pow) else 0.0
+        else:
+            set_power = float("nan")
+            set_power_num = 0.0
+    else:
+        pk_kind, pk_pow, pk_flt, pk_same, pk_cap = "none", 0.0, 0.0, 0.0, 0.0
+        set_power, set_power_num = float("nan"), 0.0
+    if ck == "block":
+        c_cap = 0.0
+    elif ck == "serve":
+        c_cap = 1.0
+    else:
+        tn = int(c["touch_no"])
+        c_cap = 1.0 if tn < 1 else (3.0 if tn > 3 else float(tn))
     num_vals = (
         float(c.get("power") or 0.0),
-        float(bool(c.get("is_float"))),
-        float(_cap_touch(c["kind"], c["touch_no"])),
+        1.0 if c.get("is_float") else 0.0,
+        c_cap,
         float(net_cross),
         float(prior_same),
         float(prior_opp),
         float(i),
-        float(pc.get("power") or 0.0) if pc else 0.0,
-        float(bool(pc.get("is_float"))) if pc else 0.0,
-        float(pc["side"] == side) if pc else 0.0,
+        pk_pow,
+        pk_flt,
+        pk_same,
         float(pc2.get("power") or 0.0) if pc2 else 0.0,
-        float(bool(pc2.get("is_float"))) if pc2 else 0.0,
-        float(pc2["side"] == side) if pc2 else 0.0,
-        float(_cap_touch(pc["kind"], pc["touch_no"])) if pc else 0.0,
+        (1.0 if pc2.get("is_float") else 0.0) if pc2 else 0.0,
+        (1.0 if pc2["side"] == side else 0.0) if pc2 else 0.0,
+        pk_cap,
         pass_power,
         set_power_num,
-        float(is_5v5),
-        float(is_rec),
+        1.0 if is_5v5 else 0.0,
+        1.0 if is_rec else 0.0,
     )
-    return num_vals, (prev_kind, phase, c["kind"]), pass_kind, set_power
+    return num_vals, (pk_kind, phase, ck), pass_kind, set_power
 
 
 def style_features(
@@ -180,12 +207,12 @@ class StyleEventBuffer:
         prior_opp: int | None = None,
     ) -> None:
         num_vals, cat_vals, _, _ = _style_tuple(
-            cs, i, is_rec, is_5v5, net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp
+            cs, i, is_rec, is_5v5, net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp, need_extra=False
         )
-        self._keys.append(str(key))
-        self._r_idx.append(int(r_idx))
-        self._delta.append(float(delta))
-        self._label.append(float(label))
+        self._keys.append(key)
+        self._r_idx.append(r_idx)
+        self._delta.append(delta)
+        self._label.append(label)
         self._num_rows.append(num_vals)
         self._cat_rows.append(cat_vals)
         self._packed = None
@@ -246,7 +273,7 @@ def _pack_dict_events(events: list[dict[str, Any]]) -> _PackedEvents:
                 v = float(e.get(c, 0.0))
             except (TypeError, ValueError):
                 v = 0.0
-            col_vals.append(v if np.isfinite(v) else 0.0)
+            col_vals.append(v if math.isfinite(v) else 0.0)
         num_mat[:, j] = col_vals
     cat_codes = np.empty((len(events), len(cat_cols)), dtype=np.int32)
     cat_n_levels: list[int] = []
@@ -265,7 +292,9 @@ def _pack_dict_events(events: list[dict[str, Any]]) -> _PackedEvents:
     )
 
 
-def _as_packed(events: list[dict[str, Any]] | StyleEventBuffer) -> _PackedEvents:
+def _as_packed(events: list[dict[str, Any]] | StyleEventBuffer | _PackedEvents) -> _PackedEvents:
+    if isinstance(events, _PackedEvents):
+        return events
     return events.pack() if isinstance(events, StyleEventBuffer) else _pack_dict_events(events)
 
 
@@ -302,11 +331,12 @@ def _style_profile_packed(
         return np.zeros((0, 0), dtype=float)
     counts = np.bincount(codes_sub, minlength=n_players).astype(float)
     counts[counts == 0.0] = 1.0
-    S = sparse.csr_matrix(
-        (np.ones(n_ev, dtype=float), (codes_sub, np.arange(n_ev, dtype=np.int32))),
-        shape=(n_players, n_ev),
-    )
-    parts = [S @ num_sub / counts[:, None]] if num_sub.shape[1] else []
+    parts = []
+    if num_sub.shape[1]:
+        num_mean = np.empty((n_players, num_sub.shape[1]), dtype=float)
+        for j in range(num_sub.shape[1]):
+            num_mean[:, j] = np.bincount(codes_sub, weights=num_sub[:, j], minlength=n_players) / counts
+        parts.append(num_mean)
     for c_idx, n_lvl in enumerate(packed.cat_n_levels):
         col = cat_sub[:, c_idx]
         present = np.bincount(col, minlength=n_lvl) > 0
@@ -384,7 +414,7 @@ def _fit_packed(
         sd = p.std(axis=0)
         sd[sd < 1e-9] = 1.0
         n_clusters = max(2, min(k_use, len(eligible)))
-        labels = KMeans(n_clusters=n_clusters, random_state=0, n_init=10).fit((p - mu) / sd).labels_
+        labels = fast_ml.kmeans_fit((p - mu) / sd, n_clusters, seed=0, n_init=10)
         groups: dict[int, list[int]] = defaultdict(list)
         for local_i, lab_i in enumerate(labels):
             groups[int(lab_i)].append(int(eligible[local_i]))
@@ -488,9 +518,9 @@ def hitter_adj_ridge_split_half(
             cols[b + 1] = hi[e[2]]
             cols[b + 2] = ci[e[3]]
             y[row] = e[4] * 100.0
-        x = sparse.csr_matrix((np.ones(3 * n_sub, dtype=np.float64), (rows, cols)), shape=(n_sub, n_cols))
-        reg = Ridge(alpha=alpha, fit_intercept=True, solver="lsqr", tol=1e-10).fit(x, y)
-        return {s: float(reg.coef_[si[s]]) for s in setters}
+        x = fast_ml.SparseMat(n_sub, n_cols, rows, cols, np.ones(3 * n_sub, dtype=np.float64))
+        coef, _ = fast_ml.ridge_solve_sparse(x, y, alpha, fit_intercept=True, tol=1e-10)
+        return {s: float(coef[si[s]]) for s in setters}
 
     even_ev = [e for e in att_pairs if e[0] % 2 == 0]
     odd_ev = [e for e in att_pairs if e[0] % 2 == 1]

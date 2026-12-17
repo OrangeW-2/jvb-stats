@@ -44,15 +44,16 @@ def _reject_non_finite_constant(tok: str) -> Any:
 
 
 def loads_strict_json(raw: str | bytes) -> Any:
-    """Decode UTF-8 bytes if needed and parse JSON while rejecting NaN/Infinity."""
-    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
-    if not isinstance(text, str):
+    """Parse JSON (str/bytes) while rejecting NaN/Infinity."""
+    if not isinstance(raw, (str, bytes, bytearray)):
         raise ValueError(f"Expected str or bytes for JSON input, got {type(raw).__name__}")
-    return json.loads(text, parse_constant=_reject_non_finite_constant)
+    return json.loads(raw, parse_constant=_reject_non_finite_constant)
 
 
 def strict_int(val: Any, *, field: str = "value") -> int:
     """Parse an exact integer value, rejecting booleans, non-finite floats, and strings."""
+    if type(val) is int:
+        return val
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ValueError(f"Expected integer for {field}, got {val!r}")
     if isinstance(val, float):
@@ -62,11 +63,18 @@ def strict_int(val: Any, *, field: str = "value") -> int:
         if abs(val - iv) > 1e-6:
             raise ValueError(f"Non-integer float for {field}: {val!r}")
         return iv
-    return val
+    return int(val)
 
 
 def strict_float(val: Any, *, field: str = "value") -> float:
     """Parse a finite numeric value, rejecting booleans, NaN, and Infinity."""
+    t = type(val)
+    if t is float:
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite value for {field}: {val!r}")
+        return val
+    if t is int:
+        return float(val)
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ValueError(f"Expected numeric value for {field}, got {val!r}")
     fval = float(val)

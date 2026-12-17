@@ -21,7 +21,7 @@ from typing import Any
 
 import r2_sync
 import sanitize
-from vbr_reader import GodotVarReader, read_vbr_file_meta_slots_events, read_vbr_meta_slots_events  # noqa: F401
+from vbr_reader import GodotVarReader, read_vbr_file_meta, read_vbr_file_meta_slots_events, read_vbr_meta_slots_events  # noqa: F401
 
 CPU_KEY = "CPU::[CPU]"
 VBR_PRUNE_CHUNK_S = 120.0
