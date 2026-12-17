@@ -16,6 +16,7 @@ import re
 import struct
 import sys
 import time
+import urllib.request
 import zipfile
 import zlib
 from typing import Any
