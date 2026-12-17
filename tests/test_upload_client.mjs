@@ -2,14 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const vbrInflateSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_inflate.js"), "utf8");
+const vbrParserSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_parser.js"), "utf8");
 const uploadSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_upload.js"), "utf8");
 
 function loadUploadApi() {
+  delete globalThis.__jvbVbrInflate;
+  delete globalThis.__jvbVbrParser;
   delete globalThis.__jvbUploadApi;
-  const loader = new Function("document", `"use strict";\n${uploadSrc}`);
+  const loader = new Function("document", `"use strict";\n${vbrInflateSrc}\n${vbrParserSrc}\n${uploadSrc}`);
   loader(undefined);
   assert.ok(globalThis.__jvbUploadApi, "Expected __jvbUploadApi to be populated when document is undefined");
   return globalThis.__jvbUploadApi;
@@ -194,4 +199,237 @@ test("buildZipBytes + validateRawZipBytes round-trips valid bundle and rejects b
 
   const badMagicRes = api.validateRawZipBytes(new Uint8Array(64));
   assert.equal(badMagicRes.ok, false);
+});
+
+function encodeVariantF32(v) {
+  const b = Buffer.alloc(8);
+  b.writeUInt32LE(3, 0);
+  b.writeFloatLE(v, 4);
+  return b;
+}
+
+function encodeVariantI32(v) {
+  const b = Buffer.alloc(8);
+  b.writeUInt32LE(2, 0);
+  b.writeInt32LE(v, 4);
+  return b;
+}
+
+function encodeVariantBool(v) {
+  const b = Buffer.alloc(8);
+  b.writeUInt32LE(1, 0);
+  b.writeUInt32LE(v ? 1 : 0, 4);
+  return b;
+}
+
+function encodeVariantVec3(x, y, z) {
+  const b = Buffer.alloc(16);
+  b.writeUInt32LE(9, 0);
+  b.writeFloatLE(x, 4);
+  b.writeFloatLE(y, 8);
+  b.writeFloatLE(z, 12);
+  return b;
+}
+
+function encodeVariantArray(items) {
+  const hdr = Buffer.alloc(8);
+  hdr.writeUInt32LE(28, 0);
+  hdr.writeUInt32LE(items.length, 4);
+  return Buffer.concat([hdr, ...items]);
+}
+
+function wrapVarBlock(payload) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32LE(payload.length, 0);
+  return Buffer.concat([len, payload]);
+}
+
+function makeGcpfVbr(rawPayload, bsize = 4096, level = zlib.constants.Z_DEFAULT_COMPRESSION, trailingRaw = null) {
+  const blocks = [];
+  for (let off = 0; off < rawPayload.length; off += bsize) {
+    blocks.push(zlib.gzipSync(rawPayload.subarray(off, Math.min(rawPayload.length, off + bsize)), { level }));
+  }
+  if (trailingRaw) blocks.push(trailingRaw);
+  const hdr = Buffer.alloc(16);
+  hdr.write("GCPF", 0, "ascii");
+  hdr.writeUInt32LE(3, 4);
+  hdr.writeUInt32LE(bsize, 8);
+  hdr.writeUInt32LE((blocks.length - 1) * bsize + 1, 12);
+  const tbl = Buffer.alloc(4 * blocks.length);
+  for (let i = 0; i < blocks.length; i++) tbl.writeUInt32LE(blocks[i].length, i * 4);
+  return Buffer.concat([hdr, tbl, ...blocks]);
+}
+
+function makeMockFile(name, buf, lastModified = 1700000000000) {
+  return {
+    name,
+    size: buf.length,
+    lastModified,
+    slice(a = 0, b = buf.length) {
+      const sub = buf.subarray(a, b);
+      return {
+        async arrayBuffer() {
+          return sub.buffer.slice(sub.byteOffset, sub.byteOffset + sub.byteLength);
+        }
+      };
+    }
+  };
+}
+
+test("inflateGzipBlock handles stored/dynamic/header-flags and rejects corruption or bombs", () => {
+  const payload = Buffer.from("Just Volleyball replay payload repeated! ".repeat(120), "utf8");
+  for (const level of [0, 1, 6, 9]) {
+    const gz = zlib.gzipSync(payload, { level });
+    const dst = new Uint8Array(payload.length + 64);
+    const dst32 = new Uint32Array(dst.buffer);
+    const dstDv = new DataView(dst.buffer);
+    const endPos = api.inflateGzipBlock(gz, 0, gz.length, dst, dst32, dstDv, 0, dst.length);
+    assert.equal(endPos, payload.length);
+    assert.equal(Buffer.from(dst.subarray(0, endPos)).equals(payload), true);
+  }
+
+  // Gzip header with FEXTRA (4) + FNAME (8) + FCOMMENT (16) + FHCRC (2)
+  const baseGz = zlib.gzipSync(payload, { level: 6 });
+  const extra = Buffer.from([0x04, 0x00, 0xaa, 0xbb, 0xcc, 0xdd]);
+  const fname = Buffer.from("test_replay.vbr\0", "ascii");
+  const fcomment = Buffer.from("header comment\0", "ascii");
+  const hdrPrefix = Buffer.concat([Buffer.from([0x1f, 0x8b, 0x08, 0x1e, 0, 0, 0, 0, 0, 255]), extra, fname, fcomment]);
+  const fhcrc = Buffer.alloc(2);
+  fhcrc.writeUInt16LE(api.crc32(hdrPrefix) & 0xffff, 0);
+  const flaggedGz = Buffer.concat([hdrPrefix, fhcrc, baseGz.subarray(10)]);
+  const dst = new Uint8Array(payload.length + 64);
+  const n = api.inflateGzipBlock(flaggedGz, 0, flaggedGz.length, dst, new Uint32Array(dst.buffer), null, 0, dst.length);
+  assert.equal(Buffer.from(dst.subarray(0, n)).equals(payload), true);
+
+  assert.throws(() => api.inflateGzipBlock(Buffer.alloc(20), 0, 20, dst, null, null, 0, dst.length), /Bad gzip header/);
+
+  const badCrc = Buffer.from(baseGz);
+  badCrc[badCrc.length - 8] ^= 0xff;
+  assert.throws(() => api.inflateGzipBlock(badCrc, 0, badCrc.length, dst, null, null, 0, dst.length), /CRC32 mismatch/);
+
+  const badIsize = Buffer.from(baseGz);
+  badIsize[badIsize.length - 4] ^= 0x01;
+  assert.throws(() => api.inflateGzipBlock(badIsize, 0, badIsize.length, dst, null, null, 0, dst.length), /ISIZE mismatch|Oversized/);
+
+  const trailingJunk = Buffer.concat([baseGz.subarray(0, baseGz.length - 8), Buffer.from([0x00]), baseGz.subarray(baseGz.length - 8)]);
+  assert.throws(() => api.inflateGzipBlock(trailingJunk, 0, trailingJunk.length, dst, null, null, 0, dst.length), /Trailing garbage|Oversized|Invalid/);
+
+  // > 32 MB bomb check via forged ISIZE
+  const bombHdr = Buffer.from(baseGz);
+  bombHdr.writeUInt32LE(33 * 1024 * 1024, bombHdr.length - 4);
+  assert.throws(() => api.inflateGzipBlock(bombHdr, 0, bombHdr.length, dst, null, null, 0, 32 * 1024 * 1024), /Oversized/);
+});
+
+test("parseVbrFile scrubs slots/events identically across fast path, fallback key orders, offline skip, and trailing garbage", async () => {
+  const meta = encodeVariantDict([
+    ["online", encodeVariantBool(true)],
+    ["mode", encodeVariantStr("4v4")],
+    ["rseed", encodeVariantI32(123456)]
+  ]);
+  const slots = encodeVariantArray([
+    encodeVariantDict([
+      ["name", encodeVariantStr("OrangeW")],
+      ["cfg", encodeVariantDict([["hat", encodeVariantStr("crown")]])],
+      ["__proto__", encodeVariantDict([["polluted", encodeVariantBool(true)]])]
+    ])
+  ]);
+  const evList = encodeVariantArray([
+    // Standard t, k, d order
+    encodeVariantDict([["t", encodeVariantF32(1.25)], ["k", encodeVariantStr("puff")], ["d", encodeVariantDict([["p", encodeVariantVec3(1, 2, 3)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(2.5)], ["k", encodeVariantStr("sfx")], ["d", encodeVariantDict([["n", encodeVariantStr("footstep")]])]]),
+    encodeVariantDict([["t", encodeVariantF32(3.125)], ["k", encodeVariantStr("sfx")], ["d", encodeVariantDict([["n", encodeVariantStr("spike")], ["db", encodeVariantF32(-2.5)], ["p", encodeVariantVec3(0, 1, 0)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(3.5)], ["k", encodeVariantStr("sfx")], ["d", encodeVariantDict([["n", encodeVariantStr("block_break")]])]]),
+    encodeVariantDict([["t", encodeVariantF32(4.0)], ["k", encodeVariantStr("seat")], ["d", encodeVariantDict([["slot", encodeVariantI32(0)], ["cfg", encodeVariantStr("drop")], ["__proto__", encodeVariantStr("drop")]])]]),
+    encodeVariantDict([["t", encodeVariantF32(4.5)], ["k", encodeVariantStr("combo")], ["d", encodeVariantDict([["s", encodeVariantI32(1)], ["n", encodeVariantI32(2)], ["f", encodeVariantBool(true)], ["extra", encodeVariantI32(9)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(5.0)], ["k", encodeVariantStr("burst")], ["d", encodeVariantDict([["s", encodeVariantI32(2)], ["d", encodeVariantVec3(1, 14.5, 0)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(5.5)], ["k", encodeVariantStr("bigspike")], ["d", encodeVariantDict([["p", encodeVariantVec3(1, 2, 3)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(6.0)], ["k", encodeVariantStr("float")], ["d", encodeVariantDict([["t", encodeVariantStr("block broken!")], ["s", encodeVariantI32(1)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(6.25)], ["k", encodeVariantStr("float")], ["d", encodeVariantDict([["t", encodeVariantStr("other float")]])]]),
+    // Non-standard key order (d, k, t) + extra key on point
+    encodeVariantDict([["d", encodeVariantDict([["side", encodeVariantI32(1)], ["extra", encodeVariantStr("keep")]])], ["k", encodeVariantStr("point")], ["t", encodeVariantF32(7.0)], ["xtra", encodeVariantI32(77)]])
+  ]);
+  const vbrHdr = Buffer.alloc(8);
+  vbrHdr.write("VBRP", 0, "ascii");
+  vbrHdr.writeUInt32LE(2, 4);
+  const rawPayload = Buffer.concat([vbrHdr, wrapVarBlock(meta), wrapVarBlock(slots), wrapVarBlock(evList)]);
+  // Append corrupt trailing block after targetLen so early break is also tested
+  const fileBuf = makeGcpfVbr(rawPayload, 512, 6, Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+
+  const parsed = await api.parseVbrFile(makeMockFile("sample.vbr", fileBuf, 1700000000000));
+  assert.equal(({}).polluted, undefined);
+  assert.equal(parsed.file, "sample.vbr");
+  assert.equal(parsed.format_version, 2);
+  assert.equal(parsed.meta.mode, "4v4");
+  assert.equal(parsed.slots.length, 1);
+  assert.equal(parsed.slots[0].name, "OrangeW");
+  assert.equal(parsed.slots[0].cfg, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed.slots[0], "__proto__"), false);
+
+  assert.equal(parsed.events.length, 8);
+  assert.deepEqual(parsed.events.map(e => e.k), ["sfx", "sfx", "seat", "combo", "burst", "bigspike", "float", "point"]);
+  assert.deepEqual(parsed.events[0], { t: 3.125, k: "sfx", d: { n: "spike", db: -2.5 } });
+  assert.deepEqual(parsed.events[1], { t: 3.5, k: "sfx", d: { n: "block_break" } });
+  assert.equal(parsed.events[2].d.slot, 0);
+  assert.equal(parsed.events[2].d.cfg, undefined);
+  assert.deepEqual(parsed.events[3], { t: 4.5, k: "combo", d: { s: 1, n: 2, f: true } });
+  assert.deepEqual(parsed.events[4], { t: 5, k: "burst", d: { s: 2, vy: 14.5 } });
+  assert.deepEqual(parsed.events[5], { t: 5.5, k: "bigspike" });
+  assert.deepEqual(parsed.events[6], { t: 6, k: "float", d: { t: "block broken!", s: 1 } });
+  assert.equal(parsed.events[7].xtra, 77);
+  assert.equal(parsed.events[7].d.extra, "keep");
+
+  const asJson = await api.parseVbrFile(makeMockFile("sample.vbr", fileBuf, 1700000000000), { asJson: true });
+  assert.equal(asJson, JSON.stringify(parsed));
+
+  // Offline replay returns null
+  const offMeta = encodeVariantDict([["online", encodeVariantBool(false)]]);
+  const offBuf = makeGcpfVbr(Buffer.concat([vbrHdr, wrapVarBlock(offMeta), wrapVarBlock(slots), wrapVarBlock(encodeVariantArray([]))]), 512);
+  assert.equal(await api.parseVbrFile(makeMockFile("offline.vbr", offBuf)), null);
+});
+
+test("createVbrInflateCore + createVbrParserCore run in an isolated Function scope for Web Workers", async () => {
+  const infFactory = new Function(`"use strict"; return (${api.createVbrInflateCore.toString()})();`);
+  const coreFactory = new Function(`"use strict"; return (${api.createVbrParserCore.toString()});`);
+  const isolatedInf = infFactory();
+  const isolatedCore = coreFactory()(isolatedInf);
+  assert.equal(typeof isolatedCore.parseVbrFile, "function");
+  assert.equal(typeof isolatedInf.inflateGzipBlock, "function");
+
+  const vbrHdr = Buffer.alloc(8);
+  vbrHdr.write("VBRP", 0, "ascii");
+  vbrHdr.writeUInt32LE(1, 4);
+  const meta = encodeVariantDict([["online", encodeVariantBool(true)]]);
+  const slots = encodeVariantArray([]);
+  const evs = encodeVariantArray([encodeVariantDict([["t", encodeVariantF32(1)], ["k", encodeVariantStr("shock")], ["d", encodeVariantDict([])]])]);
+  const buf = makeGcpfVbr(Buffer.concat([vbrHdr, wrapVarBlock(meta), wrapVarBlock(slots), wrapVarBlock(evs)]));
+  const res = JSON.parse(await isolatedCore.parseVbrFile(makeMockFile("iso.vbr", buf), { asJson: true }));
+  assert.deepEqual(res.events, [{ t: 1, k: "shock" }]);
+});
+
+test("parseVbrBatch preserves deterministic order, skips offline, and isolates errors", async () => {
+  const vbrHdr = Buffer.alloc(8);
+  vbrHdr.write("VBRP", 0, "ascii");
+  vbrHdr.writeUInt32LE(1, 4);
+  const mkFile = (name, online) => {
+    const meta = encodeVariantDict([["online", encodeVariantBool(online)], ["id", encodeVariantStr(name)]]);
+    const buf = makeGcpfVbr(Buffer.concat([vbrHdr, wrapVarBlock(meta), wrapVarBlock(encodeVariantArray([])), wrapVarBlock(encodeVariantArray([]))]));
+    return { file: makeMockFile(name, buf, 1700000000000) };
+  };
+  const items = [
+    mkFile("a_online.vbr", true),
+    mkFile("b_offline.vbr", false),
+    { file: makeMockFile("c_bad.vbr", Buffer.from("BAD_GCPF_PAYLOAD_12345")) },
+    mkFile("d_online.vbr", true)
+  ];
+  const progressMsgs = [];
+  const batch = await api.parseVbrBatch(items, msg => progressMsgs.push(msg));
+  assert.equal(batch.scanned, 4);
+  assert.equal(batch.onlineSaved, 2);
+  assert.equal(batch.skippedOffline, 1);
+  assert.equal(batch.errorCount, 1);
+  assert.equal(batch.onlineJsons.length, 2);
+  assert.equal(JSON.parse(batch.onlineJsons[0]).file, "a_online.vbr");
+  assert.equal(JSON.parse(batch.onlineJsons[1]).file, "d_online.vbr");
+  assert.match(batch.errors[0], /^vbr \(c_bad\.vbr\):/);
+  assert.ok(progressMsgs.some(m => m.includes("4/4")));
 });

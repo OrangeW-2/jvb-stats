@@ -1,7 +1,10 @@
 (() => {
+  const {
+    crc32, GodotVarReader, parseVbrFile, parseVbrBatch,
+    inflateGzipBlock, createVbrInflateCore, createVbrParserCore
+  } = typeof __jvbVbrParser !== "undefined" ? __jvbVbrParser : globalThis.__jvbVbrParser;
   const UPLOAD_ENDPOINT = "https://jvb-upload.jvb-stats.workers.dev/upload";
   const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
-  const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
   const MAX_ZIP_ENTRIES = 200;
   const MAX_UNCOMP_ZIP_BYTES = 120 * 1024 * 1024;
   const WIN_FOLDER_PATH = "%APPDATA%\\Godot\\app_userdata\\volleyball";
@@ -27,39 +30,10 @@
     "rcv", "ready_name", "rk", "set", "sid", "side", "spk"
   ]);
   const RK_KEEP_KEYS = new Set(["d", "from", "to"]);
-  const PBP_SFX = new Set(["spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"]);
-  const PRESENCE_KINDS = new Set(["bigspike", "fx_impact", "combo_burst", "shock"]);
   const SKIP_DIRS = new Set(["cache", "shader_cache", "logs", "match_logs", "vulkan", "prof"]);
 
   const utf8Enc = new TextEncoder();
   const utf8Dec = new TextDecoder("utf-8", { fatal: true });
-  const utf8Lossy = new TextDecoder("utf-8");
-
-  const CRC_TABLE = (() => {
-    const t = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-      t[i] = c >>> 0;
-    }
-    return t;
-  })();
-
-  function crc32(bytes) {
-    let c = 0xffffffff;
-    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  }
-
-  function round4(v) {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
-  }
-
-  function numVal(v) {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : 0;
-  }
 
   function sanitizeJsonVal(v) {
     if (v === null || v === undefined) return null;
@@ -80,7 +54,6 @@
   function checkBrowserUploadCaps() {
     if (
       typeof crypto === "undefined" || !crypto.subtle ||
-      typeof DecompressionStream === "undefined" ||
       typeof CompressionStream === "undefined"
     ) {
       throw new Error("Your browser does not support Web Crypto or CompressionStream. Please update your browser or use the offline .bat collector script below.");
@@ -216,226 +189,6 @@
       if (bestName && STEAM_ID_RE.test(bestSid)) break;
     }
     return { playerName: bestName || "Player", playerSid: bestSid };
-  }
-
-  class GodotVarReader {
-    constructor(buf, pos, limit) {
-      this.buf = buf;
-      this.dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-      this.pos = pos;
-      this.limit = Math.min(limit, buf.byteLength);
-    }
-    ensure(n) {
-      if (n < 0 || this.pos > this.limit - n) throw new Error("Unexpected end of Godot Variant data");
-    }
-    validateCount(count, minBytes) {
-      if (count < 0 || (minBytes > 0 && count > Math.floor((this.limit - this.pos) / minBytes))) {
-        throw new Error(`Invalid Godot collection length: ${count}`);
-      }
-      return count;
-    }
-    u32() { this.ensure(4); const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
-    i32() { this.ensure(4); const v = this.dv.getInt32(this.pos, true); this.pos += 4; return v; }
-    i64() { this.ensure(8); const v = Number(this.dv.getBigInt64(this.pos, true)); this.pos += 8; return v; }
-    u64() { this.ensure(8); const v = Number(this.dv.getBigUint64(this.pos, true)); this.pos += 8; return v; }
-    fnum(dbl) {
-      this.ensure(dbl ? 8 : 4);
-      const v = dbl ? this.dv.getFloat64(this.pos, true) : this.dv.getFloat32(this.pos, true);
-      this.pos += dbl ? 8 : 4;
-      return v;
-    }
-    readStr() {
-      const n = this.validateCount(this.i32(), 1);
-      const padded = (n + 3) & ~3;
-      this.ensure(padded);
-      const s = n === 0 ? "" : utf8Lossy.decode(this.buf.subarray(this.pos, this.pos + n));
-      this.pos += padded;
-      return s;
-    }
-    readFloats(n, dbl) {
-      this.validateCount(n, dbl ? 8 : 4);
-      const arr = new Array(n);
-      for (let i = 0; i < n; i++) arr[i] = this.fnum(dbl);
-      return arr;
-    }
-    readInts(n) {
-      this.validateCount(n, 4);
-      const arr = new Array(n);
-      for (let i = 0; i < n; i++) arr[i] = this.i32();
-      return arr;
-    }
-    readVar() {
-      const blen = this.u32();
-      const end = Math.min(this.pos + blen, this.limit);
-      const val = this.readVal(0);
-      this.pos = end;
-      return val;
-    }
-    readVal(depth) {
-      if (depth > 64) throw new Error("Godot Variant depth exceeded");
-      const hdr = this.u32(), t = hdr & 0xffff, dbl = ((hdr >>> 16) & 1) !== 0;
-      const fMap = { 5: 2, 7: 4, 9: 3, 11: 6, 12: 4, 14: 4, 15: 4, 16: 6, 17: 9, 18: 12, 19: 16 };
-      const iMap = { 6: 2, 8: 4, 10: 3, 13: 4 };
-      if (t === 0) return null;
-      if (t === 1) return this.u32() !== 0;
-      if (t === 2) return dbl ? this.i64() : this.i32();
-      if (t === 3) return this.fnum(dbl);
-      if (t === 4 || t === 21) return this.readStr();
-      if (fMap[t]) return this.readFloats(fMap[t], dbl);
-      if (iMap[t]) return this.readInts(iMap[t]);
-      if (t === 20) return this.readFloats(4, false);
-      if (t === 22) {
-        const npLen = this.i32();
-        if ((npLen & 0xc0000000) !== 0) {
-          const nc = this.validateCount(npLen & 0x3fffffff, 4), sc = this.validateCount(this.i32(), 4), abs = (this.i32() & 1) !== 0;
-          const names = [], subs = [];
-          for (let i = 0; i < nc; i++) names.push(this.readStr());
-          for (let i = 0; i < sc; i++) subs.push(this.readStr());
-          return (abs ? "/" : "") + names.join("/") + (subs.length ? ":" + subs.join(":") : "");
-        }
-        const padded = (this.validateCount(npLen, 1) + 3) & ~3;
-        this.ensure(padded); this.pos += padded; return "";
-      }
-      if (t === 23) return this.u64();
-      if (t === 27) {
-        const count = this.validateCount(this.u32() & 0x7fffffff, 8), obj = Object.create(null);
-        for (let i = 0; i < count; i++) {
-          const ks = String(this.readVal(depth + 1) ?? "");
-          const v = this.readVal(depth + 1);
-          if (!UNSAFE_OBJ_KEYS.has(ks) && !FORBIDDEN_KEYS.has(ks.toLowerCase())) obj[ks] = v;
-        }
-        return obj;
-      }
-      if (t === 28) {
-        const count = this.validateCount(this.u32() & 0x7fffffff, 4), arr = new Array(count);
-        for (let i = 0; i < count; i++) arr[i] = this.readVal(depth + 1);
-        return arr;
-      }
-      if (t === 29) {
-        const count = this.validateCount(this.i32(), 1), padded = (count + 3) & ~3;
-        this.ensure(padded); const arr = Array.from(this.buf.subarray(this.pos, this.pos + count)); this.pos += padded; return arr;
-      }
-      if (t === 30) return this.readInts(this.i32());
-      if (t === 31) {
-        const count = this.validateCount(this.i32(), 8), arr = new Array(count);
-        for (let i = 0; i < count; i++) arr[i] = this.i64();
-        return arr;
-      }
-      if (t === 32 || t === 33) return this.readFloats(this.i32(), t === 33);
-      if (t === 34) {
-        const count = this.validateCount(this.i32(), 4), arr = new Array(count);
-        for (let i = 0; i < count; i++) arr[i] = this.readStr();
-        return arr;
-      }
-      if (t === 35 || t === 36 || t === 37 || t === 38) {
-        const stride = t === 35 ? 2 : (t === 36 ? 3 : 4), isDbl = t === 37 ? false : dbl;
-        return this.readFloats(this.validateCount(this.i32(), stride * (isDbl ? 8 : 4)) * stride, isDbl);
-      }
-      throw new Error(`Unsupported Godot Variant type ${t}`);
-    }
-  }
-
-  async function parseVbrFile(file) {
-    if (file.size < 20) throw new Error("Truncated .vbr file");
-    const hdr = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-    if (hdr[0] !== 0x47 || hdr[1] !== 0x43 || hdr[2] !== 0x50 || hdr[3] !== 0x46) throw new Error("Bad GCPF magic");
-    const hdv = new DataView(hdr.buffer, hdr.byteOffset, 16);
-    const cmode = hdv.getUint32(4, true), bsize = hdv.getUint32(8, true), total = hdv.getUint32(12, true);
-    if (cmode !== 3 || bsize === 0) throw new Error(`Unsupported GCPF mode=${cmode}`);
-    const bc = Math.floor(total / bsize) + 1;
-    if (bc <= 0 || 16 + 4 * bc > file.size) throw new Error("Invalid GCPF block table");
-
-    const csBuf = new Uint8Array(await file.slice(16, 16 + 4 * bc).arrayBuffer());
-    const csDv = new DataView(csBuf.buffer, csBuf.byteOffset, csBuf.byteLength), csizes = new Uint32Array(bc);
-    for (let i = 0; i < bc; i++) csizes[i] = csDv.getUint32(i * 4, true);
-
-    let out = new Uint8Array(65536), have = 0, filePos = 16 + 4 * bc, winStart = filePos, winBuf = new Uint8Array(0);
-    let pMetaEnd = -1, pSlotsEnd = -1, targetLen = -1, formatVer = 0, metaChecked = false;
-    for (let bi = 0; bi < bc; bi++) {
-      const cs = csizes[bi];
-      if (cs > MAX_VBR_UNCOMP_BYTES) throw new Error("Oversized GCPF block");
-      if (filePos < winStart || (filePos - winStart) + cs > winBuf.length) {
-        const readLen = Math.min(file.size - filePos, Math.max(262144, cs));
-        if (readLen < cs) throw new Error("Truncated GCPF block");
-        winStart = filePos; winBuf = new Uint8Array(await file.slice(filePos, filePos + readLen).arrayBuffer());
-      }
-      const blk = await runStream(winBuf.subarray(filePos - winStart, filePos - winStart + cs), new DecompressionStream("gzip"));
-      filePos += cs;
-      if (have + blk.length > MAX_VBR_UNCOMP_BYTES) throw new Error("Oversized VBR header section");
-      if (have + blk.length > out.length) {
-        let cap = out.length * 2;
-        while (cap < have + blk.length) cap *= 2;
-        const grown = new Uint8Array(cap); grown.set(out.subarray(0, have)); out = grown;
-      }
-      out.set(blk, have); have += blk.length;
-
-      const odv = new DataView(out.buffer, 0, have);
-      if (pMetaEnd < 0 && have >= 12) {
-        if (out[0] !== 0x56 || out[1] !== 0x42 || out[2] !== 0x52 || out[3] !== 0x50) throw new Error("Bad VBRP magic");
-        formatVer = odv.getUint32(4, true); pMetaEnd = 12 + odv.getUint32(8, true);
-      }
-      if (!metaChecked && pMetaEnd >= 0 && have >= pMetaEnd) {
-        metaChecked = true;
-        const meta = new GodotVarReader(out, 8, have).readVar();
-        if (!meta || typeof meta !== "object" || !meta.online) return null;
-      }
-      if (pSlotsEnd < 0 && pMetaEnd >= 0 && have >= pMetaEnd + 4) pSlotsEnd = pMetaEnd + 4 + odv.getUint32(pMetaEnd, true);
-      if (targetLen < 0 && pSlotsEnd >= 0 && have >= pSlotsEnd + 4) targetLen = pSlotsEnd + 4 + odv.getUint32(pSlotsEnd, true);
-      if (targetLen >= 0 && have >= targetLen) break;
-    }
-
-    if (targetLen < 0 || have < targetLen) throw new Error("Incomplete VBRP section");
-    const meta = sanitizeJsonVal(new GodotVarReader(out, 8, have).readVar()) || {};
-    const vr = new GodotVarReader(out, pMetaEnd, have), rawSlots = vr.readVar(), rawEvents = vr.readVar();
-
-    const slots = (Array.isArray(rawSlots) ? rawSlots : []).filter(s => s && typeof s === "object").map(s => {
-      const cs = Object.create(null);
-      for (const k of Object.keys(s)) {
-        if (!UNSAFE_OBJ_KEYS.has(k) && k !== "cfg" && !FORBIDDEN_KEYS.has(k.toLowerCase())) cs[k] = sanitizeJsonVal(s[k]);
-      }
-      return cs;
-    });
-
-    const events = [];
-    for (const ev of Array.isArray(rawEvents) ? rawEvents : []) {
-      if (!ev || typeof ev !== "object" || ev.k == null) continue;
-      const kind = String(ev.k), et = round4(ev.t), dd = ev.d && typeof ev.d === "object" && !Array.isArray(ev.d) ? ev.d : null;
-      if (kind === "point") events.push(sanitizeJsonVal(ev));
-      else if (kind === "seat") {
-        const ce = { t: et, k: "seat" };
-        if (dd) {
-          const cd = Object.create(null);
-          for (const dk of Object.keys(dd)) {
-            if (!UNSAFE_OBJ_KEYS.has(dk) && dk !== "cfg" && !FORBIDDEN_KEYS.has(dk.toLowerCase())) cd[dk] = sanitizeJsonVal(dd[dk]);
-          }
-          ce.d = cd;
-        }
-        events.push(ce);
-      } else if (kind === "combo") {
-        const cd = {};
-        if (dd) { ["s", "n", "f"].forEach(k => { if (k in dd) cd[k] = sanitizeJsonVal(dd[k]); }); }
-        events.push({ t: et, k: "combo", d: cd });
-      } else if (kind === "burst") {
-        const cd = {};
-        if (dd) {
-          if ("s" in dd) cd.s = numVal(dd.s);
-          if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]); else if ("vy" in dd) cd.vy = numVal(dd.vy);
-        }
-        events.push({ t: et, k: "burst", d: cd });
-      } else if (PRESENCE_KINDS.has(kind)) events.push({ t: et, k: kind });
-      else if (kind === "float" && dd && String(dd.t || "") === "block broken!") {
-        const cd = { t: "block broken!" };
-        if ("s" in dd) cd.s = sanitizeJsonVal(dd.s);
-        events.push({ t: et, k: "float", d: cd });
-      } else if (kind === "sfx" && dd && PBP_SFX.has(String(dd.n || ""))) {
-        const sn = String(dd.n), cd = { n: sn };
-        if (sn === "spike" && "db" in dd) cd.db = numVal(dd.db);
-        events.push({ t: et, k: "sfx", d: cd });
-      }
-    }
-
-    const mtimeUtc = new Date(Number(file.lastModified || Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z");
-    return { file: file.name, mtime_utc: mtimeUtc, format_version: formatVer, meta, slots, events };
   }
 
   async function buildZipBytes(entries) {
@@ -590,22 +343,13 @@
     for (const item of profItems) await addProfileItem(item, false);
     for (const item of bakItems) await addProfileItem(item, true);
 
-    const vbrSummaries = [];
-    for (let i = 0; i < vbrItems.length; i++) {
-      counts.vbr_scanned++;
-      if (onProgress && (i === 0 || (i + 1) % 5 === 0 || i + 1 === vbrItems.length)) {
-        onProgress(`Reading replays (${i + 1}/${vbrItems.length})...`);
-      }
-      try {
-        const sum = await parseVbrFile(vbrItems[i].file);
-        if (!sum) counts.vbr_skipped_offline++;
-        else { vbrSummaries.push(sum); counts.vbr_online_saved++; }
-      } catch (e) {
-        counts.vbr_errors++;
-        errors.push(`vbr (${vbrItems[i].file.name}): ${e.message || e}`);
-      }
-    }
-    zipEntries.push({ name: "replays/vbr_replays.json", data: utf8Enc.encode(JSON.stringify(vbrSummaries)) });
+    const batch = await parseVbrBatch(vbrItems, onProgress);
+    counts.vbr_scanned = batch.scanned;
+    counts.vbr_online_saved = batch.onlineSaved;
+    counts.vbr_skipped_offline = batch.skippedOffline;
+    counts.vbr_errors = batch.errorCount;
+    for (const err of batch.errors) errors.push(err);
+    zipEntries.push({ name: "replays/vbr_replays.json", data: utf8Enc.encode("[" + batch.onlineJsons.join(",") + "]") });
 
     const { playerName, playerSid } = detectPlayerIdentity(primaryRoot ? [primaryRoot, ...fallbackRoots] : fallbackRoots);
     if (!STEAM_ID_RE.test(playerSid)) {
@@ -641,8 +385,10 @@
 
   if (typeof document === "undefined") {
     globalThis.__jvbUploadApi = {
-      buildBundleFromFiles, parseVbrFile, scrubProfileRoot, buildZipBytes, normalizeRelPath,
-      validateRawZipBytes, GodotVarReader, MATCH_KEEP_KEYS, PLAYER_KEEP_KEYS, RK_KEEP_KEYS
+      buildBundleFromFiles, parseVbrFile, parseVbrBatch, inflateGzipBlock, crc32,
+      createVbrInflateCore, createVbrParserCore,
+      scrubProfileRoot, buildZipBytes, normalizeRelPath, validateRawZipBytes, GodotVarReader,
+      MATCH_KEEP_KEYS, PLAYER_KEEP_KEYS, RK_KEEP_KEYS
     };
     return;
   }

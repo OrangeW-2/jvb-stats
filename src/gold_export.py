@@ -26,6 +26,8 @@ JS_FILES: tuple[str, ...] = (
     "app_roles.js",
     "app_extra.js",
     "app_views.js",
+    "app_vbr_inflate.js",
+    "app_vbr_parser.js",
     "app_upload.js",
     "app_simple.js",
     "app_about.js",
@@ -57,6 +59,7 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
 _CSP_SPLIT = (
     '<meta http-equiv="Content-Security-Policy" '
     'content="default-src \'none\'; script-src \'self\'; '
+    'worker-src \'self\' blob:; '
     'style-src \'self\' \'unsafe-inline\' https://fonts.googleapis.com; '
     'font-src https://fonts.gstatic.com; '
     'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
@@ -66,6 +69,7 @@ _CSP_SPLIT = (
 _CSP_INLINE = (
     '<meta http-equiv="Content-Security-Policy" '
     'content="default-src \'none\'; script-src \'unsafe-inline\'; '
+    'worker-src \'self\' blob:; '
     'style-src \'unsafe-inline\' https://fonts.googleapis.com; '
     'font-src https://fonts.gstatic.com; '
     'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
