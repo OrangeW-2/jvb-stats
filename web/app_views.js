@@ -424,7 +424,7 @@
   }, 150);
   profFilter.addEventListener("input", e => onProfFilter(e.target.value));
   profSelect.addEventListener("change", e => openPlayerProfile(Number(e.target.value)));
-  document.getElementById("chk-rolling").addEventListener("change", e => { state.rollingWin = e.target.checked; renderProfile(); });
+  bindStateCheck("chk-rolling", "rollingWin", () => renderProfile());
   const renderMatchupsRaf = rafThrottle(() => renderProfileMatchups(mmrPlayers[state.profileIdx]));
   document.getElementById("min-shared").addEventListener("input", e => {
     state.minShared = Number(e.target.value);

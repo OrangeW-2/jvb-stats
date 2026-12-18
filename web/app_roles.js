@@ -771,13 +771,11 @@
   const renderSpikerRaf = rafThrottle(renderSpikerTab);
   const renderSpikerSearch = debounce(() => { resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); }, 150);
   document.getElementById("r-k-m-slider").addEventListener("input", e => { state.rKM = Number(e.target.value); document.getElementById("r-k-m-val").textContent = state.rKM; renderSpikerRaf(); });
-  document.getElementById("r-k-primary-only").addEventListener("change", e => { state.rKPrimary = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
-  const kUnqEl = document.getElementById("r-k-show-unqual");
-  kUnqEl.checked = state.rKUnqual;
-  kUnqEl.addEventListener("change", e => { state.rKUnqual = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
-  document.getElementById("r-k-err-bars").addEventListener("change", e => { state.rKErr = e.target.checked; renderSpikerTab(); });
-  document.getElementById("r-k-dim-low").addEventListener("change", e => { state.rKDimLow = e.target.checked; renderSpikerTab(); });
-  document.getElementById("r-k-recent").addEventListener("change", e => { state.rKRecent = e.target.checked; resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
+  bindStateCheck("r-k-primary-only", "rKPrimary", () => { resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
+  bindStateCheck("r-k-show-unqual", "rKUnqual", () => { resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
+  bindStateCheck("r-k-err-bars", "rKErr", () => renderSpikerTab());
+  bindStateCheck("r-k-dim-low", "rKDimLow", () => renderSpikerTab());
+  bindStateCheck("r-k-recent", "rKRecent", () => { resetRoleTblLimit("r-spiker-tbl-body"); renderSpikerTab(); });
   document.getElementById("r-k-search").addEventListener("input", e => { state.rKSearch = e.target.value; renderSpikerSearch(); });
   const setSpkMode = mode => {
     state.rKMode = mode;
@@ -794,24 +792,20 @@
   document.getElementById("r-spk-mode-arch").addEventListener("click", () => setSpkMode("arch"));
 
   const renderSetterSearch = debounce(() => { resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); }, 150);
-  document.getElementById("r-s-primary-only").addEventListener("change", e => { state.rSPrimary = e.target.checked; resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
-  const sUnqEl = document.getElementById("r-s-show-unqual");
-  sUnqEl.checked = state.rSUnqual;
-  sUnqEl.addEventListener("change", e => { state.rSUnqual = e.target.checked; resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
-  document.getElementById("r-s-err-bars").addEventListener("change", e => { state.rSErr = e.target.checked; renderSetterTab(); });
-  document.getElementById("r-s-dim-low").addEventListener("change", e => { state.rSDimLow = e.target.checked; renderSetterTab(); });
+  bindStateCheck("r-s-primary-only", "rSPrimary", () => { resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
+  bindStateCheck("r-s-show-unqual", "rSUnqual", () => { resetRoleTblLimit("r-setter-tbl-body"); renderSetterTab(); });
+  bindStateCheck("r-s-err-bars", "rSErr", () => renderSetterTab());
+  bindStateCheck("r-s-dim-low", "rSDimLow", () => renderSetterTab());
   document.getElementById("r-s-search").addEventListener("input", e => { state.rSSearch = e.target.value; renderSetterSearch(); });
 
   const renderLiberoRaf = rafThrottle(renderLiberoTab);
   const renderLiberoSearch = debounce(() => { resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); }, 150);
   document.getElementById("r-l-m-slider").addEventListener("input", e => { state.rLM = Number(e.target.value); document.getElementById("r-l-m-val").textContent = state.rLM; renderLiberoRaf(); });
-  document.getElementById("r-l-primary-only").addEventListener("change", e => { state.rLPrimary = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
-  const lUnqEl = document.getElementById("r-l-show-unqual");
-  lUnqEl.checked = state.rLUnqual;
-  lUnqEl.addEventListener("change", e => { state.rLUnqual = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
-  document.getElementById("r-l-err-bars").addEventListener("change", e => { state.rLErr = e.target.checked; renderLiberoTab(); });
-  document.getElementById("r-l-dim-low").addEventListener("change", e => { state.rLDimLow = e.target.checked; renderLiberoTab(); });
-  document.getElementById("r-l-recent").addEventListener("change", e => { state.rLRecent = e.target.checked; resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
+  bindStateCheck("r-l-primary-only", "rLPrimary", () => { resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
+  bindStateCheck("r-l-show-unqual", "rLUnqual", () => { resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
+  bindStateCheck("r-l-err-bars", "rLErr", () => renderLiberoTab());
+  bindStateCheck("r-l-dim-low", "rLDimLow", () => renderLiberoTab());
+  bindStateCheck("r-l-recent", "rLRecent", () => { resetRoleTblLimit("r-libero-tbl-body"); renderLiberoTab(); });
   document.getElementById("r-l-search").addEventListener("input", e => { state.rLSearch = e.target.value; renderLiberoSearch(); });
   const setLibMode = mode => {
     state.rLMode = mode;

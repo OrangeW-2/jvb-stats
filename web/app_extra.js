@@ -361,12 +361,10 @@
     document.getElementById("r-spec-m-val").textContent = v;
     renderSpecRaf();
   });
-  const specUnqEl = document.getElementById("r-spec-show-unqual");
-  specUnqEl.checked = state.specUnqual;
-  specUnqEl.addEventListener("change", e => { state.specUnqual = e.target.checked; resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
-  document.getElementById("r-spec-err-bars").addEventListener("change", e => { state.specErr = e.target.checked; renderSpecialistsTab(); });
-  document.getElementById("r-spec-dim-low").addEventListener("change", e => { state.specDimLow = e.target.checked; renderSpecialistsTab(); });
-  document.getElementById("r-spec-recent").addEventListener("change", e => { state.specRecent = e.target.checked; resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
+  bindStateCheck("r-spec-show-unqual", "specUnqual", () => { resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
+  bindStateCheck("r-spec-err-bars", "specErr", () => renderSpecialistsTab());
+  bindStateCheck("r-spec-dim-low", "specDimLow", () => renderSpecialistsTab());
+  bindStateCheck("r-spec-recent", "specRecent", () => { resetRoleTblLimit("r-spec-tbl-body"); renderSpecialistsTab(); });
   document.getElementById("r-spec-search").addEventListener("input", e => { state.specSearch = e.target.value; renderSpecSearch(); });
 
   function renderProfileRoleDossier(pl) {

@@ -244,3 +244,21 @@
     el.style.left = left + "px";
     el.style.top = top + "px";
   }
+
+  // Keep checkboxes synced with JS state on initial load and bfcache/soft-reload restoration.
+  const _boundChecks = [];
+  function bindStateCheck(id, stateKey, onChange) {
+    const el = document.getElementById(id);
+    if (!el) return null;
+    el.checked = Boolean(state[stateKey]);
+    _boundChecks.push([el, stateKey]);
+    el.addEventListener("change", e => {
+      state[stateKey] = e.target.checked;
+      onChange(e.target.checked);
+    });
+    return el;
+  }
+  window.addEventListener("pageshow", e => {
+    if (!e.persisted) return;
+    for (const [el, stateKey] of _boundChecks) el.checked = Boolean(state[stateKey]);
+  });
