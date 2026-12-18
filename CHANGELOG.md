@@ -1,15 +1,16 @@
 # What's New
 
-## 2026-12-18 — Fairer Overall Rankings & Profile Pinning
+## 2026-12-18 — Ranked Stats, Badges, Block Credit & Pinning
 
 ![Pin your player profile and see your stats move between updates](changelog-demo.png)
 
 - **Fairer Overall Impact (VPM):** Overall Impact now automatically picks the best balance between opponent-adjusted team results and individual play scores each update, so strong players who face tougher lobbies stop getting dragged down.
-- **Pin your profile:** Save your own player card (or a friend's) right in your browser so it is always one click away. No account or sign-in needed.
-- **See your movement:** Whenever the rankings refresh, pinned profiles show quick up/down arrows so you can tell if your rating and rank climbed or slipped.
-- **Faster replay uploads:** Uploading big folders of game replays now runs much faster inside your browser without freezing the page.
-- **Clearer role pages:** Setter tables now show how often surprise setter attacks (tips and dumps) win the point, and blocking stats stay focused on spikers and blockers where they belong.
-- **Community links:** Jump straight into the Just Volleyball Stats Discord from the About page or footer to share feedback or get upload help.
+- **Ranked-only leaderboards & player stats:** Switch the Home top-players toggle or a Player Card to **ranked** to see ranked win rate, skill rating, and impact scores built strictly from ranked matches. (Ranked samples are smaller, so expect bigger swings.)
+- **New rank badges & cleaner cards:** Player Cards now display simplified custom badge icons for every tier from Novice through National. Placeholder initials avatars are gone from Player Cards, Duos, and pinned cards.
+- **More accurate block credit:** Standard game replays now recognize which player made each block or deflection, unlocking far more blocking stats across the site.
+- **Pin your profile (24-hour view):** Save your player card (or a friend's) in your browser for one-click access with no sign-in needed. Pinned cards now default to your combined movement over the past 24 hours.
+- **Faster uploads & mobile fix:** Uploading big folders of replays runs much faster in your browser without freezing the page, and Player Card buttons now fit cleanly on narrow phone screens.
+- **Clearer role pages & community links:** Setter tables now show how often surprise setter attacks (tips and dumps) win the point, blocking stats stay focused on spikers and blockers, and you can jump into the Discord from the About page or footer.
 
 ## 2026-12-13 — Simpler Role Pages
 

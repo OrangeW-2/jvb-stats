@@ -354,7 +354,6 @@
     el.innerHTML = `
       <div class="s-pin-top">
         <div class="s-pin-ident">
-          <div class="s-pin-avatar">${esc(playerInitials(target.name))}</div>
           <div>
             <div class="s-pin-name-row"><span class="pin-star" aria-hidden="true">★</span><strong>${esc(target.name)}</strong><span class="muted tabnum">${esc(target.id)}</span></div>
             <div class="muted tabnum s-pin-sub">${esc(headlineSub)}</div>

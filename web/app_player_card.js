@@ -30,30 +30,27 @@
   }
 
   const OFFICIAL_RANK_TIERS = [
-    { name: "Novice", color: "#64748b", text: "#ffffff" },
-    { name: "Rookie", color: "#b45309", text: "#ffffff" },
-    { name: "Amateur", color: "#22c55e", text: "#111827" },
-    { name: "Semi-Pro", color: "#0ea5e9", text: "#ffffff" },
-    { name: "Pro", color: "#2563eb", text: "#ffffff" },
-    { name: "All-Star", color: "#9333ea", text: "#ffffff" }
+    { name: "Novice", slug: "novice" },
+    { name: "Rookie", slug: "rookie" },
+    { name: "Amateur", slug: "amateur" },
+    { name: "Semi-Pro", slug: "semi-pro" },
+    { name: "Pro", slug: "pro" },
+    { name: "All-Star", slug: "all-star" }
   ];
 
   function decodeOfficialRank(rk) {
     if (rk === null || rk === undefined || rk < 0) return null;
     if (rk >= 18) {
-      return { rk: 18, name: "National", div: "", glyph: "★", label: "National", color: "#ffd426", text: "#111827" };
+      return { rk: 18, tier: 6, name: "National", slug: "national", div: "", label: "National" };
     }
-    const tier = OFFICIAL_RANK_TIERS[Math.floor(rk / 3)] || OFFICIAL_RANK_TIERS[0];
+    const tierIdx = Math.floor(rk / 3);
+    const tier = OFFICIAL_RANK_TIERS[tierIdx] || OFFICIAL_RANK_TIERS[0];
     const div = String(3 - (rk % 3));
-    return { rk, name: tier.name, div, glyph: div, label: `${tier.name} ${div}`, color: tier.color, text: tier.text };
+    return { rk, tier: tierIdx, name: tier.name, slug: tier.slug, div, label: `${tier.name} ${div}` };
   }
 
-  function pcRankEmblemSvg(rankInfo, size = 36) {
-    return `<svg width="${size}" height="${size}" viewBox="0 0 40 40" fill="none" aria-hidden="true" style="flex-shrink:0;filter:drop-shadow(0 2px 4px rgba(17,24,39,0.22));">
-      <path d="M20 3L34 9.5V20.5C34 28.5 27.9 34.4 20 37C12.1 34.4 6 28.5 6 20.5V9.5L20 3Z" fill="${rankInfo.color}" stroke="#111827" stroke-width="2.2" stroke-linejoin="round"/>
-      <path d="M20 7.2L30 11.8V20.2C30 26.2 25.5 30.7 20 32.8C14.5 30.7 10 26.2 10 20.2V11.8L20 7.2Z" fill="#ffffff" fill-opacity="0.18"/>
-      <text x="20" y="25.5" text-anchor="middle" fill="${rankInfo.text}" font-family="Fredoka,sans-serif" font-size="14" font-weight="800">${esc(rankInfo.glyph)}</text>
-    </svg>`;
+  function pcRankEmblemImg(rankInfo, size = 44) {
+    return `<img class="pc-rank-badge" src="ranks/${esc(rankInfo.slug)}.svg" alt="${esc(rankInfo.name)}" width="${size}" height="${size}" decoding="async">`;
   }
 
   function getMatchPerfFor(pl, matchIdx) {
@@ -274,7 +271,6 @@
     document.getElementById("pc-hero").innerHTML = `
       ${VB_WATERMARK_SVG}
       <div class="pc-hero-left">
-        <div class="pc-avatar">${esc(playerInitials(pbp.name))}</div>
         <div class="pc-identity">
           <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2><span class="muted tabnum" style="font-weight:600;">${esc(pbp.id)}</span>${roleTagsHtml(badges)}</div>
           <div class="pc-tier-row"><div><div class="pc-tier-name">Play-by-Play Profile</div><div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} of ${qualPlayers.length} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies · ${pbp.touches.toLocaleString()} touches</div></div></div>
@@ -358,13 +354,12 @@
       ? { lbl: "vpm impact", val: fmt(pbp.vpm, 1, true), cls: pbp.vpm >= 0 ? "pos" : "neg", sub: `O ${fmt(pbp.o_vpm, 1, true)} / D ${fmt(pbp.d_vpm, 1, true)}` }
       : { lbl: "win rate", val: `${Math.round(pl.win_pct)}%`, cls: pl.win_pct >= 50 ? "pos" : "neg", sub: `${pl.w}W - ${pl.l}L (${pl.gp}g)` };
     const heroRankBlock = rankInfo
-      ? `<div class="pc-tier-row">${pcRankEmblemSvg(rankInfo, 36)}<div><div class="pc-tier-name">${esc(rankInfo.label)} <span class="pc-tier-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()} mmr</span></div><div class="pc-tier-sub tabnum">official rank · #${pl.rank} of ${mmrPlayers.length}${vpmRank ? ` · #${vpmRank} vpm` : ""} · ${pl.gp} games</div></div></div>`
+      ? `<div class="pc-tier-row">${pcRankEmblemImg(rankInfo, 44)}<div><div class="pc-tier-name">${esc(rankInfo.label)} <span class="pc-tier-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()} mmr</span></div><div class="pc-tier-sub tabnum">official rank · #${pl.rank} of ${mmrPlayers.length}${vpmRank ? ` · #${vpmRank} vpm` : ""} · ${pl.gp} games</div></div></div>`
       : `<div class="pc-tier-row"><div><div class="pc-tier-name tabnum">${Math.round(pl.bt_mmr).toLocaleString()} mmr</div><div class="pc-tier-sub tabnum">#${pl.rank} of ${mmrPlayers.length}${vpmRank ? ` · #${vpmRank} vpm` : ""} · ${pl.gp} games</div></div></div>`;
 
     document.getElementById("pc-hero").innerHTML = `
       ${VB_WATERMARK_SVG}
       <div class="pc-hero-left">
-        <div class="pc-avatar">${esc(playerInitials(pl.name))}</div>
         <div class="pc-identity">
           <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2><span class="muted tabnum" style="font-weight:600;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</div>
           ${heroRankBlock}
@@ -603,7 +598,6 @@
             const w = isOpp ? x.vw : x.ww, l = isOpp ? x.vl : x.wl, tot = w + l, pct = Math.round(100 * w / tot);
             return `<button type="button" class="s-row" data-open-mmr="${x.idx}">
               <div class="s-row-left">
-                <div class="s-avatar" style="width:32px;height:32px;border-radius:10px;font-size:0.78rem;box-shadow:none;">${esc(playerInitials(x.name))}</div>
                 <div class="s-row-main"><span class="s-row-title">${esc(x.name)}</span><span class="s-row-sub">${tot} games ${isOpp ? "against" : "together"} · ${Math.round(x.bt_mmr)} mmr</span></div>
               </div>
               <div class="s-row-right">

@@ -162,16 +162,6 @@
 
   const VB_WATERMARK_SVG = `<svg class="vb-watermark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ffffff" stroke-width="1.6" /><path stroke="#ffffff" stroke-width="1.4" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" /></svg>`;
 
-  function playerInitials(name) {
-    const clean = String(name || "").replace(/[^A-Za-z0-9 ]+/g, " ").trim();
-    const parts = clean.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    const s = parts[0] || String(name || "?");
-    const caps = s.match(/[A-Z]/g);
-    if (caps && caps.length >= 2) return (caps[0] + caps[1]).toUpperCase();
-    return s.slice(0, 2).toUpperCase();
-  }
-
   function rankBadgeHtml(rk) {
     return `<span class="s-rank-badge ${rk === 1 ? "is-r1" : (rk <= 3 ? "is-top" : "")}">${rk}</span>`;
   }

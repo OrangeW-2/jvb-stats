@@ -39,6 +39,16 @@ JS_FILES: tuple[str, ...] = (
     "app_changelog.js",
 )
 
+RANK_BADGE_ASSETS: tuple[str, ...] = (
+    "ranks/novice.svg",
+    "ranks/rookie.svg",
+    "ranks/amateur.svg",
+    "ranks/semi-pro.svg",
+    "ranks/pro.svg",
+    "ranks/all-star.svg",
+    "ranks/national.svg",
+)
+
 STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "favicon.svg",
     "og-image.png",
@@ -48,6 +58,7 @@ STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "manifest.webmanifest",
     "CHANGELOG.md",
     "changelog-demo.png",
+    *RANK_BADGE_ASSETS,
 )
 
 SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
@@ -314,6 +325,7 @@ def _swap_dir(staged_dir: pathlib.Path, target_dir: pathlib.Path, backup_dir: pa
 
 def _copy_if_distinct(src: pathlib.Path, dst: pathlib.Path) -> None:
     if src.is_file() and src.resolve() != dst.resolve():
+        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
 
 
@@ -412,7 +424,7 @@ def export_site(
     if not split:
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
-        for asset in ("CHANGELOG.md", "changelog-demo.png"):
+        for asset in ("CHANGELOG.md", "changelog-demo.png", *RANK_BADGE_ASSETS):
             _copy_if_distinct(root_dir / asset, out_dir / asset)
         inline_bundle = {k: v for k, v in bundle.items() if not k.startswith("_")}
         inline_meta = dict(bundle["meta"])
