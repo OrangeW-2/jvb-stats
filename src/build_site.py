@@ -316,6 +316,27 @@ def build_site(
             [r["name"], r["sid4"], r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["bt_se"], official_ranks.get(r["key"])]
             for r in mmr_objs
         ]
+        ranked_matches = [m for m in matches if m.kind == "ranked"]
+        ranked_mmr_players: list[list] = []
+        ranked_date_min = ""
+        if ranked_matches:
+            rk_keys = sorted({p for m in ranked_matches for p in (m.team_a + m.team_b)})
+            rk_elo = compute_elo(ranked_matches, k_factor=32.0)
+            rk_bt, rk_se = compute_bradley_terry(ranked_matches, rk_keys, lam=0.5)
+            rk_gp, rk_w, rk_l = Counter(), Counter(), Counter()
+            for m in ranked_matches:
+                wt = set(m.team_a if m.winner == "A" else m.team_b)
+                for p in set(m.team_a + m.team_b):
+                    rk_gp[p] += 1
+                    (rk_w if p in wt else rk_l)[p] += 1
+            for p in rk_keys:
+                if p != CPU_KEY and p in mmr_key_to_idx:
+                    ranked_mmr_players.append([
+                        mmr_key_to_idx[p], round(rk_bt[p], 1), round(rk_elo[p], 1),
+                        rk_gp[p], rk_w[p], rk_l[p], round(rk_se.get(p, 0.0), 1),
+                    ])
+            ranked_mmr_players.sort(key=lambda r: (-r[1], -r[3], mmr_objs[r[0]]["name"].lower()))
+            ranked_date_min = dt.datetime.fromtimestamp(sanitize.validate_timestamp(ranked_matches[0].ts, allow_zero=True), tz=dt.timezone.utc).strftime("%Y-%m-%d")
         compact_matches = [
             [
                 dt.datetime.fromtimestamp(sanitize.validate_timestamp(m.ts, allow_zero=True), tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M"),
@@ -425,6 +446,7 @@ def build_site(
             "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
             "mmr_matches": len(matches), "mmr_players": len(mmr_players),
+            "ranked_matches": len(ranked_matches), "ranked_date_min": ranked_date_min,
             "pbp_rallies": len(rallies),
             "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
             "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
@@ -434,7 +456,7 @@ def build_site(
             "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
             **hist_meta,
         },
-        "mmr_players": mmr_players, "matches": compact_matches, "pbp_players": pbp_players,
+        "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players, "matches": compact_matches, "pbp_players": pbp_players,
         "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
         "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
         "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,

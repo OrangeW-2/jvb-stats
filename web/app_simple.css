@@ -566,7 +566,7 @@
     .pc-subnav-left { flex: 0 1 240px; min-width: 170px; }
     .pc-subnav-left select { width: 100%; }
     .pc-subtabs { display: inline-flex; flex-wrap: wrap; }
-    .pc-subnav-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .pc-subnav-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 
     /* 2-Column Split (Matches Left + Overview Sidebar Right) */
     .pc-split { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
@@ -660,6 +660,7 @@
       .pc-avatar { width: 52px; height: 52px; font-size: 1.25rem; }
       .pc-name { font-size: 1.3rem; }
       .pc-subnav-left { flex: 1 1 100%; }
+      .pc-subnav-actions { flex: 1 1 100%; }
       .pc-match-stat { white-space: normal; }
     }
 

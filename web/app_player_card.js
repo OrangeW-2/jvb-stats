@@ -235,9 +235,9 @@
     }).join("");
   }
 
-  function pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, isRecent) {
+  function pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, scopeLabel) {
     const kvRows = items => items.map(([k, v, cls, tip]) => `<div class="pc-kv"${tip ? ` title="${esc(tip)}"` : ""}><span>${esc(k)}</span><b class="tabnum ${cls || ""}">${esc(v)}</b></div>`).join("");
-    const matchesBlock = matchCardRows ? `<div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">${isRecent ? `matches (last ${matchCardRows.n})` : "matches"}</div>${kvRows(matchCardRows.rows)}</div>` : "";
+    const matchesBlock = matchCardRows ? `<div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">${esc(scopeLabel || "matches")}</div>${kvRows(matchCardRows.rows)}</div>` : "";
     const defSpan = matchCardRows ? "" : ' style="grid-column:1 / -1;"';
     return `<div class="pc-stat-grid">
       ${matchesBlock}
@@ -307,7 +307,7 @@
             <div class="pc-ov-tile"><span class="pc-stat-lbl">usage</span><span class="pc-ov-val tabnum">${fmt(pbp.usage, 2)}</span><span class="pc-stat-sub tabnum">touches / R</span></div>
           </div>
           <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Click to inspect full role breakdown" data-pc-jump="roles">${pcRadarSvg(null, pbp, skills)}</div>
-          ${pcSideStatCardsHtml(sp, st, lb, br, null, false)}
+          ${pcSideStatCardsHtml(sp, st, lb, br, null, "")}
         </aside>
       </div>`;
       bindPcRadarJump(bodyEl);
@@ -408,8 +408,11 @@
       if (state.pcPage < 1) state.pcPage = 1;
       const pageItems = filtered.slice((state.pcPage - 1) * PC_PAGE_SIZE, state.pcPage * PC_PAGE_SIZE);
 
+      if (state.pcOvScope === "ranked" && !rankedCount) state.pcOvScope = "all";
       const isRecent = state.pcOvScope === "recent";
-      const ovGames = isRecent ? pl.timeline.slice(-20) : pl.timeline;
+      const isRankedScope = state.pcOvScope === "ranked";
+      const isScoped = isRecent || isRankedScope;
+      const ovGames = isRecent ? pl.timeline.slice(-20) : (isRankedScope ? pl.timeline.filter(g => g.ranked) : pl.timeline);
       const ovW = ovGames.filter(g => g.won).length;
       const ovL = ovGames.length - ovW;
       const ovPct = ovGames.length ? (100 * ovW / ovGames.length) : 0;
@@ -469,17 +472,26 @@
       const peakEloTip = "Highest chronological match Elo reached (distinct from global Bradley-Terry MMR)";
       const tile2Html = avgOvEpa !== null
         ? `<div class="pc-ov-tile" title="Average Expected Points Added per recorded match in selected scope"><span class="pc-stat-lbl">match epa</span><span class="pc-ov-val tabnum ${avgOvEpa >= 0 ? "pos" : "neg"}">${fmt(avgOvEpa, 2, true)}</span><span class="pc-stat-sub tabnum">${ovEpas.length}g PBP avg</span></div>`
-        : `<div class="pc-ov-tile" title="Net chronological Elo change over selected matches"><span class="pc-stat-lbl">elo delta</span><span class="pc-ov-val tabnum ${ovDelta >= 0 ? "pos" : "neg"}">${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}</span><span class="pc-stat-sub tabnum">${isRecent ? `last ${ovGames.length}g` : "career net"}</span></div>`;
+        : `<div class="pc-ov-tile" title="Net chronological Elo change over selected matches"><span class="pc-stat-lbl">elo delta</span><span class="pc-ov-val tabnum ${ovDelta >= 0 ? "pos" : "neg"}">${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}</span><span class="pc-stat-sub tabnum">${isRecent ? `last ${ovGames.length}g` : (isRankedScope ? "ranked net" : "career net")}</span></div>`;
       const tile3Html = pbp && pbp.qualified
         ? `<div class="pc-ov-tile" title="Offensive and Defensive Volleyball Plus-Minus per 100 rallies"><span class="pc-stat-lbl">o / d vpm</span><span class="pc-ov-val tabnum" style="font-size:0.98rem;"><span class="${pbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.o_vpm, 1, true)}</span> / <span class="${pbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.d_vpm, 1, true)}</span></span><span class="pc-stat-sub tabnum">${pbp.rallies.toLocaleString()}R · ±${fmt(pbp.vpm_se ?? 0, 1)}</span></div>`
         : `<div class="pc-ov-tile" title="${esc(peakEloTip)}"><span class="pc-stat-lbl">peak elo</span><span class="pc-ov-val tabnum">${Math.round(pl.peak_elo).toLocaleString()}</span><span class="pc-stat-sub tabnum">low ${Math.round(pl.low_elo).toLocaleString()}</span></div>`;
-      const matchCardRows = isRecent ? {
+      const ovScopeLabel = isRecent ? `matches (last ${ovGames.length})` : (isRankedScope ? "matches (ranked)" : "matches");
+      const matchCardRows = isScoped ? {
         n: ovGames.length,
-        rows: [["matches", String(ovGames.length)], ["ranked", ovRanked ? String(ovRanked) : "-"], ["net elo", `${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}`, ovDelta >= 0 ? "pos" : "neg"], ["best streak", `${ovBestStreak}W`, ovBestStreak >= 5 ? "pos" : ""]]
+        rows: [
+          ["matches", String(ovGames.length)],
+          isRankedScope ? ["of total", String(pl.gp)] : ["ranked", ovRanked ? String(ovRanked) : "-"],
+          ["net elo", `${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}`, ovDelta >= 0 ? "pos" : "neg"],
+          ["best streak", `${ovBestStreak}W`, ovBestStreak >= 5 ? "pos" : ""],
+        ]
       } : {
         n: pl.gp,
         rows: [["total matches", String(pl.gp)], ["ranked games", rankedCount ? String(rankedCount) : "-"], ["peak elo", Math.round(pl.peak_elo).toLocaleString(), "", peakEloTip], ["best streak", `${pl.longest_win}W`, pl.longest_win >= 5 ? "pos" : ""]]
       };
+      const ovScopeOpts = rankedCount > 0
+        ? [["all", "all"], ["ranked", "ranked"], ["recent", "last 20"]]
+        : [["all", "all"], ["recent", "last 20"]];
 
       bodyEl.innerHTML = `<div class="pc-split">
         <div class="panel pc-matches-panel">
@@ -496,8 +508,7 @@
           <div class="between">
             <h3>overview</h3>
             <div class="seg-control" role="group" aria-label="Overview scope">
-              <button type="button" class="seg-btn ${state.pcOvScope === "all" ? "is-active" : ""}" aria-pressed="${state.pcOvScope === "all" ? "true" : "false"}" data-pc-scope="all">all</button>
-              <button type="button" class="seg-btn ${state.pcOvScope === "recent" ? "is-active" : ""}" aria-pressed="${state.pcOvScope === "recent" ? "true" : "false"}" data-pc-scope="recent">last 20</button>
+              ${ovScopeOpts.map(([val, lbl]) => `<button type="button" class="seg-btn ${state.pcOvScope === val ? "is-active" : ""}" aria-pressed="${state.pcOvScope === val ? "true" : "false"}" data-pc-scope="${val}">${lbl}</button>`).join("")}
             </div>
           </div>
           <div class="pc-ov-kpis">
@@ -505,8 +516,8 @@
             ${tile2Html}${tile3Html}
           </div>
           <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Click to inspect full role breakdown" data-pc-jump="roles">${pcRadarSvg(pl, pbp, skills)}</div>
-          ${isRecent ? `<span class="muted" style="font-size:0.74rem;">Offense, setting, and defense below reflect career averages (all matches).</span>` : ""}
-          ${pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, isRecent)}
+          ${isScoped ? `<span class="muted" style="font-size:0.74rem;">Offense, setting, and defense below reflect career averages (all matches).</span>` : ""}
+          ${pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, ovScopeLabel)}
         </aside>
       </div>`;
 

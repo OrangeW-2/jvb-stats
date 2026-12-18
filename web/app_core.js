@@ -33,6 +33,17 @@
     peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
     timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
   }));
+  const rankedMmrPlayers = Array.isArray(SITE_DATA.ranked_mmr_players)
+    ? SITE_DATA.ranked_mmr_players.map(r => {
+        const base = mmrPlayers[r[0]];
+        if (!base) return null;
+        return {
+          idx: r[0], name: base.name, id: base.id, bt_mmr: r[1], elo_mmr: r[2],
+          gp: r[3], w: r[4], l: r[5], bt_se: r[6] ?? null,
+          win_pct: r[3] ? (100 * r[4] / r[3]) : 0, cur_streak: 0,
+        };
+      }).filter(Boolean)
+    : [];
 
   function computeAllPlayerMatchStats() {
     const eloByIdx = new Float64Array(mmrPlayers.length);

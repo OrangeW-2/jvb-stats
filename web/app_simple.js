@@ -405,11 +405,19 @@
       }
     });
 
+    const hasRk = rankedMmrPlayers.length > 0;
+    if (!hasRk && state.simpleLbMode === "ranked") state.simpleLbMode = "mmr";
     const btnImp = document.getElementById("s-lb-impact-btn");
     const btnMmr = document.getElementById("s-lb-mmr-btn");
+    const btnRk = document.getElementById("s-lb-ranked-btn");
     const isImp = state.simpleLbMode === "impact";
+    const isRk = hasRk && state.simpleLbMode === "ranked";
     btnImp.classList.toggle("is-active", isImp); btnImp.setAttribute("aria-pressed", String(isImp));
-    btnMmr.classList.toggle("is-active", !isImp); btnMmr.setAttribute("aria-pressed", String(!isImp));
+    btnMmr.classList.toggle("is-active", !isImp && !isRk); btnMmr.setAttribute("aria-pressed", String(!isImp && !isRk));
+    if (btnRk) {
+      btnRk.classList.toggle("hidden", !hasRk);
+      btnRk.classList.toggle("is-active", isRk); btnRk.setAttribute("aria-pressed", String(isRk));
+    }
 
     const noteEl = document.getElementById("s-lb-note");
     const lbList = document.getElementById("s-lb-list");
@@ -467,13 +475,21 @@
         else openSimplePbpPlayer(pidx);
       }));
     } else {
-      const dups = dupNameSet(mmrPlayers);
-      noteEl.textContent = `Ranked by Skill Rating across all ${mmrPlayers.length} online players`;
+      const rkMinGp = rankedMmrPlayers.filter(m => m.gp >= 5);
+      const rkPool = rkMinGp.length >= 15 ? rkMinGp : rankedMmrPlayers;
+      const pool = isRk ? rkPool : mmrPlayers;
+      lbTotal = pool.length;
+      const vals = isRk ? pool.map(m => m.bt_mmr).sort((a, b) => a - b) : sMmrVals;
+      const dups = dupNameSet(pool);
+      const rkSince = SITE_DATA.meta.ranked_date_min ? ` since ${SITE_DATA.meta.ranked_date_min}` : "";
+      noteEl.textContent = isRk
+        ? `Ranked Skill Rating${rkMinGp.length >= 15 ? " (min 5 games" : " (all"}${rkSince} · ${Number(SITE_DATA.meta.ranked_matches || 0).toLocaleString()} matches)`
+        : `Ranked by Skill Rating across all ${mmrPlayers.length} online players`;
       lbList.classList.remove("has-grid-head");
-      lbList.innerHTML = mmrPlayers.slice(0, state.simpleLbLimit).map((m, idx) => {
-        const pct = sPct(m.bt_mmr, sMmrVals);
+      lbList.innerHTML = pool.slice(0, state.simpleLbLimit).map((m, idx) => {
+        const pct = sPct(m.bt_mmr, vals);
         const badges = getTop3RoleBadges(pKey(m.name, m.id));
-        const streakTxt = Math.abs(m.cur_streak) >= 2 ? ` · ${fmtStreak(m.cur_streak)} streak` : "";
+        const streakTxt = !isRk && Math.abs(m.cur_streak) >= 2 ? ` · ${fmtStreak(m.cur_streak)} streak` : "";
         return `<button type="button" class="s-row" data-midx="${m.idx}" title="Open ${esc(m.name)}'s Player Card">
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
@@ -488,7 +504,10 @@
           </div>
         </button>`;
       }).join("");
-      lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => openSimplePlayer(Number(btn.dataset.midx))));
+      lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => {
+        if (isRk) state.pcOvScope = "ranked";
+        openSimplePlayer(Number(btn.dataset.midx));
+      }));
     }
     const shownN = Math.min(lbTotal, state.simpleLbLimit);
     moreWrap.innerHTML = lbTotal > 15
@@ -919,6 +938,8 @@
   document.querySelectorAll("#nav-tabs-simple .tab-btn").forEach(btn => btn.addEventListener("click", () => switchSimpleTab(btn.dataset.simpleTab)));
   document.getElementById("s-lb-impact-btn").addEventListener("click", () => { state.simpleLbMode = "impact"; state.simpleLbLimit = 15; renderSimpleHome(); });
   document.getElementById("s-lb-mmr-btn").addEventListener("click", () => { state.simpleLbMode = "mmr"; state.simpleLbLimit = 15; renderSimpleHome(); });
+  const sLbRkBtn = document.getElementById("s-lb-ranked-btn");
+  if (sLbRkBtn) sLbRkBtn.addEventListener("click", () => { state.simpleLbMode = "ranked"; state.simpleLbLimit = 15; renderSimpleHome(); });
   document.getElementById("s-player-select").addEventListener("change", e => { const v = Number(e.target.value); if (v >= 0) openSimplePlayer(v, { replaceUrl: true }); });
   document.getElementById("s-player-cmp-btn").addEventListener("click", () => {
     if (state.simplePbpOnlyIdx >= 0) {
