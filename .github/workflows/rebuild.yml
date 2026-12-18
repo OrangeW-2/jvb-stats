@@ -75,7 +75,42 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python src/r2_sync.py validate-inbox --staging-dir _r2_staging
+        run: |
+          python src/r2_sync.py validate-inbox --staging-dir _r2_staging
+          python - <<'PY'
+          import json, pathlib, sys, zipfile
+          sys.path.insert(0, "src")
+          import r2_sync, sanitize
+          staging = pathlib.Path("_r2_staging")
+          pending = json.loads((staging / ".pending_inbox.json").read_text(encoding="utf-8"))
+          staged = pending.get("staged") or {}
+          keys = pending.get("validated_keys")
+          if keys is None:
+              keys = pending.get("keys") or []
+          uploaders = []
+          for k in keys:
+              fname = staged.get(k)
+              zp = (staging / fname) if fname else None
+              if zp is None or not zp.is_file():
+                  print(f"WARN: missing staged zip for validated key {k!r}: {fname!r}", file=sys.stderr)
+                  uploaders.append({"name": "unknown", "sid4": ""})
+                  continue
+              try:
+                  with zipfile.ZipFile(zp, "r") as zf:
+                      man_nm = r2_sync.find_zip_member(zf, "manifest.json")
+                      if man_nm is None:
+                          print(f"WARN: missing manifest.json in {zp}", file=sys.stderr)
+                          uploaders.append({"name": "unknown", "sid4": ""})
+                          continue
+                      man = sanitize.loads_strict_json(r2_sync.read_zip_member_limited(zf, man_nm, 262144))
+                  nm = str(man.get("player_name") or "").strip() or "unknown"
+                  sid = str(man.get("player_sid") or "").strip()
+                  uploaders.append({"name": nm, "sid4": f"…{sid[-4:]}" if len(sid) >= 4 else ""})
+              except Exception as exc:
+                  print(f"WARN: failed reading manifest from {zp}: {exc}", file=sys.stderr)
+                  uploaders.append({"name": "unknown", "sid4": ""})
+          (staging / ".build_uploaders.json").write_text(json.dumps(uploaders), encoding="utf-8")
+          PY
 
       - name: Build site
         if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
@@ -107,14 +142,33 @@ jobs:
 
       - name: Write build summary
         if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
         run: |
           python - <<'PY'
           import json, os, pathlib
+          from collections import Counter
+          def safe_md(val: str) -> str:
+              return "".join(ch if (ch >= " " and ch != "`") else " " for ch in str(val)).strip()[:80]
           summary = json.loads(pathlib.Path("_site/data/summary.json").read_text(encoding="utf-8"))
           meta = summary.get("meta") or {}
           site_bytes = sum(p.stat().st_size for p in pathlib.Path("_site").rglob("*") if p.is_file())
+          event = safe_md(os.environ.get("GITHUB_EVENT_NAME") or "unknown")
+          actor = safe_md(os.environ.get("GITHUB_ACTOR") or "")
+          up_path = pathlib.Path("_r2_staging/.build_uploaders.json")
+          uploaders = json.loads(up_path.read_text(encoding="utf-8")) if up_path.is_file() else []
+          counts = Counter((safe_md(u.get("name") or "unknown"), safe_md(u.get("sid4") or "")) for u in uploaders)
+          up_labels = [
+              f"`{nm} ({sid4})`" if sid4 else f"`{nm}`"
+              for (nm, sid4), n in counts.items()
+          ]
+          up_labels = [f"{lbl} x{n}" if n > 1 else lbl for lbl, (_, n) in zip(up_labels, counts.items())]
+          trigger_line = f"`{event}`" + (f" (actor: `{actor}`)" if actor and event != "schedule" else "")
           lines = [
               "### Build Metrics",
+              f"- Trigger: {trigger_line}",
+              f"- Replay uploader(s): {', '.join(up_labels) if up_labels else 'none'}",
               f"- MMR matches: `{meta.get('mmr_matches', 0)}`",
               f"- MMR players: `{meta.get('mmr_players', 0)}`",
               f"- PBP rallies: `{meta.get('pbp_rallies', 0)}`",
