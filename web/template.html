@@ -240,8 +240,8 @@
           <p class="muted prose">Blend play-by-play EPA against Rally RAPM and sample shrinkage. Updates the chart and top 12 live.</p>
           <div class="band" style="display:flex;flex-direction:column;gap:12px;font-size:var(--text-sm);">
             <div>
-              <div class="between" style="margin-bottom:4px;"><span>EPA vs RAPM weight</span><b id="lbl-wepa" class="tabnum">75% EPA / 25% RAPM</b></div>
-              <input id="sld-wepa" type="range" min="0" max="100" step="5" value="75" style="width:100%;" />
+              <div class="between" style="margin-bottom:4px;"><span>EPA vs RAPM weight</span><b id="lbl-wepa" class="tabnum">Auto-tuned</b></div>
+              <input id="sld-wepa" type="range" min="0" max="100" step="1" value="25" style="width:100%;" />
             </div>
             <div>
               <div class="between" style="margin-bottom:4px;"><span>Sample shrinkage (m rallies)</span><b id="lbl-m" class="tabnum">200</b></div>
@@ -716,6 +716,8 @@
           <span class="footer-sep" aria-hidden="true">&middot;</span>
           <a class="quick-link" href="https://discord.gg/3jnJx8TZR7" target="_blank" rel="noopener noreferrer">Stats Discord</a>
           <span class="footer-sep" aria-hidden="true">&middot;</span>
+          <button id="footer-changelog" type="button" class="quick-link">What's new</button>
+          <span class="footer-sep" aria-hidden="true">&middot;</span>
           <button id="footer-about" type="button" class="quick-link">About</button>
           <span class="footer-sep" aria-hidden="true">&middot;</span>
           <button id="footer-guide" type="button" class="quick-link">Quick guide</button>
@@ -767,6 +769,17 @@
         </div>
       </div>
       <div id="match-modal-body" class="upload-body"></div>
+    </div>
+  </div>
+
+  <!-- What's New / Changelog Modal -->
+  <div id="changelog-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="changelog-modal-title">
+    <div class="modal-box" style="max-width:560px;">
+      <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
+        <h2 id="changelog-modal-title">What's new</h2>
+        <button id="close-changelog" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div id="changelog-modal-body" class="upload-body"></div>
     </div>
   </div>
 

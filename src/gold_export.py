@@ -36,6 +36,7 @@ JS_FILES: tuple[str, ...] = (
     "app_player_card.js",
     "app_match_modal.js",
     "app_router.js",
+    "app_changelog.js",
 )
 
 STATIC_ROOT_ASSETS: tuple[str, ...] = (
@@ -45,6 +46,8 @@ STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "robots.txt",
     "sitemap.xml",
     "manifest.webmanifest",
+    "CHANGELOG.md",
+    "changelog-demo.png",
 )
 
 SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
@@ -318,6 +321,50 @@ def _write_bucket(path: pathlib.Path, payload: dict[str, Any]) -> int:
     return len(txt.encode("utf-8"))
 
 
+def _parse_changelog_md(text: str) -> list[dict[str, Any]]:
+    """Parse CHANGELOG.md entries ('## YYYY-MM-DD — Title', optional image & bullet items)."""
+    entries: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    heading_re = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})(?:\s+[—–-]\s+(.+))?\s*$")
+    image_re = re.compile(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$")
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        mh = heading_re.match(line)
+        if mh:
+            date = mh.group(1)
+            title = (mh.group(2) or "Update").strip()
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:32]
+            cur = {
+                "id": f"{date}-{slug}" if slug else date,
+                "date": date,
+                "title": title,
+                "image": "",
+                "image_alt": "",
+                "items": [],
+            }
+            entries.append(cur)
+            continue
+        if cur is None:
+            continue
+        mi = image_re.match(line)
+        if mi and not cur["image"]:
+            cur["image_alt"] = mi.group(1).strip()
+            cur["image"] = mi.group(2).strip()
+            continue
+        if line.startswith("- ") or line.startswith("* "):
+            cur["items"].append(line[2:].strip())
+    return entries
+
+
+def _load_changelog(root_dir: pathlib.Path) -> list[dict[str, Any]]:
+    path = root_dir / "CHANGELOG.md"
+    if not path.is_file():
+        return []
+    return _parse_changelog_md(path.read_text(encoding="utf-8"))
+
+
 def _copy_static_assets(
     root_dir: pathlib.Path,
     out_dir: pathlib.Path,
@@ -357,13 +404,20 @@ def export_site(
     css_text = _concat_web_files(web_dir, CSS_FILES)
     js_modules_text = _concat_web_files(web_dir, JS_FILES)
 
+    root_dir = favicon_path.parent if favicon_path is not None else web_dir.parent
+    changelog = _load_changelog(root_dir)
+
     if not split:
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
+        for asset in ("CHANGELOG.md", "changelog-demo.png"):
+            _copy_if_distinct(root_dir / asset, out_dir / asset)
         inline_bundle = {k: v for k, v in bundle.items() if not k.startswith("_")}
         inline_meta = dict(bundle["meta"])
         inline_meta["split"] = False
         inline_bundle["meta"] = inline_meta
+        if changelog:
+            inline_bundle["changelog"] = changelog
         site_literal = _escape_inline_json(inline_bundle)
         head_assets = f"<script>\n{_THEME_INIT_JS}\n</script>\n  <style>\n{css_text}\n  </style>"
         body_scripts = (
@@ -439,6 +493,8 @@ def export_site(
         "mmr_players": extended_mmr,
         "recent_matches": recent_matches,
     }
+    if changelog:
+        summary["changelog"] = changelog
     for key in SUMMARY_PASSTHROUGH_KEYS:
         if key in bundle:
             summary[key] = bundle[key]
@@ -514,7 +570,6 @@ def export_site(
         stage_html = tmp_root / out_path.name
         stage_html.write_text(out_html, encoding="utf-8")
 
-        root_dir = favicon_path.parent if favicon_path is not None else web_dir.parent
         _copy_static_assets(root_dir, out_dir, favicon_path)
 
         _swap_dir(stage_data, out_dir / "data", tmp_root / "_old_data")
