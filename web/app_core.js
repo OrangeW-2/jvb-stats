@@ -76,17 +76,23 @@
   }
   if (!IS_SPLIT_DATA && Array.isArray(SITE_DATA.matches)) computeAllPlayerMatchStats();
 
-  const players = SITE_DATA.pbp_players.map((r, i) => ({
-    idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
-    vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7], epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
-    usage: r[11], true_hit: r[12], att: r[13], true_ace: r[14], srv_err: r[15], shank: r[16],
-    rapm: r[17], srv_rapm: r[18], side_rapm: r[19], v_war: r[20], slot_exp: r[21], rallies: r[22], touches: r[23],
-    bt_mmr: r[24], elo_mmr: r[25], mmr_gp: r[26], mmr_w: r[27], mmr_l: r[28],
-    box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
-    vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
-    box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
-    custom_vpm: r[4], custom_war: r[20]
-  }));
+  function mapPbpRow(r, i) {
+    return {
+      idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
+      vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7], epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
+      usage: r[11], true_hit: r[12], att: r[13], true_ace: r[14], srv_err: r[15], shank: r[16],
+      rapm: r[17], srv_rapm: r[18], side_rapm: r[19], v_war: r[20], slot_exp: r[21], rallies: r[22], touches: r[23],
+      bt_mmr: r[24], elo_mmr: r[25], mmr_gp: r[26], mmr_w: r[27], mmr_l: r[28],
+      box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
+      vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
+      box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
+      custom_vpm: r[4], custom_war: r[20]
+    };
+  }
+  const players = SITE_DATA.pbp_players.map(mapPbpRow);
+  const rankedPlayers = Array.isArray(SITE_DATA.ranked_pbp_players) ? SITE_DATA.ranked_pbp_players.map(mapPbpRow) : [];
+  const rankedPbpByMmrIdx = new Map();
+  rankedPlayers.forEach(p => { if (p.mmr_idx >= 0) rankedPbpByMmrIdx.set(p.mmr_idx, p); });
 
   const pbpByMmrIdx = new Map();
   players.forEach(p => { if (p.mmr_idx >= 0) pbpByMmrIdx.set(p.mmr_idx, p); });

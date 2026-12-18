@@ -8,7 +8,7 @@
     { id: "14d", lbl: "14d", targetS: 14 * 86400, minS: 11 * 86400, maxS: 18 * 86400 },
     { id: "30d", lbl: "30d", targetS: 30 * 86400, minS: 25 * 86400, maxS: 36 * 86400 },
   ];
-  let _selectedMoveWin = "prev";
+  let _selectedMoveWin = "24h";
   let _pbpHistPromise = null;
   let _pbpHistLoaded = false;
 
@@ -254,6 +254,7 @@
 
   function _pickInitialMoveWin(baselines) {
     if (baselines[_selectedMoveWin]) return _selectedMoveWin;
+    if (baselines["24h"]) return "24h";
     for (const w of MOVE_WINDOWS) {
       if (baselines[w.id]) return w.id;
     }

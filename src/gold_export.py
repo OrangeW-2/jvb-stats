@@ -52,6 +52,7 @@ STATIC_ROOT_ASSETS: tuple[str, ...] = (
 
 SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "ranked_mmr_players",
+    "ranked_pbp_players",
     "pbp_players",
     "markov_kinds",
     "markov_states",

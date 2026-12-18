@@ -707,21 +707,11 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
     return sorted(uploads.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))[-limit:]
 
 
-def _compute_match_grade_sheets_packed(
-    matches: list[Any],
-    p,
-    epas_flat: np.ndarray | None,
-    rally_role_deltas: dict[tuple[int, int], tuple[str, float]],
-    mmr_key_to_idx: dict[str, int],
-    display_names: dict[str, str],
-    role_code: np.ndarray | None = None,
-    role_delta: np.ndarray | None = None,
-) -> dict[str, list[list[Any]]]:
+def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:
+    """Greedily match MMR matches to packed PBP sessions by timestamp and human overlap."""
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
     n_sess = len(p.sess_names)
-    if epas_flat is None:
-        epas_flat = np.zeros(p.n_c, dtype=np.float64)
     if p.n_r:
         sess_ts = np.full(n_sess, -np.inf, dtype=np.float64)
         np.maximum.at(sess_ts, p.r_sess, p.r_ts)
@@ -777,6 +767,32 @@ def _compute_match_grade_sheets_packed(
         used_m.add(mi)
         used_s.add(si)
         match_to_sess[mi] = si
+    return match_to_sess
+
+
+def _compute_match_grade_sheets_packed(
+    matches: list[Any],
+    p,
+    epas_flat: np.ndarray | None,
+    rally_role_deltas: dict[tuple[int, int], tuple[str, float]],
+    mmr_key_to_idx: dict[str, int],
+    display_names: dict[str, str],
+    role_code: np.ndarray | None = None,
+    role_delta: np.ndarray | None = None,
+) -> dict[str, list[list[Any]]]:
+    pid_hum = rf.human_pid_mask(p)
+    n_pid = p.n_pid
+    n_sess = len(p.sess_names)
+    if epas_flat is None:
+        epas_flat = np.zeros(p.n_c, dtype=np.float64)
+    pos_pair, neg_pair = rf.roster_pairs(p, pid_hum)
+    if pos_pair.size or neg_pair.size:
+        upair = pa.unique_sorted(np.concatenate([pos_pair, neg_pair]))
+        ur = (upair // n_pid).astype(np.int32)
+        upid = (upair % n_pid).astype(np.int32)
+    else:
+        ur = upid = np.empty(0, dtype=np.int32)
+    match_to_sess = match_sessions_to_matches(matches, p)
     if not match_to_sess:
         return {}
     m_idx_for_sess = np.full(n_sess, -1, dtype=np.int32)

@@ -318,6 +318,7 @@ def build_site(
         ]
         ranked_matches = [m for m in matches if m.kind == "ranked"]
         ranked_mmr_players: list[list] = []
+        ranked_mmr_lookup: dict[str, dict] = {}
         ranked_date_min = ""
         if ranked_matches:
             rk_keys = sorted({p for m in ranked_matches for p in (m.team_a + m.team_b)})
@@ -331,6 +332,10 @@ def build_site(
                     (rk_w if p in wt else rk_l)[p] += 1
             for p in rk_keys:
                 if p != CPU_KEY and p in mmr_key_to_idx:
+                    ranked_mmr_lookup[p] = {
+                        "name": display_names[p], "bt_mmr": round(rk_bt[p], 1),
+                        "elo_mmr": round(rk_elo[p], 1), "gp": rk_gp[p], "w": rk_w[p], "l": rk_l[p],
+                    }
                     ranked_mmr_players.append([
                         mmr_key_to_idx[p], round(rk_bt[p], 1), round(rk_elo[p], 1),
                         rk_gp[p], rk_w[p], rk_l[p], round(rk_se.get(p, 0.0), 1),
@@ -416,14 +421,38 @@ def build_site(
         spec_res, match_grades = _f_spec.result(), _f_mg.result()
         _ex.shutdown(wait=True)
 
-    pbp_players = [[
-        r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
-        r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"], r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
-        r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
-        r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"], r["rallies"], r["touches"],
-        r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["box_m"], r["box_mvp_r"], r["box_margin"],
-        r["box_bpm8"], r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
-    ] for r in pbp_res["pbp_rows"]]
+    def _pack_pbp_rows(rows: list[dict]) -> list[list]:
+        return [[
+            r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
+            r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"], r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
+            r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
+            r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"], r["rallies"], r["touches"],
+            r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["box_m"], r["box_mvp_r"], r["box_margin"],
+            r["box_bpm8"], r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
+        ] for r in rows]
+
+    pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
+    ranked_pbp_players: list[list] = []
+    ranked_pbp_meta = {
+        "ranked_pbp_rallies": 0, "ranked_pbp_sessions": 0, "ranked_pbp_qualified": 0,
+        "ranked_k_epa": None, "ranked_w_epa": None,
+    }
+    if has_pbp and packed is not None and ranked_matches:
+        match_to_sess = em.match_sessions_to_matches(matches, packed)
+        rk_sess_names = {packed.sess_names[si] for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
+        rk_rallies = [r for r in rallies if r["session"] in rk_sess_names]
+        if len(rk_rallies) >= 200 and len(rk_sess_names) >= 5:
+            rk_packed = pbp_arrays.pack_rallies(rk_rallies)
+            rk_empty_box = {"player_box": {}, "weights": [], "bpm_r2": 0.0}
+            rk_res = compute_pbp_and_rapm(rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup, presorted=True, packed=rk_packed, keep_lists=False)
+            ranked_pbp_players = _pack_pbp_rows([r for r in rk_res["pbp_rows"] if r["is_qual"]])
+            ranked_pbp_meta = {
+                "ranked_pbp_rallies": len(rk_rallies),
+                "ranked_pbp_sessions": len(rk_sess_names),
+                "ranked_pbp_qualified": rk_res["n_qual"],
+                "ranked_k_epa": rk_res["k_epa"],
+                "ranked_w_epa": rk_res["w_epa"],
+            }
 
     date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
     date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
@@ -447,6 +476,7 @@ def build_site(
             "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
             "mmr_matches": len(matches), "mmr_players": len(mmr_players),
             "ranked_matches": len(ranked_matches), "ranked_date_min": ranked_date_min,
+            **ranked_pbp_meta,
             "pbp_rallies": len(rallies),
             "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
             "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
@@ -456,7 +486,8 @@ def build_site(
             "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
             **hist_meta,
         },
-        "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players, "matches": compact_matches, "pbp_players": pbp_players,
+        "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players,
+        "matches": compact_matches, "pbp_players": pbp_players, "ranked_pbp_players": ranked_pbp_players,
         "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
         "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
         "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,

@@ -473,8 +473,12 @@
       const tile2Html = avgOvEpa !== null
         ? `<div class="pc-ov-tile" title="Average Expected Points Added per recorded match in selected scope"><span class="pc-stat-lbl">match epa</span><span class="pc-ov-val tabnum ${avgOvEpa >= 0 ? "pos" : "neg"}">${fmt(avgOvEpa, 2, true)}</span><span class="pc-stat-sub tabnum">${ovEpas.length}g PBP avg</span></div>`
         : `<div class="pc-ov-tile" title="Net chronological Elo change over selected matches"><span class="pc-stat-lbl">elo delta</span><span class="pc-ov-val tabnum ${ovDelta >= 0 ? "pos" : "neg"}">${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}</span><span class="pc-stat-sub tabnum">${isRecent ? `last ${ovGames.length}g` : (isRankedScope ? "ranked net" : "career net")}</span></div>`;
-      const tile3Html = pbp && pbp.qualified
-        ? `<div class="pc-ov-tile" title="Offensive and Defensive Volleyball Plus-Minus per 100 rallies"><span class="pc-stat-lbl">o / d vpm</span><span class="pc-ov-val tabnum" style="font-size:0.98rem;"><span class="${pbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.o_vpm, 1, true)}</span> / <span class="${pbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.d_vpm, 1, true)}</span></span><span class="pc-stat-sub tabnum">${pbp.rallies.toLocaleString()}R · ±${fmt(pbp.vpm_se ?? 0, 1)}</span></div>`
+      const rkPbp = isRankedScope ? (rankedPbpByMmrIdx.get(pl.idx) || null) : null;
+      const tilePbp = rkPbp || (pbp && pbp.qualified ? pbp : null);
+      const tile3Lbl = rkPbp ? "ranked o/d vpm" : "o / d vpm";
+      const tile3Sub = tilePbp ? `${tilePbp.rallies.toLocaleString()}R · ±${fmt(tilePbp.vpm_se ?? 0, 1)}${isRankedScope && !rkPbp ? " (career)" : ""}` : "";
+      const tile3Html = tilePbp
+        ? `<div class="pc-ov-tile" title="Offensive and Defensive Volleyball Plus-Minus per 100 rallies"><span class="pc-stat-lbl">${tile3Lbl}</span><span class="pc-ov-val tabnum" style="font-size:0.98rem;"><span class="${tilePbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(tilePbp.o_vpm, 1, true)}</span> / <span class="${tilePbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(tilePbp.d_vpm, 1, true)}</span></span><span class="pc-stat-sub tabnum">${tile3Sub}</span></div>`
         : `<div class="pc-ov-tile" title="${esc(peakEloTip)}"><span class="pc-stat-lbl">peak elo</span><span class="pc-ov-val tabnum">${Math.round(pl.peak_elo).toLocaleString()}</span><span class="pc-stat-sub tabnum">low ${Math.round(pl.low_elo).toLocaleString()}</span></div>`;
       const ovScopeLabel = isRecent ? `matches (last ${ovGames.length})` : (isRankedScope ? "matches (ranked)" : "matches");
       const matchCardRows = isScoped ? {

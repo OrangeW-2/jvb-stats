@@ -405,7 +405,8 @@
       }
     });
 
-    const hasRk = rankedMmrPlayers.length > 0;
+    const hasRk = rankedMmrPlayers.length > 0 || rankedPlayers.length > 0;
+    const useRkPbp = rankedPlayers.length >= 10;
     if (!hasRk && state.simpleLbMode === "ranked") state.simpleLbMode = "mmr";
     const btnImp = document.getElementById("s-lb-impact-btn");
     const btnMmr = document.getElementById("s-lb-mmr-btn");
@@ -424,7 +425,7 @@
     const moreWrap = document.getElementById("s-lb-more-wrap");
     let lbTotal = mmrPlayers.length;
 
-    if (isImp) {
+    if (isImp || (isRk && useRkPbp)) {
       const lbCols = [
         { key: "vpm", lbl: "vpm", name: "Volleyball Plus-Minus", tip: "Team-equivalent expected scoring margin per 100 rallies above average" },
         { key: "rapm", lbl: "rapm", name: "Rally RAPM", tip: "On/off team scoring margin per 100 rallies adjusted for teammates and opponents" },
@@ -432,17 +433,21 @@
       ];
       const sk = state.simpleLbSort.key, sd = state.simpleLbSort.dir;
       const sortMeta = lbCols.find(c => c.key === sk) || lbCols[0];
-      const qualSorted = [...qualPlayers].sort((a, b) => ((a[sk] ?? -1e9) - (b[sk] ?? -1e9)) * sd || (b.vpm - a.vpm));
+      const srcPool = isRk ? rankedPlayers : qualPlayers;
+      const qualSorted = [...srcPool].sort((a, b) => ((a[sk] ?? -1e9) - (b[sk] ?? -1e9)) * sd || (b.vpm - a.vpm));
       lbTotal = qualSorted.length;
       const dups = dupNameSet(qualSorted);
-      noteEl.textContent = `Ranked by ${sortMeta.name} across ${lbTotal} qualified players (min 100 rallies) · Role #1 to #3 badges color-coded`;
+      const rkSince = SITE_DATA.meta.ranked_date_min ? ` since ${SITE_DATA.meta.ranked_date_min}` : "";
+      noteEl.textContent = isRk
+        ? `Ranked ${sortMeta.name} across ${lbTotal} qualified players (${Number(SITE_DATA.meta.ranked_pbp_rallies || 0).toLocaleString()} rallies${rkSince} · higher variance)`
+        : `Ranked by ${sortMeta.name} across ${lbTotal} qualified players (min 100 rallies) · Role #1 to #3 badges color-coded`;
       lbList.classList.add("has-grid-head");
       const headHtml = `<div class="s-lb-head"><span>player</span>${lbCols.map(c => {
         const ariaSort = sk === c.key ? (sd < 0 ? "descending" : "ascending") : "none";
         return `<button type="button" class="s-sort-hdr ${sk === c.key ? "is-active" : ""}" data-lbsort="${c.key}" aria-sort="${ariaSort}" title="${esc(c.tip)}">${esc(c.lbl)}${sk === c.key ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`;
       }).join("")}</div>`;
       const rowsHtml = qualSorted.slice(0, state.simpleLbLimit).map((p, idx) => {
-        const m = p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null;
+        const m = isRk ? (p.bt_mmr !== null ? { w: p.mmr_w, l: p.mmr_l, win_pct: p.mmr_gp ? 100 * p.mmr_w / p.mmr_gp : 0, bt_mmr: p.bt_mmr } : null) : (p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null);
         const badges = getTop3RoleBadges(pKey(p.name, p.id));
         const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}%) · ${p.rallies.toLocaleString()}R · ${Math.round(m.bt_mmr).toLocaleString()} mmr` : `${p.rallies.toLocaleString()} rallies · PBP only`;
         return `<button type="button" class="s-row s-lb-row" data-midx="${p.mmr_idx}" data-pidx="${p.idx}" title="Open ${esc(p.name)}'s Player Card">
@@ -471,8 +476,9 @@
       }));
       lbList.querySelectorAll("[data-midx]").forEach(btn => btn.addEventListener("click", () => {
         const midx = Number(btn.dataset.midx), pidx = Number(btn.dataset.pidx);
+        if (isRk) state.pcOvScope = "ranked";
         if (midx >= 0) openSimplePlayer(midx);
-        else openSimplePbpPlayer(pidx);
+        else if (!isRk) openSimplePbpPlayer(pidx);
       }));
     } else {
       const rkMinGp = rankedMmrPlayers.filter(m => m.gp >= 5);
