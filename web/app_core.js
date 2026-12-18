@@ -31,7 +31,7 @@
     official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
     win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
     peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
-    timeline: IS_SPLIT_DATA ? null : [], _perf: null
+    timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
   }));
 
   function computeAllPlayerMatchStats() {

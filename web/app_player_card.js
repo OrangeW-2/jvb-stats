@@ -286,6 +286,7 @@
         <div class="pc-hero-stat"><span class="pc-stat-lbl">epa / 100r</span><span class="pc-stat-big tabnum ${pbp.epa_100r >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.epa_100r, 2, true))}</span><span class="pc-stat-sub tabnum">V-Eff ${fmt(pbp.v_eff, 1, true)}</span></div>
       </div>`;
 
+    if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
     const bodyEl = document.getElementById("pc-body");
     const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
     const br = pbp.box_r && pbp.box_m >= 3 ? pbp.box_r : null;
@@ -375,6 +376,7 @@
         <div class="pc-hero-stat"><span class="pc-stat-lbl">performance trend</span>${tlReady ? `<div class="pc-trend-pill ${trend.cls}"><span class="pc-trend-circle">${trend.arrow}</span><div><div class="pc-trend-lbl">${esc(trend.lbl)}</div><div class="pc-stat-sub tabnum">${esc(trend.sub)} · ${esc(trend.deltaTxt)}</div></div></div>` : `<span class="muted">loading...</span>`}</div>
       </div>`;
 
+    if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(pl, pbp, false);
     const bodyEl = document.getElementById("pc-body");
     if (!tlReady) {
       bodyEl.innerHTML = `<div class="panel"><p class="muted">Loading match history for ${esc(pl.name)}...</p></div>`;

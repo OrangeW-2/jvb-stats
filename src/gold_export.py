@@ -32,6 +32,7 @@ JS_FILES: tuple[str, ...] = (
     "app_upload.js",
     "app_simple.js",
     "app_about.js",
+    "app_pin.js",
     "app_player_card.js",
     "app_match_modal.js",
     "app_router.js",
@@ -359,7 +360,7 @@ def export_site(
     if not split:
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
-        inline_bundle = dict(bundle)
+        inline_bundle = {k: v for k, v in bundle.items() if not k.startswith("_")}
         inline_meta = dict(bundle["meta"])
         inline_meta["split"] = False
         inline_bundle["meta"] = inline_meta
@@ -461,9 +462,14 @@ def export_site(
         data_ver=data_ver,
     )
 
+    mmr_hist: dict[int, dict[str, Any]] = bundle.get("_mmr_hist") or {}
+    pbp_hist: dict[int, dict[str, Any]] = bundle.get("_pbp_hist") or {}
     p_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(player_buckets)]
     for pi in range(len(mmr_players)):
-        p_buckets[pi % player_buckets][str(pi)] = {"tl": timelines[pi], "perf": perfs[pi]}
+        entry: dict[str, Any] = {"tl": timelines[pi], "perf": perfs[pi]}
+        if pi in mmr_hist:
+            entry["hist"] = mmr_hist[pi]
+        p_buckets[pi % player_buckets][str(pi)] = entry
 
     m_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(match_buckets)]
     for mi, m in enumerate(matches):
@@ -492,6 +498,9 @@ def export_site(
             bucket_tasks.append((stage_players / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
         for k, b_obj in enumerate(m_buckets):
             bucket_tasks.append((stage_matches / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
+        if pbp_hist:
+            pbp_hist_items = {str(pi): h for pi, h in pbp_hist.items()}
+            bucket_tasks.append((stage_players / "pbp.json", {"ver": data_ver, "items": pbp_hist_items}))
         with ThreadPoolExecutor(max_workers=min(8, max(1, len(bucket_tasks)))) as b_ex:
             bucket_sizes = list(b_ex.map(lambda it: _write_bucket(it[0], it[1]), bucket_tasks))
         player_buckets_bytes = sum(bucket_sizes[: len(p_buckets)])

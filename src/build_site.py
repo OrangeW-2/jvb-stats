@@ -23,6 +23,7 @@ import gold_export as ge  # noqa: E402
 import pbp_arrays  # noqa: E402
 import pbp_model  # noqa: E402
 import role_fast  # noqa: E402
+import player_history  # noqa: E402
 import r2_sync  # noqa: E402
 import sanitize  # noqa: E402
 
@@ -258,6 +259,8 @@ def build_site(
     out_path: pathlib.Path,
     pbp_archive_path: pathlib.Path | None = ROOT_DIR / "data" / "pbp_archive.json.gz",
     split: bool = False,
+    history_in: pathlib.Path | None = None,
+    history_out: pathlib.Path | None = None,
 ) -> None:
     arch_fut = None
     arch_ex: ThreadPoolExecutor | None = None
@@ -404,6 +407,19 @@ def build_site(
     date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
     date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
 
+    mmr_hist: dict[int, dict] = {}
+    pbp_only_hist: dict[int, dict] = {}
+    hist_meta: dict = {"history_days": 0, "history_has_prev": False, "history_windows": []}
+    if history_in is not None or history_out is not None:
+        mmr_hist, pbp_only_hist, hist_meta = player_history.update_and_export(
+            mmr_objs,
+            pbp_res["pbp_rows"],
+            mmr_matches_n=len(matches),
+            pbp_rallies_n=len(rallies),
+            history_in=history_in,
+            history_out=history_out,
+        )
+
     bundle = {
         "meta": {
             "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -416,11 +432,13 @@ def build_site(
             "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": 0.75, "default_m": 200.0,
             "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
             "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
+            **hist_meta,
         },
         "mmr_players": mmr_players, "matches": compact_matches, "pbp_players": pbp_players,
         "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
         "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
         "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
+        "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
     }
 
     check_finite(bundle)
@@ -443,9 +461,15 @@ def main() -> None:
     parser.add_argument("--no-pbp-archive", action="store_true", help="Skip reading/writing data/pbp_archive.json.gz")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT_DIR / "index.html", help="Output HTML path")
     parser.add_argument("--split", action="store_true", help="Emit Gold split static JSON payloads alongside index.html")
+    parser.add_argument("--history-file", type=pathlib.Path, default=None, help="Existing player_history.json.gz to read")
+    parser.add_argument("--history-out", type=pathlib.Path, default=None, help="Updated player_history.json.gz to write")
     args = parser.parse_args()
     pbp_arch = None if args.no_pbp_archive else args.pbp_archive
-    build_site(args.local_root, args.submissions, not args.no_local, args.out, pbp_archive_path=pbp_arch, split=args.split)
+    build_site(
+        args.local_root, args.submissions, not args.no_local, args.out,
+        pbp_archive_path=pbp_arch, split=args.split,
+        history_in=args.history_file, history_out=args.history_out,
+    )
 
 
 if __name__ == "__main__":

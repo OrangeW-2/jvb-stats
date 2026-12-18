@@ -349,6 +349,7 @@
   // HOME TAB
   function renderSimpleHome() {
     if (!hasPbp) { renderSimplePlayer(); return; }
+    if (typeof renderHomePinCard === "function") renderHomePinCard();
     const topPlayer = qualPlayers.find(p => defRankMap.get(p.name + p.id) === 1) || qualPlayers[0];
     const topRole = role => ROLE_STORE[role].sorted[0];
     const bSpk = topRole("spiker"), bSet = topRole("setter"), bLib = topRole("libero");

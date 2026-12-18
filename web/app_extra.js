@@ -59,6 +59,7 @@
             for (const [mk, pv] of Object.entries(entry.perf)) perfMap.set(Number(mk), pv);
           }
           pl._perf = perfMap;
+          pl._hist = entry.hist || null;
         }
         for (let pi = b; pi < mmrPlayers.length; pi += nBuckets) {
           if (mmrPlayers[pi].timeline === null) {

@@ -764,3 +764,62 @@
     @media (max-width: 640px) {
       .tour-popover { left: 12px !important; right: 12px; width: auto; top: auto !important; bottom: 12px; }
     }
+
+    /* Profile pin & movement tracker */
+    .nav-pin-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      border-color: rgba(234, 179, 8, 0.55); background: rgba(254, 249, 195, 0.65); color: var(--ink);
+      max-width: 150px;
+    }
+    [data-theme="dark"] .nav-pin-btn { background: rgba(234, 179, 8, 0.16); border-color: rgba(250, 204, 21, 0.45); }
+    .nav-pin-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pin-star { color: #ca8a04; font-size: 0.92em; line-height: 1; }
+    [data-theme="dark"] .pin-star { color: #facc15; }
+    .pin-btn.is-pinned {
+      border-color: rgba(234, 179, 8, 0.65); background: rgba(254, 249, 195, 0.72); color: var(--ink); font-weight: 700;
+    }
+    [data-theme="dark"] .pin-btn.is-pinned { background: rgba(234, 179, 8, 0.18); border-color: rgba(250, 204, 21, 0.5); }
+
+    .s-pin-card { display: flex; flex-direction: column; gap: 12px; border-color: rgba(234, 179, 8, 0.45); }
+    .s-pin-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
+    .s-pin-ident { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .s-pin-avatar {
+      width: 38px; height: 38px; border-radius: 12px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--accent-soft); color: var(--accent);
+      font-family: var(--font-display); font-weight: 800; font-size: 0.95rem;
+    }
+    .s-pin-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: var(--font-display); font-size: 1.02rem; }
+    .s-pin-sub { font-size: var(--text-sm); }
+    .s-pin-actions { display: flex; align-items: center; gap: 8px; }
+
+    .pc-move-strip {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
+      box-shadow: var(--card-shadow); padding: 12px 16px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .mv-strip.is-compact { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line-subtle); }
+    .mv-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+    .mv-title { font-family: var(--font-display); font-weight: 700; font-size: 0.92rem; color: var(--ink); }
+    .mv-wins .mv-win-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .mv-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+    .mv-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .mv-chip {
+      display: inline-flex; flex-direction: column; gap: 1px;
+      padding: 6px 10px; border-radius: 10px;
+      background: var(--surface-subtle); border: 1px solid var(--line-subtle);
+      min-width: 78px;
+    }
+    .mv-chip-lbl { font-size: 0.7rem; color: var(--ink-muted); font-weight: 600; }
+    .mv-chip-val { font-family: var(--font-display); font-size: 0.95rem; font-weight: 700; line-height: 1.15; }
+    .mv-chip-sub { font-size: 0.72rem; color: var(--ink-muted); }
+    .mv-chip.is-pos .mv-chip-val { color: var(--pos); }
+    .mv-chip.is-neg .mv-chip-val { color: var(--neg); }
+    .mv-chip.is-flat .mv-chip-val { color: var(--ink-muted); }
+    .mv-chip.is-neutral .mv-chip-val { color: var(--ink); }
+    .mv-note { font-size: var(--text-sm); }
+    @media (max-width: 640px) {
+      .nav-pin-btn { max-width: 112px; }
+      .pc-move-strip { padding: 12px; }
+      .mv-chip { min-width: 70px; padding: 5px 8px; }
+    }

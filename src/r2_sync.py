@@ -590,6 +590,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
     if not needs_bootstrap:
         pending_doc["corpus_etag"] = corpus_etag
         pending_doc["corpus_zst"] = zst_path.name
+    import player_history
+    counts["player_history"] = int(player_history.pull_from_r2(client, corpus_keys, out_dir, pending_doc))
     (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
     print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     return 0
@@ -726,9 +728,11 @@ def cmd_compact(args: argparse.Namespace) -> int:
                 quarantined_keys.append(k)
 
         if not merged_pairs and not needs_bootstrap:
+            import player_history
+            seeded = (not args.dry_run and not pending.get("history_exists") and player_history.push_to_r2(client, staging_dir, pending))
             if quarantined_keys and not args.dry_run:
                 pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
-            print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}).")
+            print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}, history_seeded={bool(seeded)}).")
             return 0
 
         corpus_db.cache_vbr_pbp_rallies(conn)
@@ -778,6 +782,9 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
     if prev_bytes is not None:
         client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, prev_bytes, "application/zstd")
+
+    import player_history
+    player_history.push_to_r2(client, staging_dir, pending)
 
     for k, _ in merged_pairs:
         client.delete_key(k)

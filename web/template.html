@@ -71,6 +71,7 @@
           <button id="mode-btn-simple" type="button" class="seg-btn is-active" aria-pressed="true" title="Streamlined player summary view">simple</button>
           <button id="mode-btn-advanced" type="button" class="seg-btn" aria-pressed="false" title="Full analytical charts and breakdowns">advanced</button>
         </div>
+        <button id="my-profile-btn" type="button" class="btn btn-sm nav-pin-btn hidden" title="Open your pinned profile"></button>
         <button id="open-upload" type="button" class="btn btn-sm" title="Upload match data">upload data</button>
         <button id="open-glossary" type="button" class="btn btn-sm" title="Open searchable metric glossary">glossary</button>
         <button id="theme-toggle" type="button" class="btn btn-sm" title="Switch color theme" aria-label="Switch color theme"></button>
@@ -117,6 +118,7 @@
     <div id="simple-root" class="simple-root">
       <section id="simple-home" class="simple-panel">
         <div id="s-welcome-guide" class="panel welcome-guide hidden" role="region" aria-label="First-time user guide"></div>
+        <div id="s-pinned-card" class="panel s-pin-card hidden" role="region" aria-label="Pinned profile movement"></div>
         <div id="s-home-kpis" class="s-kpi-grid"></div>
         <div class="grid-12">
           <div class="panel col-7">
@@ -136,6 +138,7 @@
       <section id="simple-player" class="simple-panel hidden">
         <div id="pc-not-found" class="pc-not-found hidden" role="status" aria-live="polite"></div>
         <div id="pc-hero" class="pc-hero"></div>
+        <div id="pc-movement" class="pc-move-strip hidden" role="region" aria-label="Profile movement tracker"></div>
         <div class="pc-subnav">
           <div class="pc-subnav-left">
             <select id="s-player-select" aria-label="Select player card"></select>
@@ -146,6 +149,7 @@
             <button type="button" role="tab" class="seg-btn" data-pc-tab="duos" aria-selected="false">duos</button>
           </div>
           <div class="pc-subnav-actions">
+            <button id="pc-pin-btn" type="button" class="btn btn-sm pin-btn" aria-pressed="false">☆ pin as mine</button>
             <button id="pc-copy-link" type="button" class="btn btn-sm copy-link-btn">Copy Link</button>
             <button id="s-player-cmp-btn" type="button" class="btn btn-sm btn-yellow">compare</button>
             <button id="s-player-adv-link" type="button" class="btn btn-sm btn-primary">full profile</button>
