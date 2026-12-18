@@ -368,7 +368,7 @@ def build_site(
     _desig_fut = _desig_ex.submit(role_fast.find_designated_sets, packed) if _desig_ex is not None else None
 
     pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed, keep_lists=False) if has_pbp else {
-        "k_epa": 10.0, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
+        "k_epa": 10.0, "w_epa": 0.25, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
     }
     if _desig_fut is not None:
         _desig_fut.result()
@@ -429,7 +429,7 @@ def build_site(
             "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
             "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
             "pbp_qualified": pbp_res["n_qual"],
-            "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": 0.75, "default_m": 200.0,
+            "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": pbp_res["w_epa"], "default_m": 200.0,
             "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
             "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
             **hist_meta,

@@ -503,6 +503,9 @@
     document.getElementById("lbl-tilt").textContent = state.tilt === 0 ? "Balanced (50/50)" : (state.tilt > 0 ? `+${state.tilt}% Offense` : `${state.tilt}% Defense`);
   }
   const renderSandboxRaf = rafThrottle(() => { renderSandboxTable(); renderScatter(); });
+  const sldWepaInit = document.getElementById("sld-wepa");
+  if (sldWepaInit) sldWepaInit.value = Math.round(state.wEpa * 100);
+  syncSandboxLabels();
   document.getElementById("sld-wepa").addEventListener("input", e => { state.wEpa = Number(e.target.value) / 100; syncSandboxLabels(); renderSandboxRaf(); });
   document.getElementById("sld-m").addEventListener("input", e => { state.mShr = Number(e.target.value); syncSandboxLabels(); renderSandboxRaf(); });
   document.getElementById("sld-tilt").addEventListener("input", e => { state.tilt = Number(e.target.value); syncSandboxLabels(); renderSandboxRaf(); });

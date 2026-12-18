@@ -492,7 +492,7 @@ def compute_pbp_and_rapm(
             pred_rapm = va_r_s * wrc[0] + sc_va * wrc[1] + brc
             return va_i, pred_srv, pred_bt, pred_epa, pred_rapm
 
-        m_shr, w_epa = 200.0, 0.75
+        m_shr = 200.0
         epa_shr_vec = np.zeros(n_p, dtype=np.float64)
         if n_p:
             ep_mask = (np.arange(n_pid) != p.cpu_pid) & (pid_to_k >= 0) & (acc_full["r"] > 0)
@@ -530,10 +530,18 @@ def compute_pbp_and_rapm(
         pr = 1.0 / (1.0 + np.exp(-np.clip(lg, -20.0, 20.0)))
         return [round(fast_ml.brier_score(y_bin, pr), 5), round(fast_ml.log_loss_binary(y_bin, pr), 5), r4(np.mean((pr >= 0.5) == (y_bin >= 0.5))), r4(fast_ml.roc_auc_binary(y_bin, pr))]
 
+    if n_r >= 200 and np.std(oof_rapm) > 1e-9 and np.std(oof_epa) > 1e-9:
+        w_blend, _ = fast_ml.logistic_l2_dense(np.column_stack([oof_rapm, oof_epa]), y_bin, lam=1e-4)
+        wr = max(0.0, float(w_blend[0]))
+        we = max(0.0, float(w_blend[1]))
+        w_epa = round(we / (wr + we), 2) if (wr + we) > 1e-9 else 0.0
+    else:
+        w_epa = 0.25
+
     cv_bench = [
         ["Serve Baseline"] + eval_lg(oof_srv), ["In-fold BT MMR"] + eval_lg(oof_bt),
         ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Markov EPA"] + eval_lg(oof_epa),
-        ["Blended VPM (0.25/0.75)"] + eval_lg(0.25 * oof_rapm + 0.75 * oof_epa),
+        [f"Blended VPM ({1.0 - w_epa:.2f}/{w_epa:.2f})"] + eval_lg((1.0 - w_epa) * oof_rapm + w_epa * oof_epa),
     ]
     k_epa = float(cal_e_w[0] / cal_r_w[0]) if abs(cal_r_w[0]) > 1e-9 else 10.0
 
@@ -656,7 +664,7 @@ def compute_pbp_and_rapm(
 
     rows_out.sort(key=lambda r: (-int(r["is_qual"]), -r["vpm"], -r["v_eff"]))
     return {
-        "k_epa": round(k_epa, 4), "repl_vpm": round(repl_vpm, 3), "n_qual": len(qual_keys),
+        "k_epa": round(k_epa, 4), "w_epa": w_epa, "repl_vpm": round(repl_vpm, 3), "n_qual": len(qual_keys),
         "pbp_rows": rows_out, "raw_epas": raw_epas, "adj_epas": adj_epas,
         "raw_epas_flat": epas_raw_all, "adj_epas_flat": epas_adj_all,
         "markov_kinds": markov_kinds, "markov_states": markov_states, "cv_bench": cv_bench, "reliability": reliability,

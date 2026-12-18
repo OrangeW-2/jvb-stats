@@ -545,7 +545,7 @@
     {
       title: "Core composite and efficiency metrics",
       items: [
-        ["VPM", "Volleyball Plus-Minus", "Flagship overall effectiveness rating (team-equivalent expected point margin per 100 rallies above average): 75% calibrated PBP EPA/100R + 25% Rally RAPM."],
+        ["VPM", "Volleyball Plus-Minus", `Flagship overall effectiveness rating (team-equivalent expected point margin per 100 rallies above average): ${Math.round(SITE_DATA.meta.default_w_epa * 100)}% calibrated PBP EPA/100R + ${100 - Math.round(SITE_DATA.meta.default_w_epa * 100)}% Rally RAPM (auto-tuned out-of-fold).`],
         ["O-VPM / D-VPM", "Offensive & Defensive VPM", "Additive split of VPM (O-VPM + D-VPM = VPM) combining offensive PBP EPA + Sideout RAPM vs. defensive PBP EPA + Serve RAPM."],
         ["V-Eff", "Volleyball Touch Efficiency", "Role-centered play-by-play Markov Expected Points Added per 100 Touches (EPA/100T) above human role averages. Measures per-touch execution quality without positional role-mix bias."],
         ["EPA", "Expected Points Added", "Zero-sum change in rally win probability caused by a contact: V(after) - V(before). Positive EPA increases your team's rally win odds."],
