@@ -685,7 +685,7 @@ def compute_role_metrics(
             sess, cs, w = r["session"], r["contacts"], r["winner_side"]
             sess_set, sess_spk = desig_set_by_sess.get(sess, _empty_set), desig_spk_by_sess.get(sess, _empty_set)
             L, std_epas = len(cs), oof_std_epas[r_idx]
-            is_rec, is_5v5, block_ok, is_odd_r = r["ts"] >= rec_cutoff, r.get("mode") == "5v5", r.get("src", "archive") != "vbr", r_idx & 1
+            is_rec, is_5v5, block_ok, is_odd_r = r["ts"] >= rec_cutoff, r.get("mode") == "5v5", bool(r.get("block_ok", r.get("src", "archive") != "vbr")), r_idx & 1
 
             for k in rally_humans[r_idx]:
                 p_rallies[k] += 1

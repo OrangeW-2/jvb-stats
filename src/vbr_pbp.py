@@ -236,14 +236,17 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
         sfxs = flags["sfxs"]
         slot = -2
         power = 1.0
+        ed = ev.get("d")
+        raw_hint = ed.get("slot") if isinstance(ed, dict) else None
+        hint_slot = int(raw_hint) if isinstance(raw_hint, (int, float)) and not isinstance(raw_hint, bool) and int(raw_hint) >= 0 else -1
         if "block_break" in sfxs:
-            slot = flags["block_break_slot"] if flags["has_block_break"] else -1
+            slot = flags["block_break_slot"] if (flags["has_block_break"] and flags["block_break_slot"] >= 0) else hint_slot
             kind = "block"
             power = 1.0
         elif "block_hard" in sfxs:
-            slot, kind, power = -1, "block", _burst_power(ev)
+            slot, kind, power = hint_slot, "block", _burst_power(ev)
         elif "hit_soft" in sfxs and abs(_burst_power(ev) - 0.8) <= 0.01 and "block_soft" not in sfxs:
-            slot, kind, power = -1, "carom", 1.0
+            slot, kind, power = hint_slot, "carom", 1.0
         else:
             continue
         out.append({"slot": slot, "kind": kind, "power": power, "standalone": True})
@@ -445,6 +448,7 @@ def reconstruct_with_stats(
         for info in active_slots.values():
             info["tid"] = info["side"] * flip
 
+    blk_attr_ok = bool(meta.get("blk_attr"))
     out: list[dict] = []
     buf: list[dict] = []
     rally_idx = 0
@@ -487,21 +491,22 @@ def reconstruct_with_stats(
                 continue
         for c in contacts:
             c.pop("_flags", None)
-        out.append(
-            {
-                "rally_id": f"{stem}#{rally_idx + 1}",
-                "session": sess_name,
-                "seed": seed,
-                "ts": round(session_ts, 1),
-                "mode": mode,
-                "team_pos": team_pos,
-                "team_neg": team_neg,
-                "winner_side": winner_side,
-                "reason": str(pd.get("r", "")),
-                "src": VBR_PBP_SRC,
-                "contacts": contacts,
-            }
-        )
+        row = {
+            "rally_id": f"{stem}#{rally_idx + 1}",
+            "session": sess_name,
+            "seed": seed,
+            "ts": round(session_ts, 1),
+            "mode": mode,
+            "team_pos": team_pos,
+            "team_neg": team_neg,
+            "winner_side": winner_side,
+            "reason": str(pd.get("r", "")),
+            "src": VBR_PBP_SRC,
+            "contacts": contacts,
+        }
+        if blk_attr_ok:
+            row["block_ok"] = True
+        out.append(row)
         stats["rallies"] += 1
         rally_idx += 1
     return out, stats

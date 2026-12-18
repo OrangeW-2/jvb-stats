@@ -142,7 +142,7 @@ class PackedRallies:
 
     __slots__ = (
         "rallies", "n_r", "n_c", "r_lens", "r_starts", "r_ends", "r_win", "r_ts",
-        "r_is_5v5", "r_is_rec", "r_is_vbr", "r_reason_id", "r_reason_names",
+        "r_is_5v5", "r_is_rec", "r_is_vbr", "r_block_ok", "r_reason_id", "r_reason_names",
         "r_sess", "sess_names", "n_m", "tp_pad", "tn_pad", "tp_len_pad", "tn_len_pad", "pid_keys",
         "key_to_pid", "cpu_pid", "n_pid",
         "pid_hum", "pos_pair", "neg_pair",
@@ -187,7 +187,9 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
     meta = [
         (
             int(r["winner_side"]), float(r.get("ts") or 0.0), m == "5v5",
-            r.get("src", "archive") == "vbr", sess_id[r["session"]],
+            r.get("src", "archive") == "vbr",
+            bool(r.get("block_ok", r.get("src", "archive") != "vbr")),
+            sess_id[r["session"]],
             reason_id[r.get("reason", "")],
         )
         for r, m in zip(rallies, modes)
@@ -198,13 +200,15 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         p.r_ts = np.asarray(cols[1], dtype=np.float64)
         p.r_is_5v5 = np.asarray(cols[2], dtype=bool)
         p.r_is_vbr = np.asarray(cols[3], dtype=bool)
-        p.r_sess = np.asarray(cols[4], dtype=np.int32)
-        p.r_reason_id = np.asarray(cols[5], dtype=np.int32)
+        p.r_block_ok = np.asarray(cols[4], dtype=bool)
+        p.r_sess = np.asarray(cols[5], dtype=np.int32)
+        p.r_reason_id = np.asarray(cols[6], dtype=np.int32)
     else:
         p.r_win = np.empty(0, dtype=np.int8)
         p.r_ts = np.empty(0, dtype=np.float64)
         p.r_is_5v5 = np.empty(0, dtype=bool)
         p.r_is_vbr = np.empty(0, dtype=bool)
+        p.r_block_ok = np.empty(0, dtype=bool)
         p.r_sess = np.empty(0, dtype=np.int32)
         p.r_reason_id = np.empty(0, dtype=np.int32)
     cutoff = (float(p.r_ts.max()) - recent_days * 86400.0) if n_r else 0.0

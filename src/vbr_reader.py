@@ -211,6 +211,159 @@ class GodotVarReader:
         return kept
 
 
+STANDALONE_WINDOW_S = 0.01
+OWN_BURST_WINDOW_S = 0.005
+FRAME_VER_SUPPORTED = 10
+FRAME_HEADER_FLOATS = 10
+FRAME_PLAYER_FLOATS = 26
+BLK_POSE_OFFSET = 22
+BLK_POSE_BONUS = 1.0
+BLK_AIR_MIN_Y = 0.25
+BLK_HAND_Y_OFFSET = 1.8
+CAROM_POWER = 0.8
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict]) -> list[tuple[dict, str, int]]:
+    """Return `(burst_event, kind, opp_side)` for standalone block/carom bursts needing a slot."""
+    targets: list[tuple[dict, str, int]] = []
+    slot_sides = [int(s.get("side", 0)) if isinstance(s, dict) else 0 for s in slots]
+    last_side = 0
+    cur_rally: list[dict] = []
+
+    def flush(raw: list[dict]) -> None:
+        nonlocal last_side
+        segs_ev = [e for e in raw if e.get("k") == "combo"]
+        buf: list[dict] = []
+        seg_idx = 0
+
+        def scan_buf(b: list[dict], own_t: float | None) -> None:
+            own_bi = -1
+            if own_t is not None:
+                for bi, ev in enumerate(b):
+                    if ev.get("k") == "burst" and abs(_safe_float(ev.get("t")) - own_t) <= OWN_BURST_WINDOW_S:
+                        own_bi = bi
+                        break
+            for bi, ev in enumerate(b):
+                if ev.get("k") != "burst" or bi == own_bi:
+                    continue
+                d = ev.get("d")
+                if not isinstance(d, dict):
+                    continue
+                if isinstance(d.get("slot"), int) and not isinstance(d.get("slot"), bool) and d["slot"] >= 0:
+                    continue
+                bt = _safe_float(ev.get("t"))
+                sfxs: set[str] = set()
+                has_bb_float = False
+                for x in b:
+                    if abs(_safe_float(x.get("t")) - bt) > STANDALONE_WINDOW_S:
+                        continue
+                    xd = x.get("d")
+                    if not isinstance(xd, dict):
+                        continue
+                    if x.get("k") == "sfx" and isinstance(xd.get("n"), str):
+                        sfxs.add(xd["n"])
+                    elif x.get("k") == "float" and xd.get("t") == "block broken!" and int(_safe_float(xd.get("s"), -1)) >= 0:
+                        has_bb_float = True
+                opp_side = -last_side if last_side in (1, -1) else 0
+                if "block_break" in sfxs:
+                    if not has_bb_float:
+                        targets.append((ev, "block", opp_side))
+                elif "block_hard" in sfxs:
+                    targets.append((ev, "block", opp_side))
+                elif "hit_soft" in sfxs and abs(_safe_float(d.get("s")) - CAROM_POWER) <= 0.01 and "block_soft" not in sfxs:
+                    targets.append((ev, "carom", opp_side))
+
+        for ev in raw:
+            if ev.get("k") == "combo":
+                if seg_idx > 0:
+                    scan_buf(buf, _safe_float(ev.get("t")))
+                buf = []
+                seg_idx += 1
+                cd = ev.get("d")
+                s_idx = int(_safe_float(cd.get("s"), -1)) if isinstance(cd, dict) else -1
+                if 0 <= s_idx < n_slots:
+                    last_side = slot_sides[s_idx]
+            else:
+                buf.append(ev)
+        if segs_ev:
+            scan_buf(buf, None)
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        k = ev.get("k")
+        if k == "seat":
+            continue
+        if k == "point":
+            if cur_rally:
+                flush(cur_rally)
+            cur_rally = []
+            last_side = 0
+        else:
+            cur_rally.append(ev)
+    if cur_rally:
+        flush(cur_rally)
+    return targets
+
+
+def _resolve_standalone_burst_slots(
+    read_frame: Any,
+    n_frames: int,
+    n_slots: int,
+    slots: list[dict],
+    events: list[dict],
+    duration: float,
+) -> bool:
+    """Attach integer `d['slot']` to unattributed standalone block/carom bursts via random-access frames."""
+    if n_frames <= 0 or n_slots <= 0:
+        return False
+    targets = _standalone_burst_targets(events, n_slots, slots)
+    if not targets:
+        return True
+    slot_sides = [int(s.get("side", 0)) if isinstance(s, dict) else 0 for s in slots]
+    fps = (n_frames / duration) if duration > 1.0 else 30.0
+    for ev, kind, opp_side in targets:
+        t_ev = _safe_float(ev.get("t"))
+        est = max(0, min(n_frames - 1, int(round(t_ev * fps))))
+        ft = read_frame(est)[0]
+        if abs(ft - t_ev) > 0.05:
+            est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * 30.0))))
+        if est < n_frames - 1 and read_frame(est)[0] < t_ev:
+            est += 1
+        lo = max(0, est - 1)
+        hi = min(n_frames - 1, est)
+        best_slot = -1
+        best_score = float("inf")
+        for fi in range(lo, hi + 1):
+            fr = read_frame(fi)
+            bx, by, bz = fr[2], fr[3], fr[4]
+            for s in range(n_slots):
+                if opp_side and slot_sides[s] != opp_side:
+                    continue
+                off = FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s
+                px, py, pz = fr[off], fr[off + 1], fr[off + 2]
+                dx, dz = px - bx, pz - bz
+                if kind == "carom":
+                    score = dx * dx + dz * dz
+                else:
+                    dy = py + BLK_HAND_Y_OFFSET - by
+                    d3 = (dx * dx + dy * dy + dz * dz) ** 0.5
+                    score = d3 - (BLK_POSE_BONUS if (fr[off + BLK_POSE_OFFSET] > 0.0 and py > BLK_AIR_MIN_Y) else 0.0)
+                if score < best_score:
+                    best_score = score
+                    best_slot = s
+        if best_slot >= 0:
+            ev["d"]["slot"] = best_slot
+    return True
+
+
 def _update_vbr_target(out: bytearray, target: int | None, meta_only: bool = False) -> int | None:
     if target is None and len(out) >= 12:
         (m_len,) = struct.unpack_from("<I", out, 8)
@@ -307,7 +460,74 @@ def _read_vbr_stream(
         target = _update_vbr_target(out, target, meta_only=meta_only)
         if target is not None and len(out) >= target:
             break
-    return _parse_vbr_out(out, keep_event_kinds, meta_only=meta_only)
+    events_end = target
+    meta, slots, events = _parse_vbr_out(out, keep_event_kinds, meta_only=meta_only)
+    if (
+        not meta_only
+        and events_end is not None
+        and (keep_event_kinds is None or "burst" in keep_event_kinds)
+        and len(out) >= 8
+        and struct.unpack_from("<I", out, 4)[0] == FRAME_VER_SUPPORTED
+        and isinstance(slots, list)
+        and slots
+        and hasattr(f, "seekable")
+        and f.seekable()
+        and events_end + 4 <= total
+    ):
+        block_file_offs = [0] * bc
+        acc_off = 16 + table_bytes
+        for bi, cs in enumerate(csizes):
+            block_file_offs[bi] = acc_off
+            acc_off += cs
+        blk_cache: dict[int, bytes] = {}
+
+        def _get_blk(bi: int) -> bytes:
+            cached = blk_cache.get(bi)
+            if cached is not None:
+                return cached
+            f.seek(block_file_offs[bi], io.SEEK_SET)
+            comp = f.read(csizes[bi])
+            dec = _decompress_vbr_block(comp, MAX_VBR_DECOMP_BYTES)
+            if len(blk_cache) >= 32:
+                blk_cache.pop(next(iter(blk_cache)))
+            blk_cache[bi] = dec
+            return dec
+
+        def _read_bytes(pos: int, length: int) -> bytes:
+            if pos < len(out) and pos + length <= len(out):
+                return bytes(out[pos : pos + length])
+            buf = bytearray()
+            cur = pos
+            rem = length
+            while rem > 0:
+                bi = cur // bsize
+                if bi >= bc:
+                    raise ValueError("VBR frame read past end of blocks")
+                blk = _get_blk(bi)
+                inner = cur - bi * bsize
+                take = min(rem, len(blk) - inner)
+                if take <= 0:
+                    raise ValueError("Truncated VBR frame block")
+                buf.extend(blk[inner : inner + take])
+                cur += take
+                rem -= take
+            return bytes(buf)
+
+        cnt = struct.unpack("<I", _read_bytes(events_end, 4))[0]
+        stride = FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * len(slots)
+        if cnt > 0 and cnt % stride == 0 and events_end + 4 + cnt * 4 == total:
+            stride_bytes = stride * 4
+            n_frames = cnt // stride
+            f_start = events_end + 4
+
+            def _read_frame(fi: int) -> tuple[float, ...]:
+                return struct.unpack(f"<{stride}f", _read_bytes(f_start + fi * stride_bytes, stride_bytes))
+
+            if _resolve_standalone_burst_slots(
+                _read_frame, n_frames, len(slots), slots, events, _safe_float(meta.get("duration"))
+            ):
+                meta["blk_attr"] = 1
+    return meta, slots, events
 
 
 def read_vbr_meta_slots_events(

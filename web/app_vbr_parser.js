@@ -611,11 +611,164 @@ const __jvbVbrParser = (() => {
         });
 
         const mtimeUtc = new Date(Number(file.lastModified || Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z");
+        if (
+          formatVer === 10 && slots.length > 0 && targetLen + 4 <= total &&
+          await resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, targetLen, slot.buf, have, slots, events, Number(cleanMeta.duration || 0))
+        ) {
+          cleanMeta.blk_attr = 1;
+        }
         const summary = { file: file.name, mtime_utc: mtimeUtc, format_version: formatVer, meta: cleanMeta, slots, events };
         return opts && opts.asJson ? JSON.stringify(summary) : summary;
       } finally {
         outBufPool.push(slot);
       }
+    }
+
+    function findStandaloneBurstTargets(events, nSlots, slotSides) {
+      const targets = [];
+      let lastSide = 0, cur = [];
+      const flush = raw => {
+        let segIdx = 0, buf = [];
+        const scanBuf = (b, ownT) => {
+          let ownBi = -1;
+          if (ownT !== null) {
+            for (let bi = 0; bi < b.length; bi++) {
+              if (b[bi].k === "burst" && Math.abs(numVal(b[bi].t) - ownT) <= 0.005) { ownBi = bi; break; }
+            }
+          }
+          for (let bi = 0; bi < b.length; bi++) {
+            const ev = b[bi];
+            if (ev.k !== "burst" || bi === ownBi || !ev.d || typeof ev.d !== "object") continue;
+            if (typeof ev.d.slot === "number" && ev.d.slot >= 0) continue;
+            const bt = numVal(ev.t), sfxs = new Set();
+            let hasBbFloat = false;
+            for (let j = 0; j < b.length; j++) {
+              const x = b[j];
+              if (Math.abs(numVal(x.t) - bt) > 0.01 || !x.d || typeof x.d !== "object") continue;
+              if (x.k === "sfx" && typeof x.d.n === "string") sfxs.add(x.d.n);
+              else if (x.k === "float" && x.d.t === "block broken!" && numVal(x.d.s, -1) >= 0) hasBbFloat = true;
+            }
+            const oppSide = lastSide === 1 || lastSide === -1 ? -lastSide : 0;
+            if (sfxs.has("block_break")) {
+              if (!hasBbFloat) targets.push([ev, "block", oppSide]);
+            } else if (sfxs.has("block_hard")) {
+              targets.push([ev, "block", oppSide]);
+            } else if (sfxs.has("hit_soft") && Math.abs(numVal(ev.d.s) - 0.8) <= 0.01 && !sfxs.has("block_soft")) {
+              targets.push([ev, "carom", oppSide]);
+            }
+          }
+        };
+        let hasCombo = false;
+        for (let i = 0; i < raw.length; i++) {
+          const ev = raw[i];
+          if (ev.k === "combo") {
+            hasCombo = true;
+            if (segIdx > 0) scanBuf(buf, numVal(ev.t));
+            buf = []; segIdx++;
+            const sIdx = ev.d && typeof ev.d === "object" ? Math.trunc(numVal(ev.d.s, -1)) : -1;
+            if (sIdx >= 0 && sIdx < nSlots) lastSide = slotSides[sIdx];
+          } else {
+            buf.push(ev);
+          }
+        }
+        if (hasCombo) scanBuf(buf, null);
+      };
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (!ev || ev.k === "seat") continue;
+        if (ev.k === "point") { if (cur.length) flush(cur); cur = []; lastSide = 0; }
+        else cur.push(ev);
+      }
+      if (cur.length) flush(cur);
+      return targets;
+    }
+
+    async function resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, eventsEnd, headBuf, headLen, slots, events, duration) {
+      const nSlots = slots.length, stride = 10 + 26 * nSlots, strideBytes = stride * 4;
+      const bc = csizes.length, blockFileOffs = new Float64Array(bc);
+      let accOff = dataStart;
+      for (let i = 0; i < bc; i++) { blockFileOffs[i] = accOff; accOff += csizes[i]; }
+      const blkCache = new Map();
+      const scratch = new Uint8Array(Math.max(bsize * 2, 16384));
+      const scratchU32 = new Uint32Array(scratch.buffer), scratchDv = new DataView(scratch.buffer);
+      async function getBlk(bi) {
+        if (blkCache.has(bi)) return blkCache.get(bi);
+        const cs = csizes[bi], fOff = blockFileOffs[bi];
+        if (bi < 0 || bi >= bc || fOff + cs > file.size || cs > MAX_VBR_UNCOMP_BYTES) return null;
+        const comp = new Uint8Array(await file.slice(fOff, fOff + cs).arrayBuffer());
+        let outLen;
+        try { outLen = inf.inflateGzipBlock(comp, 0, cs, scratch, scratchU32, scratchDv, 0, scratch.length); }
+        catch (_) { return null; }
+        const copy = scratch.slice(0, outLen);
+        if (blkCache.size >= 32) blkCache.delete(blkCache.keys().next().value);
+        blkCache.set(bi, copy);
+        return copy;
+      }
+      const tmp = new Uint8Array(strideBytes);
+      const tmpDv = new DataView(tmp.buffer);
+      async function readBytes(pos, len) {
+        if (pos + len <= headLen) return headBuf.subarray(pos, pos + len);
+        const dst = len === strideBytes ? tmp : new Uint8Array(len);
+        let cur = pos, written = 0;
+        while (written < len) {
+          const bi = Math.floor(cur / bsize);
+          const blk = await getBlk(bi);
+          if (!blk) return null;
+          const inner = cur - bi * bsize, take = Math.min(len - written, blk.length - inner);
+          if (take <= 0) return null;
+          dst.set(blk.subarray(inner, inner + take), written);
+          cur += take; written += take;
+        }
+        return dst;
+      }
+      const cntBytes = await readBytes(eventsEnd, 4);
+      if (!cntBytes) return false;
+      const cnt = new DataView(cntBytes.buffer, cntBytes.byteOffset, 4).getUint32(0, true);
+      if (cnt === 0 || cnt % stride !== 0 || eventsEnd + 4 + cnt * 4 !== total) return false;
+      const slotSides = slots.map(s => Math.trunc(numVal(s.side, 0)));
+      const targets = findStandaloneBurstTargets(events, nSlots, slotSides);
+      if (!targets.length) return true;
+      const nFrames = cnt / stride, fStart = eventsEnd + 4, fps = duration > 1 ? nFrames / duration : 30;
+      const readFrame = async fi => {
+        const b = await readBytes(fStart + fi * strideBytes, strideBytes);
+        return b ? (b === tmp ? tmpDv : new DataView(b.buffer, b.byteOffset, strideBytes)) : null;
+      };
+      for (let ti = 0; ti < targets.length; ti++) {
+        const [ev, kind, oppSide] = targets[ti], tEv = numVal(ev.t);
+        let est = Math.max(0, Math.min(nFrames - 1, Math.round(tEv * fps)));
+        let dv = await readFrame(est);
+        if (!dv) return false;
+        const ft = dv.getFloat32(0, true);
+        if (Math.abs(ft - tEv) > 0.05) {
+          est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * 30)));
+          dv = await readFrame(est);
+          if (!dv) return false;
+        }
+        if (est < nFrames - 1 && dv.getFloat32(0, true) < tEv) est++;
+        const lo = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est);
+        let bestSlot = -1, bestScore = Infinity;
+        for (let fi = lo; fi <= hi; fi++) {
+          const fdv = await readFrame(fi);
+          if (!fdv) return false;
+          const bx = fdv.getFloat32(8, true), by = fdv.getFloat32(12, true), bz = fdv.getFloat32(16, true);
+          for (let s = 0; s < nSlots; s++) {
+            if (oppSide && slotSides[s] !== oppSide) continue;
+            const bOff = (10 + 26 * s) * 4;
+            const px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
+            const dx = px - bx, dz = pz - bz;
+            let score;
+            if (kind === "carom") {
+              score = dx * dx + dz * dz;
+            } else {
+              const dy = py + 1.8 - by, d3 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+              score = d3 - (fdv.getFloat32(bOff + 88, true) > 0 && py > 0.25 ? 1.0 : 0.0);
+            }
+            if (score < bestScore) { bestScore = score; bestSlot = s; }
+          }
+        }
+        if (bestSlot >= 0) ev.d.slot = bestSlot;
+      }
+      return true;
     }
 
     return { GodotVarReader, parseVbrFile };

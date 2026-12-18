@@ -828,13 +828,16 @@ def cache_vbr_pbp_rallies(
     }
     rows_by_seed: dict[int, list[tuple[str, int]]] = {}
     max_ev: dict[int, int] = {}
-    for rk, ev_n, raw_seed in conn.execute("SELECT replay_key, event_count, json_extract(meta_json, '$.match_seed') FROM vbr_replays ORDER BY replay_key"):
+    blk_seeds: set[int] = set()
+    for rk, ev_n, raw_seed, b_attr in conn.execute("SELECT replay_key, event_count, json_extract(meta_json, '$.match_seed'), json_extract(meta_json, '$.blk_attr') FROM vbr_replays ORDER BY replay_key"):
         if (s := _as_seed_int(raw_seed)) is None:
             continue
         ev_i = int(ev_n)
         rows_by_seed.setdefault(s, []).append((rk, ev_i))
         if s not in max_ev or ev_i > max_ev[s]:
             max_ev[s] = ev_i
+        if b_attr:
+            blk_seeds.add(s)
 
     pending_seeds: dict[int, list[str]] = {}
     meta_dirty = not valid
@@ -845,7 +848,7 @@ def cache_vbr_pbp_rallies(
                 meta_dirty = True
             continue
         if sess is not None and sess[1] > 0:
-            if cached_seeds.get(s_str) == m_ev:
+            if cached_seeds.get(s_str) == m_ev and (s not in blk_seeds or ((bo := conn.execute("SELECT json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE session_key = ? LIMIT 1", (f"seed:{s}",)).fetchone()) and bo[0])):
                 continue
         elif cached_empty.get(s_str) == m_ev:
             continue
@@ -871,7 +874,7 @@ def cache_vbr_pbp_rallies(
         for rk, fn, mt, ev_n, mj, sj, ej in _iter_vbr_rows_for_keys(conn, all_keys):
             s = key_to_seed[rk]
             rs, _ = vbr_pbp.reconstruct_with_stats(fn, float(mt), json.loads(mj), json.loads(sj), json.loads(ej), sid_latest, name_to_sid)
-            rank = (len(rs), int(ev_n))
+            rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), int(ev_n))
             if s not in best or rank > best[s][0]:
                 best[s] = (rank, [sanitize.strip_forbidden_keys(r) for r in rs])
         sanitize.assert_no_forbidden_keys([pair[1] for pair in best.values()])
@@ -887,7 +890,8 @@ def cache_vbr_pbp_rallies(
                 cached_empty.pop(s_str, None)
                 continue
             if rs:
-                if row is None or len(rs) > int(row[1]):
+                prev_bo = row is not None and conn.execute("SELECT json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE session_key = ? LIMIT 1", (sk,)).fetchone()
+                if row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not (prev_bo and prev_bo[0])):
                     updated, deleted = _upsert_pbp_session(conn, sk, "vbr", rs)
                     if updated:
                         pbp_deleted = pbp_deleted or deleted

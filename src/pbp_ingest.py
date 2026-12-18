@@ -53,6 +53,7 @@ def _clean_rally(r: dict) -> dict:
         "winner_side": int(r["winner_side"]),
         "reason": r.get("reason", ""),
         "src": r.get("src", "archive"),
+        **({"block_ok": True} if r.get("block_ok") else {}),
         "contacts": [
             {
                 "key": c.get("key"),

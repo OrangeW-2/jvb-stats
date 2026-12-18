@@ -147,7 +147,7 @@ def accumulate_main(
     v_pg_by_rally = [tables_by_fold[int(f)]["v_pg_map"] for f in r_fold]
     tabs = rf._build_tables(p, tables_by_fold)
     r_is_rec = p.r_ts >= rec_cutoff if p.n_r else np.zeros(0, dtype=bool)
-    r_is_vbr = p.r_is_vbr if p.n_r else np.zeros(0, dtype=bool)
+    r_block_ok = p.r_block_ok if p.n_r else np.zeros(0, dtype=bool)
 
     c_fold = r_fold[p.c_rally] if n_c else np.empty(0, dtype=np.int32)
     c_sess = p.r_sess[p.c_rally] if n_c else np.empty(0, dtype=np.int32)
@@ -502,7 +502,7 @@ def accumulate_main(
         p_set_touches_arr = np.zeros(n_pid)
         p_lib_touches_arr = np.zeros(n_pid)
         p_spk_touches_arr = np.zeros(n_pid)
-    blk_mask = c_hum & (p.c_kind == block_id) & (~r_is_vbr[p.c_rally]) if n_c else np.zeros(0, dtype=bool)
+    blk_mask = c_hum & (p.c_kind == block_id) & r_block_ok[p.c_rally] if n_c else np.zeros(0, dtype=bool)
     bidx = np.flatnonzero(blk_mask)
     if bidx.size:
         bpid = p.c_pid[bidx]

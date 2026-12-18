@@ -111,7 +111,7 @@ def compute_specialist_metrics(
         std_epas = oof_std_epas[ri]
         # `.vbr` reconstruction cannot attribute ~25-30% of non-combo blocks to a
         # slot, which biases Stuff% / Blk-Eff, so Blocker metrics skip `src == "vbr"`.
-        block_ok = r.get("src", "archive") != "vbr"
+        block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
         for i, c in enumerate(cs):
             k = c.get("key")
             if not k or k.startswith("CPU::"):
@@ -404,7 +404,7 @@ def _compute_specialist_packed(
     # ---- block events ----
     if std_epas_flat is None:
         std_epas_flat = np.zeros(p.n_c, dtype=np.float64)
-    blk_mask = c_hum & (p.c_kind == block_id) & (~p.r_is_vbr[p.c_rally]) if p.n_c else np.zeros(0, dtype=bool)
+    blk_mask = c_hum & (p.c_kind == block_id) & p.r_block_ok[p.c_rally] if p.n_c else np.zeros(0, dtype=bool)
     idx_b = np.flatnonzero(blk_mask)
     if idx_b.size:
         fold_b = c_fold[idx_b]
