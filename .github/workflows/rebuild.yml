@@ -85,7 +85,11 @@ jobs:
           if [ -f _r2_staging/pbp_archive.json.gz ]; then
             PBP_FLAG="--pbp-archive _r2_staging/pbp_archive.json.gz"
           fi
-          python src/build_site.py --no-local --submissions _r2_staging $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --out _site/index.html --split
+          SUB_DIR="_r2_staging"
+          if [ -f _r2_staging/_validated/jvb.sqlite ]; then
+            SUB_DIR="_r2_staging/_validated"
+          fi
+          python src/build_site.py --no-local --submissions "$SUB_DIR" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --out _site/index.html --split
           test -d _site
 
       - name: Verify built output

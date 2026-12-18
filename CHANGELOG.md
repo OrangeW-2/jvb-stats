@@ -2,7 +2,7 @@
 
 ## 2026-12-18 — Ranked Stats, Badges, Block Credit & Pinning
 
-![Pin your player profile and see your stats move between updates](changelog-demo.png)
+![Pin your player profile and see your stats move between updates](changelog-demo.webp)
 
 - **Fairer Overall Impact (VPM):** Overall Impact now automatically picks the best balance between opponent-adjusted team results and individual play scores each update, so strong players who face tougher lobbies stop getting dragged down.
 - **Ranked-only leaderboards & player stats:** Switch the Home top-players toggle or a Player Card to **ranked** to see ranked win rate, skill rating, and impact scores built strictly from ranked matches. (Ranked samples are smaller, so expect bigger swings.)

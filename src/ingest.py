@@ -329,11 +329,11 @@ def _parse_profile_match_header(m: dict, check_parity: bool = False) -> tuple[tu
 
 
 def load_profile_matches(
-    profile_blobs: list[tuple[str, dict]],
-    sid_latest_name: dict[str, str],
-    name_to_sid: dict[str, str],
+    profile_blobs: list[tuple[str, dict]], sid_latest_name: dict[str, str], name_to_sid: dict[str, str],
+    raw_by_token: dict[str, dict] | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
-    raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
+    if raw_by_token is None:
+        raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
     records: list[MatchRecord] = []
     stats = Counter()
 
@@ -375,11 +375,11 @@ _BOX_STAT_KEYS = ("pts", "spk", "blk", "rcv", "set", "ast", "ace", "dig")
 
 
 def extract_box_matches(
-    profile_blobs: list[tuple[str, dict]],
-    sid_latest_name: dict[str, str],
-    name_to_sid: dict[str, str],
+    profile_blobs: list[tuple[str, dict]], sid_latest_name: dict[str, str], name_to_sid: dict[str, str],
+    raw_by_token: dict[str, dict] | None = None,
 ) -> dict:
-    raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
+    if raw_by_token is None:
+        raw_by_token = _collect_raw_matches_by_token(profile_blobs, sid_latest_name, name_to_sid)
     matches = []
     skipped = Counter()
     for tok, m in raw_by_token.items():
@@ -646,13 +646,9 @@ def match_from_vbr_parsed(
 
 
 def load_vbr_matches(
-    local_root: pathlib.Path | None,
-    submissions_dir: pathlib.Path | None,
-    include_local: bool,
-    sid_latest_name: dict[str, str],
-    name_to_sid: dict[str, str],
-    vbr_cache_path: pathlib.Path | None = None,
-    *, match_only: bool = False,
+    local_root: pathlib.Path | None, submissions_dir: pathlib.Path | None, include_local: bool,
+    sid_latest_name: dict[str, str], name_to_sid: dict[str, str], vbr_cache_path: pathlib.Path | None = None,
+    *, match_only: bool = False, parsed_pbp_out: dict[str, tuple[float, dict, list, list]] | None = None,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     records: list[MatchRecord] = []
     stats = Counter()
@@ -687,7 +683,12 @@ def load_vbr_matches(
             if ent and ent.get("size") == pst.st_size and ent.get("mtime_ns") == pst.st_mtime_ns:
                 meta, slots, events = ent["meta"], ent["slots"], ent["events"]
             else:
-                meta, slots, events = read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS)
+                if parsed_pbp_out is not None:
+                    import vbr_pbp, vbr_reader
+                    meta, slots, events, pbp_evs = vbr_reader.read_vbr_match_and_pbp(p, VBR_KEEP_EVENTS, vbr_pbp.PBP_EVENT_KINDS, vbr_pbp.SFX_ALLOW, vbr_pbp.PRESENCE_KINDS)
+                    parsed_pbp_out[p.name] = (pst.st_mtime, meta, slots, pbp_evs)
+                else:
+                    meta, slots, events = read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS)
                 cache[p.name] = {"size": pst.st_size, "mtime_ns": pst.st_mtime_ns, "meta": meta, "slots": slots, "events": events}
                 dirty = True
             _add_vbr(p.name, pst.st_mtime, meta, slots, events)
@@ -697,8 +698,7 @@ def load_vbr_matches(
         if dirty and vbr_cache_path is not None:
             vbr_cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = vbr_cache_path.with_suffix(".tmp")
-            with gzip.open(tmp_path, "wt", encoding="utf-8") as gf:
-                json.dump({"files": cache}, gf, ensure_ascii=False, separators=(",", ":"))
+            tmp_path.write_bytes(gzip.compress(json.dumps({"files": cache}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
             tmp_path.replace(vbr_cache_path)
 
     if submissions_dir and submissions_dir.exists():

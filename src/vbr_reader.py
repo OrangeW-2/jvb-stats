@@ -13,6 +13,174 @@ MAX_VBR_BLOCKS = 4 * 1024 * 1024
 MAX_VBR_COMP_BLOCK_BYTES = MAX_VBR_DECOMP_BYTES + 1024 * 1024
 MAX_DEPTH = 64
 
+_U32 = struct.Struct("<I")
+_I32 = struct.Struct("<i")
+_I64 = struct.Struct("<q")
+_F32 = struct.Struct("<f")
+_F64 = struct.Struct("<d")
+_V2 = struct.Struct("<2f")
+_V3 = struct.Struct("<3f")
+_V4 = struct.Struct("<4f")
+_U32_U = _U32.unpack_from
+_I32_U = _I32.unpack_from
+_I64_U = _I64.unpack_from
+_F32_U = _F32.unpack_from
+_F64_U = _F64.unpack_from
+_V2_U = _V2.unpack_from
+_V3_U = _V3.unpack_from
+_V4_U = _V4.unpack_from
+
+
+def _skip_val_fast(buf: bytes | bytearray, pos: int, n_buf: int, depth: int) -> int:
+    stack: list[tuple[int, int]] = [(1, depth)]
+    u32_u = _U32_U
+    while stack:
+        rem, d = stack.pop()
+        if rem <= 0:
+            continue
+        if rem > 1:
+            stack.append((rem - 1, d))
+        if d > MAX_DEPTH:
+            raise ValueError(f"Godot Variant nesting depth exceeds {MAX_DEPTH}")
+        if pos + 4 > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+        (hdr,) = u32_u(buf, pos)
+        pos += 4
+        t = hdr & 0xFFFF
+        flags = hdr >> 16
+        if t == 0:
+            continue
+        if t == 1:
+            sz = 4
+        elif t == 2 or t == 3:
+            sz = 8 if (flags & 1) else 4
+        elif t == 4:
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = u32_u(buf, pos)
+            pos += 4
+            sz = (n + 3) & ~3
+        elif t == 5:
+            sz = 8
+        elif t == 9:
+            sz = 12
+        elif t == 20:
+            sz = 16
+        elif t == 27:
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = u32_u(buf, pos)
+            pos += 4
+            n &= 0x7FFFFFFF
+            if n > (n_buf - pos) // 8:
+                raise ValueError(f"Godot Variant dict count {n} exceeds remaining buffer at {pos}")
+            if n:
+                stack.append((n * 2, d + 1))
+            continue
+        elif t == 28:
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = u32_u(buf, pos)
+            pos += 4
+            n &= 0x7FFFFFFF
+            if n > (n_buf - pos) // 4:
+                raise ValueError(f"Godot Variant array count {n} exceeds remaining buffer at {pos}")
+            if n:
+                stack.append((n, d + 1))
+            continue
+        else:
+            raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {pos}")
+        if sz < 0 or pos + sz > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {pos}: need {sz} bytes, have {max(0, n_buf - pos)}")
+        pos += sz
+    return pos
+
+
+def _read_inline_scalar(buf: bytes | bytearray, pos: int, n_buf: int) -> tuple[bool, Any, int]:
+    """Fast-decode scalar Variant (None/bool/int/float/str) or return (False, None, pos)."""
+    if pos + 4 > n_buf:
+        raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+    (hdr,) = _U32_U(buf, pos)
+    t = hdr & 0xFFFF
+    flags = hdr >> 16
+    p = pos + 4
+    if t == 3:
+        if flags & 1:
+            if p + 8 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {p}: need 8 bytes, have {max(0, n_buf - p)}")
+            return True, _F64_U(buf, p)[0], p + 8
+        if p + 4 > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {p}: need 4 bytes, have {max(0, n_buf - p)}")
+        return True, _F32_U(buf, p)[0], p + 4
+    if t == 2:
+        if flags & 1:
+            if p + 8 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {p}: need 8 bytes, have {max(0, n_buf - p)}")
+            return True, _I64_U(buf, p)[0], p + 8
+        if p + 4 > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {p}: need 4 bytes, have {max(0, n_buf - p)}")
+        return True, _I32_U(buf, p)[0], p + 4
+    if t == 0:
+        return True, None, p
+    if t == 1:
+        if p + 4 > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {p}: need 4 bytes, have {max(0, n_buf - p)}")
+        return True, bool(_U32_U(buf, p)[0]), p + 4
+    return False, None, pos
+
+
+def _sfx_dict_allowed(
+    buf: bytes | bytearray, pos: int, n_buf: int, keep_sfx_b: set[bytes]
+) -> tuple[bool, int]:
+    """Check whether an `sfx` event's `d` dict has `'n'` in `keep_sfx_b` and return (allowed, end_pos)."""
+    u32_u = _U32_U
+    if pos + 4 > n_buf:
+        raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+    (dhdr,) = u32_u(buf, pos)
+    if (dhdr & 0xFFFF) != 27:
+        return False, _skip_val_fast(buf, pos, n_buf, 2)
+    pos += 4
+    if pos + 4 > n_buf:
+        raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+    (dm,) = u32_u(buf, pos)
+    pos += 4
+    dm &= 0x7FFFFFFF
+    if dm > (n_buf - pos) // 8:
+        raise ValueError(f"Godot Variant dict count {dm} exceeds remaining buffer at {pos}")
+    allowed = False
+    for idx in range(dm):
+        if pos + 8 > n_buf:
+            return False, _skip_val_fast(buf, pos, n_buf, 3)
+        (khdr,) = u32_u(buf, pos)
+        if (khdr & 0xFFFF) == 4:
+            (kn,) = u32_u(buf, pos + 4)
+            kp = pos + 8
+            kpad = (kn + 3) & ~3
+            if kp + kpad > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {kp}: need {kpad} bytes, have {max(0, n_buf - kp)}")
+            is_n = kn == 1 and buf[kp] == 110
+            pos = kp + kpad
+            if is_n:
+                if pos + 8 <= n_buf and (u32_u(buf, pos)[0] & 0xFFFF) == 4:
+                    (vn,) = u32_u(buf, pos + 4)
+                    vp = pos + 8
+                    vpad = (vn + 3) & ~3
+                    if vp + vpad > n_buf:
+                        raise ValueError(f"Truncated VBR buffer at {vp}: need {vpad} bytes, have {max(0, n_buf - vp)}")
+                    allowed = bytes(buf[vp : vp + vn]) in keep_sfx_b
+                    pos = vp + vpad
+                else:
+                    pos = _skip_val_fast(buf, pos, n_buf, 3)
+                for _ in range(idx + 1, dm):
+                    pos = _skip_val_fast(buf, pos, n_buf, 3)
+                    pos = _skip_val_fast(buf, pos, n_buf, 3)
+                return allowed, pos
+            pos = _skip_val_fast(buf, pos, n_buf, 3)
+        else:
+            pos = _skip_val_fast(buf, pos, n_buf, 3)
+            pos = _skip_val_fast(buf, pos, n_buf, 3)
+    return False, pos
+
 
 class GodotVarReader:
     def __init__(self, buf: bytes | bytearray, pos: int = 0) -> None:
@@ -24,29 +192,29 @@ class GodotVarReader:
             avail = max(0, len(self.buf) - self.pos)
             raise ValueError(f"Truncated VBR buffer at {self.pos}: need {n} bytes, have {avail}")
 
-    def _unpack(self, fmt: str, size: int) -> Any:
-        self._ensure(size)
-        try:
-            (v,) = struct.unpack_from(fmt, self.buf, self.pos)
-        except struct.error as exc:
-            raise ValueError(f"Corrupt VBR binary field at {self.pos}: {exc}") from exc
-        self.pos += size
+    def _unpack_s(self, st: struct.Struct) -> Any:
+        sz = st.size
+        pos = self.pos
+        if pos < 0 or pos + sz > len(self.buf):
+            raise ValueError(f"Truncated VBR buffer at {pos}: need {sz} bytes, have {max(0, len(self.buf) - pos)}")
+        (v,) = st.unpack_from(self.buf, pos)
+        self.pos = pos + sz
         return v
 
     def u32(self) -> int:
-        return self._unpack("<I", 4)
+        return self._unpack_s(_U32)
 
     def i32(self) -> int:
-        return self._unpack("<i", 4)
+        return self._unpack_s(_I32)
 
     def i64(self) -> int:
-        return self._unpack("<q", 8)
+        return self._unpack_s(_I64)
 
     def f32(self) -> float:
-        return self._unpack("<f", 4)
+        return self._unpack_s(_F32)
 
     def f64(self) -> float:
-        return self._unpack("<d", 8)
+        return self._unpack_s(_F64)
 
     def read_var(self) -> Any:
         blen = self.u32()
@@ -63,100 +231,116 @@ class GodotVarReader:
     def _read_val(self, depth: int = 0) -> Any:
         if depth > MAX_DEPTH:
             raise ValueError(f"Godot Variant nesting depth exceeds {MAX_DEPTH}")
-        hdr = self.u32()
+        buf = self.buf
+        n_buf = len(buf)
+        pos = self.pos
+        if pos < 0 or pos + 4 > n_buf:
+            raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+        (hdr,) = _U32_U(buf, pos)
+        pos += 4
         t = hdr & 0xFFFF
         flags = hdr >> 16
         if t == 0:
+            self.pos = pos
             return None
         if t == 1:
-            return bool(self.u32())
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 4
+            return bool(_U32_U(buf, pos)[0])
         if t == 2:
-            return self.i64() if (flags & 1) else self.i32()
+            if flags & 1:
+                if pos + 8 > n_buf:
+                    raise ValueError(f"Truncated VBR buffer at {pos}: need 8 bytes, have {max(0, n_buf - pos)}")
+                self.pos = pos + 8
+                return _I64_U(buf, pos)[0]
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 4
+            return _I32_U(buf, pos)[0]
         if t == 3:
-            return self.f64() if (flags & 1) else self.f32()
+            if flags & 1:
+                if pos + 8 > n_buf:
+                    raise ValueError(f"Truncated VBR buffer at {pos}: need 8 bytes, have {max(0, n_buf - pos)}")
+                self.pos = pos + 8
+                return _F64_U(buf, pos)[0]
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 4
+            return _F32_U(buf, pos)[0]
         if t == 4:
-            n = self.u32()
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = _U32_U(buf, pos)
+            pos += 4
             padded = (n + 3) & ~3
-            self._ensure(padded)
-            s = self.buf[self.pos : self.pos + n].decode("utf-8", errors="replace")
-            self.pos += padded
+            if pos + padded > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need {padded} bytes, have {max(0, n_buf - pos)}")
+            s = buf[pos : pos + n].decode("utf-8", errors="replace")
+            self.pos = pos + padded
             return s
         if t == 5:
-            return (self.f32(), self.f32())
+            if pos + 8 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 8 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 8
+            return _V2_U(buf, pos)
         if t == 9:
-            return (self.f32(), self.f32(), self.f32())
+            if pos + 12 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 12 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 12
+            return _V3_U(buf, pos)
         if t == 20:
-            return (self.f32(), self.f32(), self.f32(), self.f32())
+            if pos + 16 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 16 bytes, have {max(0, n_buf - pos)}")
+            self.pos = pos + 16
+            return _V4_U(buf, pos)
         if t == 27:
-            n = self.u32() & 0x7FFFFFFF
-            max_pairs = (len(self.buf) - self.pos) // 8
-            if n > max_pairs:
-                raise ValueError(f"Godot Variant dict count {n} exceeds remaining buffer at {self.pos}")
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = _U32_U(buf, pos)
+            pos += 4
+            n &= 0x7FFFFFFF
+            if n > (n_buf - pos) // 8:
+                raise ValueError(f"Godot Variant dict count {n} exceeds remaining buffer at {pos}")
+            self.pos = pos
             out: dict[Any, Any] = {}
+            read_val = self._read_val
+            d1 = depth + 1
             for _ in range(n):
-                k = self._read_val(depth + 1)
-                v = self._read_val(depth + 1)
+                k = read_val(d1)
+                v = read_val(d1)
                 try:
                     out[k] = v
                 except TypeError as exc:
                     raise ValueError(f"Unhashable Godot Variant dict key {k!r}: {exc}") from exc
             return out
         if t == 28:
-            n = self.u32() & 0x7FFFFFFF
-            max_items = (len(self.buf) - self.pos) // 4
-            if n > max_items:
-                raise ValueError(f"Godot Variant array count {n} exceeds remaining buffer at {self.pos}")
-            return [self._read_val(depth + 1) for _ in range(n)]
-        raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (n,) = _U32_U(buf, pos)
+            pos += 4
+            n &= 0x7FFFFFFF
+            if n > (n_buf - pos) // 4:
+                raise ValueError(f"Godot Variant array count {n} exceeds remaining buffer at {pos}")
+            self.pos = pos
+            read_val = self._read_val
+            d1 = depth + 1
+            return [read_val(d1) for _ in range(n)]
+        self.pos = pos
+        raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {pos}")
 
     def skip_val(self, depth: int = 0) -> None:
-        if depth > MAX_DEPTH:
-            raise ValueError(f"Godot Variant nesting depth exceeds {MAX_DEPTH}")
-        hdr = self.u32()
-        t = hdr & 0xFFFF
-        flags = hdr >> 16
-        if t == 0:
-            return
-        if t == 1:
-            self._ensure(4)
-            self.pos += 4
-        elif t == 2 or t == 3:
-            sz = 8 if (flags & 1) else 4
-            self._ensure(sz)
-            self.pos += sz
-        elif t == 4:
-            n = self.u32()
-            padded = (n + 3) & ~3
-            self._ensure(padded)
-            self.pos += padded
-        elif t == 5:
-            self._ensure(8)
-            self.pos += 8
-        elif t == 9:
-            self._ensure(12)
-            self.pos += 12
-        elif t == 20:
-            self._ensure(16)
-            self.pos += 16
-        elif t == 27:
-            n = self.u32() & 0x7FFFFFFF
-            if n > (len(self.buf) - self.pos) // 8:
-                raise ValueError(f"Godot Variant dict count {n} exceeds remaining buffer at {self.pos}")
-            for _ in range(n):
-                self.skip_val(depth + 1)
-                self.skip_val(depth + 1)
-        elif t == 28:
-            n = self.u32() & 0x7FFFFFFF
-            if n > (len(self.buf) - self.pos) // 4:
-                raise ValueError(f"Godot Variant array count {n} exceeds remaining buffer at {self.pos}")
-            for _ in range(n):
-                self.skip_val(depth + 1)
-        else:
-            raise ValueError(f"Unhandled Godot Variant type {t} flags={flags} at {self.pos}")
+        self.pos = _skip_val_fast(self.buf, self.pos, len(self.buf), depth)
 
-    def read_events_filtered(self, keep_kinds: set[str]) -> list[dict]:
+    def read_events_filtered(
+        self,
+        keep_kinds: set[str] | frozenset[str],
+        keep_sfx_names: frozenset[str] | None = None,
+        skip_d_kinds: frozenset[str] | None = None,
+    ) -> list[dict]:
         blen = self.u32()
-        avail = len(self.buf) - self.pos
+        n_buf = len(self.buf)
+        avail = n_buf - self.pos
         if blen > avail:
             raise ValueError(f"Truncated Variant events block at {self.pos}: length {blen} exceeds {avail}")
         end = self.pos + blen
@@ -169,26 +353,93 @@ class GodotVarReader:
             self.pos = end
             return val
         n = self.u32() & 0x7FFFFFFF
-        if n > (len(self.buf) - self.pos) // 4:
+        if n > (n_buf - self.pos) // 4:
             raise ValueError(f"Godot Variant event array count {n} exceeds remaining buffer at {self.pos}")
-        kept: list[dict] = []
-        skip_val = self.skip_val
+        buf = self.buf if isinstance(self.buf, bytes) else bytes(self.buf)
+        self.buf = buf
+        keep_b = {k.encode("utf-8") for k in keep_kinds}
+        keep_sfx_b = {s.encode("utf-8") for s in keep_sfx_names} if keep_sfx_names is not None else None
+        skip_d_b = {k.encode("utf-8") for k in skip_d_kinds} if skip_d_kinds is not None else None
+        u32_u = _U32_U
+        skip_fast = _skip_val_fast
         read_val = self._read_val
+        kept: list[dict] = []
+        pos = self.pos
         for _ in range(n):
-            ehdr = self.u32()
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (ehdr,) = u32_u(buf, pos)
             if (ehdr & 0xFFFF) != 27:
-                self.pos -= 4
-                skip_val(1)
+                pos = skip_fast(buf, pos, n_buf, 1)
                 continue
-            m = self.u32() & 0x7FFFFFFF
-            if m > (len(self.buf) - self.pos) // 8:
-                raise ValueError(f"Godot Variant event dict count {m} exceeds remaining buffer at {self.pos}")
+            pos += 4
+            if pos + 4 > n_buf:
+                raise ValueError(f"Truncated VBR buffer at {pos}: need 4 bytes, have {max(0, n_buf - pos)}")
+            (m,) = u32_u(buf, pos)
+            pos += 4
+            m &= 0x7FFFFFFF
+            if m > (n_buf - pos) // 8:
+                raise ValueError(f"Godot Variant event dict count {m} exceeds remaining buffer at {pos}")
+            ev_body_pos = pos
+            # Fast path for Godot's standard ('t', 'k', 'd') 3-key event dict layout.
+            if (
+                m == 3
+                and pos + 12 <= n_buf
+                and (u32_u(buf, pos)[0] & 0xFFFF) == 4
+                and u32_u(buf, pos + 4)[0] == 1
+                and buf[pos + 8] == 116  # 't'
+            ):
+                ok_t, t_val, p1 = _read_inline_scalar(buf, pos + 12, n_buf)
+                if (
+                    ok_t
+                    and p1 + 20 <= n_buf
+                    and (u32_u(buf, p1)[0] & 0xFFFF) == 4
+                    and u32_u(buf, p1 + 4)[0] == 1
+                    and buf[p1 + 8] == 107  # 'k'
+                    and (u32_u(buf, p1 + 12)[0] & 0xFFFF) == 4
+                ):
+                    (kn,) = u32_u(buf, p1 + 16)
+                    kp = p1 + 20
+                    kpad = (kn + 3) & ~3
+                    p2 = kp + kpad
+                    if (
+                        p2 + 12 <= n_buf
+                        and (u32_u(buf, p2)[0] & 0xFFFF) == 4
+                        and u32_u(buf, p2 + 4)[0] == 1
+                        and buf[p2 + 8] == 100  # 'd'
+                    ):
+                        d_pos = p2 + 12
+                        kb = buf[kp : kp + kn]
+                        if kb not in keep_b:
+                            pos = skip_fast(buf, d_pos, n_buf, 2)
+                            continue
+                        if skip_d_b is not None and kb in skip_d_b:
+                            pos = skip_fast(buf, d_pos, n_buf, 2)
+                            kept.append({"t": t_val, "k": kb.decode("utf-8", errors="replace"), "d": {}})
+                            continue
+                        if kb == b"sfx" and keep_sfx_b is not None:
+                            allowed, d_end = _sfx_dict_allowed(buf, d_pos, n_buf, keep_sfx_b)
+                            if not allowed:
+                                pos = d_end
+                                continue
+                            self.pos = d_pos
+                            d_val = read_val(2)
+                            pos = self.pos
+                            kept.append({"t": t_val, "k": "sfx", "d": d_val})
+                            continue
+                        self.pos = d_pos
+                        d_val = read_val(2)
+                        pos = self.pos
+                        kept.append({"t": t_val, "k": kb.decode("utf-8", errors="replace"), "d": d_val})
+                        continue
+            # Generic fallback for non-standard key orders or types.
+            self.pos = ev_body_pos
             ev: dict[Any, Any] = {}
             discard = False
             for _ in range(m):
                 if discard:
-                    skip_val(2)
-                    skip_val(2)
+                    self.pos = skip_fast(buf, self.pos, n_buf, 2)
+                    self.pos = skip_fast(buf, self.pos, n_buf, 2)
                     continue
                 k = read_val(2)
                 if k == "k":
@@ -203,8 +454,18 @@ class GodotVarReader:
                         ev[k] = v
                     except TypeError as exc:
                         raise ValueError(f"Unhashable Godot Variant event key {k!r}: {exc}") from exc
-            if not discard and ev.get("k") in keep_kinds:
-                kept.append(ev)
+            pos = self.pos
+            if not discard:
+                ek = ev.get("k")
+                if ek in keep_kinds:
+                    if skip_d_kinds is not None and ek in skip_d_kinds:
+                        ev["d"] = {}
+                    elif ek == "sfx" and keep_sfx_names is not None:
+                        dv = ev.get("d")
+                        if not isinstance(dv, dict) or dv.get("n") not in keep_sfx_names:
+                            continue
+                    kept.append(ev)
+        self.pos = pos
         if self.pos > end:
             raise ValueError(f"Variant events payload overran block end {end} at {self.pos}")
         self.pos = end
@@ -328,13 +589,16 @@ def _resolve_standalone_burst_slots(
     if not targets:
         return True
     slot_sides = [int(s.get("side", 0)) if isinstance(s, dict) else 0 for s in slots]
-    fps = (n_frames / duration) if duration > 1.0 else 30.0
+    t0 = read_frame(0)[0]
+    t_end = read_frame(n_frames - 1)[0] if n_frames > 1 else t0
+    span = t_end - t0
+    fps = ((n_frames - 1) / span) if span > 1.0 else ((n_frames / duration) if duration > 1.0 else 30.0)
     for ev, kind, opp_side in targets:
         t_ev = _safe_float(ev.get("t"))
-        est = max(0, min(n_frames - 1, int(round(t_ev * fps))))
+        est = max(0, min(n_frames - 1, int(round((t_ev - t0) * fps))))
         ft = read_frame(est)[0]
         if abs(ft - t_ev) > 0.05:
-            est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * 30.0))))
+            est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * fps))))
         if est < n_frames - 1 and read_frame(est)[0] < t_ev:
             est += 1
         lo = max(0, est - 1)
@@ -379,7 +643,13 @@ def _update_vbr_target(out: bytearray, target: int | None, meta_only: bool = Fal
     return target
 
 
-def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None, meta_only: bool = False) -> tuple[dict, list[dict], list[dict]]:
+def _parse_vbr_out(
+    out: bytearray,
+    keep_event_kinds: set[str] | frozenset[str] | None,
+    meta_only: bool = False,
+    keep_sfx_names: frozenset[str] | None = None,
+    skip_d_kinds: frozenset[str] | None = None,
+) -> tuple[dict, list[dict], list[dict]]:
     if len(out) < 8 or out[:4] != b"VBRP":
         raise ValueError("Bad VBRP magic")
     r = GodotVarReader(out, 8)
@@ -387,7 +657,11 @@ def _parse_vbr_out(out: bytearray, keep_event_kinds: set[str] | None, meta_only:
     if meta_only:
         return meta, [], []
     slots = r.read_var()
-    events = r.read_events_filtered(keep_event_kinds) if keep_event_kinds is not None else r.read_var()
+    events = (
+        r.read_events_filtered(keep_event_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds)
+        if keep_event_kinds is not None
+        else r.read_var()
+    )
     return meta, slots, events
 
 
@@ -409,9 +683,11 @@ def _decompress_vbr_block(comp: bytes, budget: int) -> bytes:
 
 def _read_vbr_stream(
     f: Any,
-    keep_event_kinds: set[str] | None = None,
+    keep_event_kinds: set[str] | frozenset[str] | None = None,
     *,
     meta_only: bool = False,
+    keep_sfx_names: frozenset[str] | None = None,
+    skip_d_kinds: frozenset[str] | None = None,
 ) -> tuple[dict, list[dict], list[dict]]:
     hdr = f.read(16)
     if len(hdr) < 16 or hdr[:4] != b"GCPF":
@@ -461,7 +737,10 @@ def _read_vbr_stream(
         if target is not None and len(out) >= target:
             break
     events_end = target
-    meta, slots, events = _parse_vbr_out(out, keep_event_kinds, meta_only=meta_only)
+    meta, slots, events = _parse_vbr_out(
+        out, keep_event_kinds, meta_only=meta_only,
+        keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds,
+    )
     if (
         not meta_only
         and events_end is not None
@@ -532,17 +811,43 @@ def _read_vbr_stream(
 
 def read_vbr_meta_slots_events(
     raw: bytes,
-    keep_event_kinds: set[str] | None = None,
+    keep_event_kinds: set[str] | frozenset[str] | None = None,
+    *,
+    keep_sfx_names: frozenset[str] | None = None,
+    skip_d_kinds: frozenset[str] | None = None,
 ) -> tuple[dict, list[dict], list[dict]]:
-    return _read_vbr_stream(io.BytesIO(raw), keep_event_kinds)
+    return _read_vbr_stream(io.BytesIO(raw), keep_event_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds)
 
 
 def read_vbr_file_meta_slots_events(
     path: pathlib.Path,
-    keep_event_kinds: set[str] | None = None,
+    keep_event_kinds: set[str] | frozenset[str] | None = None,
+    *,
+    keep_sfx_names: frozenset[str] | None = None,
+    skip_d_kinds: frozenset[str] | None = None,
 ) -> tuple[dict, list[dict], list[dict]]:
     with open(path, "rb") as f:
-        return _read_vbr_stream(f, keep_event_kinds)
+        return _read_vbr_stream(f, keep_event_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds)
+
+
+def read_vbr_match_and_pbp(
+    source: pathlib.Path | bytes,
+    match_kinds: set[str] | frozenset[str],
+    pbp_kinds: set[str] | frozenset[str],
+    keep_sfx_names: frozenset[str],
+    skip_d_kinds: frozenset[str],
+) -> tuple[dict, list[dict], list[dict], list[dict]]:
+    """Parse a `.vbr` once for both match-only (`point`/`seat`) and PBP reconstruction."""
+    if isinstance(source, pathlib.Path):
+        meta, slots, events = read_vbr_file_meta_slots_events(
+            source, keep_event_kinds=pbp_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds
+        )
+    else:
+        meta, slots, events = read_vbr_meta_slots_events(
+            source, keep_event_kinds=pbp_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds
+        )
+    match_events = [e for e in events if e.get("k") in match_kinds]
+    return meta, slots, match_events, events
 
 
 def read_vbr_file_meta(path: pathlib.Path) -> dict:

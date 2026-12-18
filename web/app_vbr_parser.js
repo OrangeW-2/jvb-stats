@@ -728,19 +728,25 @@ const __jvbVbrParser = (() => {
       const slotSides = slots.map(s => Math.trunc(numVal(s.side, 0)));
       const targets = findStandaloneBurstTargets(events, nSlots, slotSides);
       if (!targets.length) return true;
-      const nFrames = cnt / stride, fStart = eventsEnd + 4, fps = duration > 1 ? nFrames / duration : 30;
+      const nFrames = cnt / stride, fStart = eventsEnd + 4;
       const readFrame = async fi => {
         const b = await readBytes(fStart + fi * strideBytes, strideBytes);
         return b ? (b === tmp ? tmpDv : new DataView(b.buffer, b.byteOffset, strideBytes)) : null;
       };
+      const f0 = await readFrame(0);
+      if (!f0) return false;
+      const fEnd = nFrames > 1 ? await readFrame(nFrames - 1) : f0;
+      if (!fEnd) return false;
+      const t0 = f0.getFloat32(0, true), tEnd = fEnd.getFloat32(0, true), span = tEnd - t0;
+      const fps = span > 1 ? (nFrames - 1) / span : (duration > 1 ? nFrames / duration : 30);
       for (let ti = 0; ti < targets.length; ti++) {
         const [ev, kind, oppSide] = targets[ti], tEv = numVal(ev.t);
-        let est = Math.max(0, Math.min(nFrames - 1, Math.round(tEv * fps)));
+        let est = Math.max(0, Math.min(nFrames - 1, Math.round((tEv - t0) * fps)));
         let dv = await readFrame(est);
         if (!dv) return false;
         const ft = dv.getFloat32(0, true);
         if (Math.abs(ft - tEv) > 0.05) {
-          est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * 30)));
+          est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * fps)));
           dv = await readFrame(est);
           if (!dv) return false;
         }
@@ -800,7 +806,7 @@ const __jvbVbrParser = (() => {
   async function runWorkerPool(vbrItems, completed, results, fileErrors, onProgress) {
     const total = vbrItems.length;
     const hw = typeof navigator !== "undefined" ? Number(navigator.hardwareConcurrency) : 0;
-    const workerCount = Math.max(1, Math.min(total, Number.isFinite(hw) && hw > 0 ? hw : 4, 12));
+    const workerCount = Math.max(1, Math.min(total, Number.isFinite(hw) && hw > 0 ? hw : 4, 8));
     const workerSrc = [
       '"use strict";',
       `const __inf = (${createVbrInflateCore.toString()})();`,

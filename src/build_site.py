@@ -272,8 +272,10 @@ def build_site(
     try:
         blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
         sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
-        prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
-        vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz", match_only=True)
+        raw_by_token = ing._collect_raw_matches_by_token(blobs, sid_latest, name_to_sid)
+        prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid, raw_by_token=raw_by_token)
+        preparsed_vbr: dict[str, tuple[float, dict, list, list]] = {}
+        vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz", match_only=True, parsed_pbp_out=preparsed_vbr)
         matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
         matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
@@ -352,7 +354,7 @@ def build_site(
             for m in matches
         ]
 
-        box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid)
+        box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid, raw_by_token=raw_by_token)
         box_matches = [
             bm for bm in box_data["matches"]
             if _is_allowed_game(
@@ -371,6 +373,7 @@ def build_site(
         local_root, include_local, sid_latest, name_to_sid,
         archive_path=pbp_archive_path, submissions_dir=submissions_dir,
         preloaded_archive_bytes=pre_arch,
+        preparsed_vbr=preparsed_vbr,
     )
     rallies = [
         r for r in pbp_data["rallies"]

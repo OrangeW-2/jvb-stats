@@ -31,7 +31,7 @@
     function renderEntry(entry, isLatest) {
       const imgSrc = safeImgSrc(entry.image);
       const imgHtml = imgSrc
-        ? `<img src="${esc(imgSrc)}" alt="${esc(entry.image_alt || entry.title)}" loading="${isLatest ? "eager" : "lazy"}" style="width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--line);" />`
+        ? `<img src="${esc(imgSrc)}" alt="${esc(entry.image_alt || entry.title)}" loading="${isLatest ? "eager" : "lazy"}" decoding="async" style="width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--line);" />`
         : "";
       const listHtml = (entry.items || [])
         .map(item => `<li>${fmtInline(item)}</li>`)

@@ -35,6 +35,8 @@ SFX_ALLOW = frozenset(
     {"spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"}
 )
 
+PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
+
 NEAR_WINDOW_S = 0.02
 OWN_BURST_WINDOW_S = 0.005
 STANDALONE_WINDOW_S = 0.01

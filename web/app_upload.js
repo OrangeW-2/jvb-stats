@@ -397,11 +397,17 @@
   const modalBody = document.getElementById("upload-modal-body");
   if (!uploadModal || !modalBody) return;
 
-  const escHtml = s => typeof esc === "function"
-    ? esc(s)
+  const __host = globalThis.__jvbUploadHost || null;
+  const _openModal = __host && __host.openModal ? __host.openModal : (typeof openModal === "function" ? openModal : null);
+  const _closeModal = __host && __host.closeModal ? __host.closeModal : (typeof closeModal === "function" ? closeModal : null);
+  const _esc = __host && __host.esc ? __host.esc : (typeof esc === "function" ? esc : null);
+  const _safeName = __host && __host.safeName ? __host.safeName : (typeof safeName === "function" ? safeName : null);
+  const _getSiteData = () => (__host && typeof __host.getSiteData === "function" ? __host.getSiteData() : (typeof SITE_DATA !== "undefined" ? SITE_DATA : null));
+  const escHtml = s => _esc
+    ? _esc(s)
     : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  const cleanContribName = (n, id) => typeof safeName === "function"
-    ? safeName(n, id)
+  const cleanContribName = (n, id) => _safeName
+    ? _safeName(n, id)
     : (String(n || "").trim() || (id ? `Unnamed (${id})` : "Unnamed"));
   const fmtContribDate = iso => {
     const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -410,8 +416,9 @@
     return mo ? `${mo} ${Number(m[3])}` : m[0];
   };
   function renderRecentUploadsHtml() {
-    const raw = (typeof SITE_DATA !== "undefined" && SITE_DATA && SITE_DATA.meta && Array.isArray(SITE_DATA.meta.recent_uploads))
-      ? SITE_DATA.meta.recent_uploads : [];
+    const siteData = _getSiteData();
+    const raw = (siteData && siteData.meta && Array.isArray(siteData.meta.recent_uploads))
+      ? siteData.meta.recent_uploads : [];
     if (!raw.length) return "";
     const byPlayer = new Map();
     for (const u of raw) {
@@ -673,11 +680,15 @@
   function requestCloseUploadModal() {
     if (busy && !window.confirm("An upload or folder scan is still in progress. Cancel and close?")) return;
     if (activeXhr) { try { activeXhr.abort(); } catch (_) {} activeXhr = null; }
-    closeModal(uploadModal);
+    if (_closeModal) _closeModal(uploadModal);
   }
-  document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
-    btn.addEventListener("click", () => openModal(uploadModal, copyBtn || folderDrop));
-  });
+  const openUploadModal = () => { if (_openModal) _openModal(uploadModal, copyBtn || folderDrop); };
+  globalThis.__jvbOpenUploadModal = openUploadModal;
+  if (!globalThis.__jvbUploadLazy) {
+    document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
+      btn.addEventListener("click", openUploadModal);
+    });
+  }
   if (closeUploadBtn) closeUploadBtn.addEventListener("click", requestCloseUploadModal);
   uploadModal.addEventListener("click", e => { if (e.target === uploadModal) requestCloseUploadModal(); });
   document.addEventListener("keydown", e => {

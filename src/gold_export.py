@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -21,15 +22,18 @@ CSS_FILES: tuple[str, ...] = (
     "app_simple.css",
 )
 
-JS_FILES: tuple[str, ...] = (
+UPLOAD_JS_FILES: tuple[str, ...] = (
+    "app_vbr_inflate.js",
+    "app_vbr_parser.js",
+    "app_upload.js",
+)
+
+CORE_JS_FILES: tuple[str, ...] = (
     "app_state.js",
     "app_core.js",
     "app_roles.js",
     "app_extra.js",
     "app_views.js",
-    "app_vbr_inflate.js",
-    "app_vbr_parser.js",
-    "app_upload.js",
     "app_simple.js",
     "app_about.js",
     "app_pin.js",
@@ -38,6 +42,8 @@ JS_FILES: tuple[str, ...] = (
     "app_router.js",
     "app_changelog.js",
 )
+
+JS_FILES: tuple[str, ...] = CORE_JS_FILES[:5] + UPLOAD_JS_FILES + CORE_JS_FILES[5:]
 
 RANK_BADGE_ASSETS: tuple[str, ...] = (
     "ranks/novice.svg",
@@ -57,7 +63,7 @@ STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "sitemap.xml",
     "manifest.webmanifest",
     "CHANGELOG.md",
-    "changelog-demo.png",
+    "changelog-demo.webp",
     *RANK_BADGE_ASSETS,
 )
 
@@ -74,9 +80,16 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "specialists",
 )
 
+_THEME_INIT_JS = (
+    '(function(){try{var t=localStorage.getItem("jv_theme");'
+    'document.documentElement.setAttribute("data-theme",t==="dark"?"dark":"light");}'
+    'catch(e){document.documentElement.setAttribute("data-theme","light");}})();'
+)
+_THEME_INIT_CSP_HASH = f"'sha256-{base64.b64encode(hashlib.sha256(_THEME_INIT_JS.encode('utf-8')).digest()).decode('ascii')}'"
+
 _CSP_SPLIT = (
     '<meta http-equiv="Content-Security-Policy" '
-    'content="default-src \'none\'; script-src \'self\'; '
+    f'content="default-src \'none\'; script-src \'self\' {_THEME_INIT_CSP_HASH}; '
     'worker-src \'self\' blob:; '
     'style-src \'self\' \'unsafe-inline\' https://fonts.googleapis.com; '
     'font-src https://fonts.gstatic.com; '
@@ -92,12 +105,6 @@ _CSP_INLINE = (
     'font-src https://fonts.gstatic.com; '
     'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
     'img-src \'self\' data:; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
-)
-
-_THEME_INIT_JS = (
-    '(function(){try{var t=localStorage.getItem("jv_theme");'
-    'document.documentElement.setAttribute("data-theme",t==="dark"?"dark":"light");}'
-    'catch(e){document.documentElement.setAttribute("data-theme","light");}})();'
 )
 
 _SPLIT_PREAMBLE_JS = """(async function () {
@@ -424,7 +431,7 @@ def export_site(
     if not split:
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
-        for asset in ("CHANGELOG.md", "changelog-demo.png", *RANK_BADGE_ASSETS):
+        for asset in ("CHANGELOG.md", "changelog-demo.webp", *RANK_BADGE_ASSETS):
             _copy_if_distinct(root_dir / asset, out_dir / asset)
         inline_bundle = {k: v for k, v in bundle.items() if not k.startswith("_")}
         inline_meta = dict(bundle["meta"])
@@ -513,14 +520,17 @@ def export_site(
         if key in bundle:
             summary[key] = bundle[key]
 
-    app_js_text = f"{_SPLIT_PREAMBLE_JS}{js_modules_text}\n}})();\n"
-    theme_filename = f"theme.{_short_hash(_THEME_INIT_JS)}.js"
+    core_js_text = _concat_web_files(web_dir, CORE_JS_FILES)
+    upload_js_text = '"use strict";\n' + _concat_web_files(web_dir, UPLOAD_JS_FILES) + "\n"
+    app_js_text = f"{_SPLIT_PREAMBLE_JS}{core_js_text}\n}})();\n"
     css_filename = f"app.{_short_hash(css_text)}.css"
     app_filename = f"app.{_short_hash(app_js_text)}.js"
+    upload_filename = f"upload.{_short_hash(upload_js_text)}.js"
 
     head_assets = (
         '<link rel="preload" href="data/summary.json?v=__DATA_VER__" as="fetch" crossorigin />\n'
-        f'  <script src="assets/{theme_filename}"></script>\n'
+        f'  <meta name="jvb-upload-js" content="assets/{upload_filename}" />\n'
+        f'  <script>{_THEME_INIT_JS}</script>\n'
         f'  <link rel="stylesheet" href="assets/{css_filename}" />'
     )
     body_scripts = f'<script src="assets/{app_filename}" defer></script>'
@@ -576,10 +586,10 @@ def export_site(
         player_buckets_bytes = sum(bucket_sizes[: len(p_buckets)])
         match_buckets_bytes = sum(bucket_sizes[len(p_buckets):])
 
-        (stage_assets / theme_filename).write_text(_THEME_INIT_JS, encoding="utf-8")
         (stage_assets / css_filename).write_text(css_text, encoding="utf-8")
         (stage_assets / app_filename).write_text(app_js_text, encoding="utf-8")
-        assets_bytes = sum(len(s.encode("utf-8")) for s in (_THEME_INIT_JS, css_text, app_js_text))
+        (stage_assets / upload_filename).write_text(upload_js_text, encoding="utf-8")
+        assets_bytes = sum(len(s.encode("utf-8")) for s in (css_text, app_js_text, upload_js_text))
 
         stage_html = tmp_root / out_path.name
         stage_html.write_text(out_html, encoding="utf-8")

@@ -39,6 +39,7 @@ VBR_RAW_KEEP_EVENTS = frozenset(
 VBR_KEEP_META = frozenset({
     "online", "practice", "home_sets", "away_sets", "team_size", "stage", "match_seed",
     "recorded_at", "duration", "set_points", "sets_to_win", "home_score", "away_score",
+    "blk_attr",
 })
 VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
@@ -278,6 +279,8 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
             clean_d["vy"] = float(d["vy"])
         elif isinstance(d.get("d"), (list, tuple)) and len(d["d"]) > 1:
             clean_d["vy"] = float(d["d"][1])
+        if isinstance(d.get("slot"), int) and not isinstance(d.get("slot"), bool):
+            clean_d["slot"] = int(d["slot"])
         return {"t": t, "k": kind, "d": clean_d}
     if kind == "float":
         if d.get("t") != "block broken!":
@@ -447,6 +450,7 @@ def ingest_bundle(
     bundle_path: pathlib.Path,
     *,
     skip_if_seen: bool = True,
+    vacuum: bool = True,
 ) -> dict[str, int]:
     """Ingest a .zip or .json.gz bundle atomically into the SQLite Silver corpus."""
     path = pathlib.Path(bundle_path)
@@ -460,7 +464,7 @@ def ingest_bundle(
             return {
                 "skipped": 1, "profile_matches_added": 0, "profile_matches_updated": 0,
                 "vbr_added": 0, "vbr_updated": 0, "pbp_sessions_updated": 0,
-                "pbp_rallies_total": 0, "recent_uploads_added": 0,
+                "pbp_rallies_total": 0, "recent_uploads_added": 0, "pbp_deleted": 0,
             }
 
     staged_profiles: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]] = {}
@@ -520,7 +524,8 @@ def ingest_bundle(
                     mt_ts = dt.datetime(*info.date_time, tzinfo=dt.timezone.utc).timestamp()
                     raw_bytes = _read_zip_capped(zf, nm, r2_sync.MAX_ZIP_VBR_RAW_BYTES)
                     meta, slots, events = vbr_reader.read_vbr_meta_slots_events(
-                        raw_bytes, keep_event_kinds=VBR_RAW_KEEP_EVENTS
+                        raw_bytes, keep_event_kinds=VBR_RAW_KEEP_EVENTS,
+                        keep_sfx_names=VBR_PBP_SFX_ALLOW, skip_d_kinds=VBR_PBP_PRESENCE_KINDS,
                     )
                     _stage_vbr_item(
                         {"file": nm, "meta": meta, "slots": slots, "events": events},
@@ -635,14 +640,14 @@ def ingest_bundle(
         conn.execute("INSERT OR REPLACE INTO ingested_bundles (sha256, source_name, ingested_at_utc) VALUES (?, ?, ?)", (digest, path.name, now_iso))
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
 
-    if pbp_deleted:
+    if pbp_deleted and vacuum:
         conn.execute("VACUUM")
     _clear_conn_read_caches(conn)
     pbp_rallies_total = int(conn.execute("SELECT COUNT(*) FROM pbp_rallies").fetchone()[0])
     return {
         "skipped": 0, "profile_matches_added": profile_added, "profile_matches_updated": profile_updated,
         "vbr_added": vbr_added, "vbr_updated": vbr_updated, "pbp_sessions_updated": pbp_sessions_updated,
-        "pbp_rallies_total": pbp_rallies_total, "recent_uploads_added": uploads_added,
+        "pbp_rallies_total": pbp_rallies_total, "recent_uploads_added": uploads_added, "pbp_deleted": int(pbp_deleted),
     }
 
 
@@ -758,16 +763,10 @@ def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dic
 
 
 def iter_sqlite_vbr_match_entries(db_path: pathlib.Path) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
-    """Return VBR entries with only 'point' and 'seat' events extracted via SQLite json_each."""
+    """Return VBR entries with only 'point' and 'seat' events filtered in Python."""
     def _load(conn: sqlite3.Connection) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
-        rows = conn.execute(
-            "SELECT file_name, mtime_ts, meta_json, slots_json, "
-            "COALESCE((SELECT json_group_array(json(value)) FROM ("
-            "SELECT key, value FROM json_each(vbr_replays.events_json) "
-            "WHERE type = 'object' AND json_extract(value, '$.k') IN ('point', 'seat') ORDER BY key)), '[]') "
-            "FROM vbr_replays ORDER BY replay_key"
-        ).fetchall()
-        return [(f"{CORPUS_DB_FILENAME}:{fn}", float(mt), json.loads(mj), json.loads(sj), json.loads(ej)) for fn, mt, mj, sj, ej in rows]
+        rows = conn.execute("SELECT file_name, mtime_ts, meta_json, slots_json, events_json FROM vbr_replays ORDER BY replay_key").fetchall()
+        return [(f"{CORPUS_DB_FILENAME}:{fn}", float(mt), json.loads(mj), json.loads(sj), [e for e in json.loads(ej) if isinstance(e, dict) and e.get("k") in ("point", "seat")]) for fn, mt, mj, sj, ej in rows]
 
     return list(_cached_sqlite_read("vbr_match_entries", db_path, _load))
 
@@ -817,15 +816,13 @@ def iter_sqlite_vbr_entries_uncached(db_path: pathlib.Path, skip_seeds: set[int]
 
 
 def cache_vbr_pbp_rallies(
-    conn: sqlite3.Connection,
-    sid_latest: dict[str, str] | None = None,
-    name_to_sid: dict[str, str] | None = None,
+    conn: sqlite3.Connection, sid_latest: dict[str, str] | None = None, name_to_sid: dict[str, str] | None = None,
+    *, vacuum: bool = True,
 ) -> dict[str, int]:
     """Persist missing/updated src='vbr' PBP rallies in SQLite without overwriting full-contact sessions."""
     valid, cached_seeds, cached_empty = _read_vbr_pbp_cache_meta(conn)
-    existing_sess = {
-        sk: (str(src), int(rc)) for sk, src, rc in conn.execute("SELECT session_key, src, rally_count FROM pbp_sessions")
-    }
+    existing_sess = {sk: (str(src), int(rc)) for sk, src, rc in conn.execute("SELECT session_key, src, rally_count FROM pbp_sessions")}
+    block_ok_by_sess = {str(sk): bool(bo) for sk, bo in conn.execute("SELECT session_key, json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE rally_idx = 0")}
     rows_by_seed: dict[int, list[tuple[str, int]]] = {}
     max_ev: dict[int, int] = {}
     blk_seeds: set[int] = set()
@@ -848,7 +845,7 @@ def cache_vbr_pbp_rallies(
                 meta_dirty = True
             continue
         if sess is not None and sess[1] > 0:
-            if cached_seeds.get(s_str) == m_ev and (s not in blk_seeds or ((bo := conn.execute("SELECT json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE session_key = ? LIMIT 1", (f"seed:{s}",)).fetchone()) and bo[0])):
+            if cached_seeds.get(s_str) == m_ev and (s not in blk_seeds or block_ok_by_sess.get(f"seed:{s}", False)):
                 continue
         elif cached_empty.get(s_str) == m_ev:
             continue
@@ -890,13 +887,13 @@ def cache_vbr_pbp_rallies(
                 cached_empty.pop(s_str, None)
                 continue
             if rs:
-                prev_bo = row is not None and conn.execute("SELECT json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE session_key = ? LIMIT 1", (sk,)).fetchone()
-                if row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not (prev_bo and prev_bo[0])):
+                if row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False)):
                     updated, deleted = _upsert_pbp_session(conn, sk, "vbr", rs)
                     if updated:
                         pbp_deleted = pbp_deleted or deleted
                         sessions_updated += 1
                         rallies_written += len(rs)
+                        block_ok_by_sess[sk] = bool(rs[0].get("block_ok"))
                 cached_seeds[s_str] = m_ev
                 cached_empty.pop(s_str, None)
             elif row is not None and int(row[1]) > 0:
@@ -913,10 +910,10 @@ def cache_vbr_pbp_rallies(
         if sessions_updated:
             conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
 
-    if pbp_deleted:
+    if pbp_deleted and vacuum:
         conn.execute("VACUUM")
     _clear_conn_read_caches(conn)
-    return {"seeds_checked": len(pending_seeds), "sessions_updated": sessions_updated, "rallies_written": rallies_written, "empty_seeds": empty_count}
+    return {"seeds_checked": len(pending_seeds), "sessions_updated": sessions_updated, "rallies_written": rallies_written, "empty_seeds": empty_count, "pbp_deleted": int(pbp_deleted)}
 
 
 def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
@@ -954,23 +951,14 @@ def _is_allowed_mode_team(mode: str, team_a: list[str], team_b: list[str], cpu_k
 
 
 def count_allowed_pbp_rallies(db_path: pathlib.Path) -> int:
-    """Count 4v4/5v5 rallies with at most 1 CPU per side using SQLite JSON functions (skips contacts)."""
+    """Count 4v4/5v5 rallies with at most 1 CPU per side using cached Python rows."""
     import ingest as ing
 
     cpu = ing.CPU_KEY
-    pos_arr = "CASE WHEN json_type(rally_json, '$.team_pos') = 'array' THEN json_extract(rally_json, '$.team_pos') ELSE '[]' END"
-    neg_arr = "CASE WHEN json_type(rally_json, '$.team_neg') = 'array' THEN json_extract(rally_json, '$.team_neg') ELSE '[]' END"
-    n_expr = "CAST(substr(json_extract(rally_json, '$.mode'), 1, 1) AS INTEGER)"
-    sql = (
-        f"SELECT COUNT(*) FROM pbp_rallies WHERE json_extract(rally_json, '$.mode') IN ('4v4', '5v5') "
-        f"AND ((SELECT COUNT(*) FROM json_each({pos_arr}) WHERE value = ?) + MAX(0, {n_expr} - json_array_length({pos_arr}))) <= 1 "
-        f"AND ((SELECT COUNT(*) FROM json_each({neg_arr}) WHERE value = ?) + MAX(0, {n_expr} - json_array_length({neg_arr}))) <= 1"
+    return sum(
+        1 for r in iter_sqlite_pbp_rallies(db_path)
+        if _is_allowed_mode_team(str(r.get("mode") or ""), r.get("team_pos") if isinstance(r.get("team_pos"), list) else [], r.get("team_neg") if isinstance(r.get("team_neg"), list) else [], cpu)
     )
-    conn = _open_existing_db(db_path)
-    try:
-        return int(conn.execute(sql, (cpu, cpu)).fetchone()[0])
-    finally:
-        conn.close()
 
 
 def verify_against_prev_db(prev_db: pathlib.Path, meta: dict[str, Any]) -> None:

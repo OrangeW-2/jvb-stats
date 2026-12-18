@@ -194,6 +194,7 @@ def _collect_vbr_pbp_rallies(
     archived_seeds: set,
     stats: Counter,
     local_covered_seeds: set | None = None,
+    preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
 
@@ -276,8 +277,17 @@ def _collect_vbr_pbp_rallies(
     if include_local and local_root and (local_root / "replays").exists():
         skip_local = covered_seeds | archived_seeds if local_covered_seeds is None else local_covered_seeds
         uncovered_paths: list[tuple[pathlib.Path, Any]] = []
+        preparsed_items: list[tuple[pathlib.Path, Any, tuple[float, dict, list, list]]] = []
         for path in sorted((local_root / "replays").glob("*.vbr")):
             stats["local_vbr_scanned"] += 1
+            cached_ent = preparsed_vbr.get(path.name) if preparsed_vbr else None
+            if cached_ent is not None:
+                seed = cached_ent[1].get("match_seed")
+                if seed is not None and seed in skip_local:
+                    stats["local_vbr_skipped_covered"] += 1
+                    continue
+                preparsed_items.append((path, seed, cached_ent))
+                continue
             try:
                 meta = _ing.read_vbr_file_meta(path)
             except Exception:
@@ -294,7 +304,10 @@ def _collect_vbr_pbp_rallies(
         def _parse_local(item: tuple[pathlib.Path, Any]) -> tuple[pathlib.Path, Any, list[dict] | None]:
             lp, lseed = item
             try:
-                meta, slots, events = _ing.read_vbr_file_meta_slots_events(lp, keep_event_kinds=keep_kinds)
+                meta, slots, events = _ing.read_vbr_file_meta_slots_events(
+                    lp, keep_event_kinds=keep_kinds,
+                    keep_sfx_names=vbr_pbp.SFX_ALLOW, skip_d_kinds=vbr_pbp.PRESENCE_KINDS,
+                )
                 rs, _ = vbr_pbp.reconstruct_with_stats(
                     lp.name, lp.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid
                 )
@@ -302,11 +315,20 @@ def _collect_vbr_pbp_rallies(
             except Exception:
                 return lp, lseed, None
 
+        parsed_local: list[tuple[pathlib.Path, Any, list[dict] | None]] = []
+        for lp, lseed, (mt_ts, meta, slots, events) in preparsed_items:
+            try:
+                rs, _ = vbr_pbp.reconstruct_with_stats(
+                    lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid
+                )
+                parsed_local.append((lp, lseed, rs))
+            except Exception:
+                parsed_local.append((lp, lseed, None))
         if len(uncovered_paths) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(uncovered_paths))) as ex:
-                parsed_local = list(ex.map(_parse_local, uncovered_paths))
+            with ThreadPoolExecutor(max_workers=min(2, len(uncovered_paths))) as ex:
+                parsed_local.extend(ex.map(_parse_local, uncovered_paths))
         else:
-            parsed_local = [_parse_local(item) for item in uncovered_paths]
+            parsed_local.extend(_parse_local(item) for item in uncovered_paths)
         for lp, lseed, rs in parsed_local:
             if rs is None:
                 stats["vbr_read_errors"] += 1
@@ -330,6 +352,7 @@ def extract_pbp_rallies(
     submissions_dir: pathlib.Path | None = None,
     preloaded_archive_bytes: bytes | None = None,
     preloaded_archive_doc: dict | None = None,
+    preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
 ) -> dict:
     """Extract contact-only PBP rallies from `.vbr` replays and existing contact archives."""
     stats = Counter()
@@ -409,6 +432,7 @@ def extract_pbp_rallies(
         local_root, include_local, submissions_dir, sid_latest, name_to_sid,
         set(), archived_full_seeds, stats,
         local_covered_seeds=all_archived_seeds,
+        preparsed_vbr=preparsed_vbr,
     )
 
     rallies_out: list[dict] = []

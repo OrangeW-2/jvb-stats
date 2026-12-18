@@ -162,6 +162,58 @@
     });
   });
 
+  globalThis.__jvbUploadHost = {
+    openModal,
+    closeModal,
+    esc,
+    safeName: typeof safeName === "function" ? safeName : null,
+    getSiteData: () => SITE_DATA,
+  };
+  const _uploadMeta = document.querySelector('meta[name="jvb-upload-js"]');
+  const _uploadBundleUrl = _uploadMeta ? (_uploadMeta.getAttribute("content") || "").trim() : "";
+  if (_uploadBundleUrl) {
+    globalThis.__jvbUploadLazy = true;
+    let _uploadBundlePromise = null;
+    const ensureUploadBundle = () => {
+      if (typeof globalThis.__jvbOpenUploadModal === "function") return Promise.resolve();
+      if (_uploadBundlePromise) return _uploadBundlePromise;
+      _uploadBundlePromise = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = _uploadBundleUrl;
+        s.async = true;
+        s.onload = () => resolve();
+        s.onerror = () => {
+          s.remove();
+          _uploadBundlePromise = null;
+          reject(new Error("Failed to load uploader"));
+        };
+        document.head.appendChild(s);
+      });
+      return _uploadBundlePromise;
+    };
+    document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const body = document.getElementById("upload-modal-body");
+        if (typeof globalThis.__jvbOpenUploadModal !== "function") {
+          const prevLabel = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "loading...";
+          if (body && !body.childElementCount) body.textContent = "Loading uploader...";
+          try {
+            await ensureUploadBundle();
+          } catch (_) {
+            if (body) body.textContent = "Failed to load uploader. Please try again.";
+            return;
+          } finally {
+            btn.disabled = false;
+            btn.textContent = prevLabel;
+          }
+        }
+        if (typeof globalThis.__jvbOpenUploadModal === "function") globalThis.__jvbOpenUploadModal();
+      });
+    });
+  }
+
   window.addEventListener("popstate", () => applyUrlState(window.location.search, { fromPop: true }));
 
   (function initViewMode() {

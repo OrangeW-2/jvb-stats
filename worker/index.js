@@ -449,7 +449,11 @@ async function checkGlobalInboxCap(uploads, incomingBytes) {
   let bytes = 0;
   let cursor;
   do {
-    const page = await uploads.list(cursor ? { prefix: "submissions/", cursor } : { prefix: "submissions/" });
+    const page = await uploads.list(
+      cursor
+        ? { prefix: "submissions/", limit: MAX_PENDING_OBJECTS, cursor }
+        : { prefix: "submissions/", limit: MAX_PENDING_OBJECTS }
+    );
     const objs = Array.isArray(page && page.objects) ? page.objects : [];
     for (const obj of objs) {
       count += 1;
@@ -529,21 +533,25 @@ export default {
         return jsonRes({ ok: false, error: valid.error }, 400, env);
       }
 
-      const sha256 = await sha256Hex(bodyRes.bytes);
+      const [sha256, sidHash16Full] = await Promise.all([
+        sha256Hex(bodyRes.bytes),
+        sha256Hex(new TextEncoder().encode(valid.playerSid))
+      ]);
       const dedupeKey = `dedupe/${sha256}`;
-      if (await env.UPLOADS.head(dedupeKey)) {
+      const sidHash16 = sidHash16Full.slice(0, 16);
+      const [existing, sidRate, inbox] = await Promise.all([
+        env.UPLOADS.head(dedupeKey),
+        readSidRate(env.UPLOADS, sidHash16, nowMs),
+        checkGlobalInboxCap(env.UPLOADS, bodyRes.bytes.byteLength)
+      ]);
+      if (existing) {
         logEvent("upload_duplicate", { hash: sha256.slice(0, 12) });
         return jsonRes({ ok: true, duplicate: true, hash: sha256.slice(0, 12) }, 200, env);
       }
-
-      const sidHash16 = (await sha256Hex(new TextEncoder().encode(valid.playerSid))).slice(0, 16);
-      const sidRate = await readSidRate(env.UPLOADS, sidHash16, nowMs);
       if (sidRate.limited) {
         logEvent("upload_rate_limited", { reason: "sid_hourly_cap", sid_hash: sidHash16 });
         return jsonRes({ ok: false, error: "Hourly upload limit reached for this account; try again later" }, 429, env);
       }
-
-      const inbox = await checkGlobalInboxCap(env.UPLOADS, bodyRes.bytes.byteLength);
       if (inbox.exceeded) {
         logEvent("upload_cap_exceeded", { count: inbox.count, bytes: inbox.bytes });
         return jsonRes({ ok: false, error: "Upload inbox is temporarily full; try again later" }, 503, env);
@@ -567,22 +575,26 @@ export default {
           uploaded_at: nowIso
         }
       });
-      await env.UPLOADS.put(dedupeKey, new Uint8Array(0), { customMetadata: { key } });
-
+      const metaWrites = [
+        env.UPLOADS.put(dedupeKey, new Uint8Array(0), { customMetadata: { key } }).catch(err => {
+          console.error("R2 dedupe write error:", err && err.message ? err.message : String(err));
+        })
+      ];
       if (sidRate.supported) {
-        try {
-          await env.UPLOADS.put(
+        metaWrites.push(
+          env.UPLOADS.put(
             sidRate.rateKey,
             JSON.stringify({ timestamps: [...sidRate.recent, nowMs] }),
             {
               httpMetadata: { contentType: "application/json" },
               ...(sidRate.etag ? { onlyIf: { etagMatches: sidRate.etag } } : {})
             }
-          );
-        } catch (err) {
-          console.error("R2 sid rate write error:", err && err.message ? err.message : String(err));
-        }
+          ).catch(err => {
+            console.error("R2 sid rate write error:", err && err.message ? err.message : String(err));
+          })
+        );
       }
+      await Promise.all(metaWrites);
 
       const dispatch = await triggerRebuild(env, fetch, nowMs);
       logEvent("upload_accepted", {

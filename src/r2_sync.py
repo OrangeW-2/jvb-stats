@@ -612,7 +612,7 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
     client_cache: list[_R2Client] = []
     get_client = lambda: client_cache[0] if client_cache else (client_cache.append(create_r2_client(args.bucket)) or client_cache[0])  # noqa: E731
 
-    valid_count = 0
+    valid_keys: list[str] = []
     quarantined_keys: list[str] = []
     import shutil, tempfile
     with tempfile.TemporaryDirectory() as td:
@@ -624,10 +624,9 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
         else:
             boot_conn = corpus_db.init_db(good_db)
             try:
-                if needs_bootstrap:
-                    for bf in bootstrap_files:
-                        if pathlib.Path(bf).is_file():
-                            corpus_db.ingest_bundle(boot_conn, pathlib.Path(bf))
+                for bf in (bootstrap_files if needs_bootstrap else ()):
+                    if pathlib.Path(bf).is_file():
+                        corpus_db.ingest_bundle(boot_conn, pathlib.Path(bf), vacuum=False)
             finally:
                 boot_conn.close()
 
@@ -639,20 +638,17 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
             try:
                 cand_conn = corpus_db.init_db(cand_db)
                 try:
-                    res = corpus_db.ingest_bundle(cand_conn, bp)
+                    res = corpus_db.ingest_bundle(cand_conn, bp, vacuum=False)
                 finally:
                     cand_conn.close()
-                if res.get("skipped", 0) == 0 and (
-                    res["profile_matches_added"] or res["profile_matches_updated"]
-                    or res["vbr_added"] or res["vbr_updated"]
-                ):
+                if res.get("skipped", 0) == 0 and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]):
                     blobs = ing.discover_profile_blobs(None, cand_dir, include_local=False)
                     sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
                     prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
                     vbr_recs, _ = ing.load_vbr_matches(None, cand_dir, False, sid_latest, name_to_sid)
                     ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
                 cand_db.replace(good_db)
-                valid_count += 1
+                valid_keys.append(k)
             except QUARANTINE_EXCS as exc:
                 _quarantine_submission(get_client, k, bp, exc, dry_run=args.dry_run)
                 quarantined_keys.append(k)
@@ -666,9 +662,19 @@ def cmd_validate_inbox(args: argparse.Namespace) -> int:
                 corpus_db.clear_read_caches(cand_db)
                 shutil.rmtree(cand_dir, ignore_errors=True)
 
-    if quarantined_keys and not args.dry_run:
+        if not args.dry_run and (valid_keys or needs_bootstrap):
+            gc = corpus_db.init_db(good_db)
+            try: corpus_db.cache_vbr_pbp_rallies(gc)
+            finally: gc.close()
+            val_dir = staging_dir / "_validated"
+            val_dir.mkdir(parents=True, exist_ok=True)
+            tmp_val = val_dir / f".{corpus_db.CORPUS_DB_FILENAME}.tmp"
+            shutil.copy2(good_db, tmp_val); tmp_val.replace(val_dir / corpus_db.CORPUS_DB_FILENAME)
+            pending["validated_db"], pending["validated_keys"] = f"_validated/{corpus_db.CORPUS_DB_FILENAME}", valid_keys
+
+    if not args.dry_run and (quarantined_keys or valid_keys or needs_bootstrap):
         pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
-    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={valid_count}, quarantined={len(quarantined_keys)}")
+    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}")
     return 0
 
 
@@ -707,25 +713,32 @@ def cmd_compact(args: argparse.Namespace) -> int:
     elif db_path.exists():
         db_path.unlink()
 
+    import shutil, tempfile
+    val_rel = pending.get("validated_db")
+    val_path = (staging_dir / str(val_rel)) if val_rel else None
+    val_ok = bool(val_path and val_path.is_file() and staging_dir.resolve() in val_path.resolve().parents and (needs_bootstrap or prev_etag == _normalize_etag(pending.get("corpus_etag"))) and pending.get("validated_keys") == [k for k, _ in inbox_pairs])
     conn = corpus_db.init_db(db_path)
     try:
-        if needs_bootstrap:
-            for bf in bootstrap_files:
-                bp = pathlib.Path(bf)
-                if not bp.exists():
-                    raise FileNotFoundError(f"Missing bootstrap bundle {bp}")
-                corpus_db.ingest_bundle(conn, bp)
-
         prev_counts = corpus_db.get_counts(conn)
         merged_pairs: list[tuple[str, pathlib.Path]] = []
         quarantined_keys: list[str] = []
-        for k, bp in inbox_pairs:
-            try:
-                corpus_db.ingest_bundle(conn, bp)
-                merged_pairs.append((k, bp))
-            except QUARANTINE_EXCS as exc:
-                _quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
-                quarantined_keys.append(k)
+        any_deleted = False
+        if val_ok and val_path is not None:
+            conn.close(); shutil.copy2(val_path, db_path); conn = corpus_db.init_db(db_path)
+            merged_pairs = list(inbox_pairs)
+        else:
+            if needs_bootstrap:
+                for bf in bootstrap_files:
+                    bp = pathlib.Path(bf)
+                    if not bp.exists(): raise FileNotFoundError(f"Missing bootstrap bundle {bp}")
+                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False).get("pbp_deleted"))
+            for k, bp in inbox_pairs:
+                try:
+                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False).get("pbp_deleted"))
+                    merged_pairs.append((k, bp))
+                except QUARANTINE_EXCS as exc:
+                    _quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
+                    quarantined_keys.append(k)
 
         if not merged_pairs and not needs_bootstrap:
             import player_history
@@ -735,7 +748,9 @@ def cmd_compact(args: argparse.Namespace) -> int:
             print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}, history_seeded={bool(seeded)}).")
             return 0
 
-        corpus_db.cache_vbr_pbp_rallies(conn)
+        cache_res = corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False)
+        if any_deleted or cache_res.get("pbp_deleted"):
+            conn.execute("VACUUM")
         cur_counts = corpus_db.get_counts(conn)
         corpus_db.verify_monotonic(prev_counts, cur_counts)
         corpus_db.verify_integrity(conn)
@@ -743,7 +758,6 @@ def cmd_compact(args: argparse.Namespace) -> int:
         conn.close()
 
     new_zst = corpus_db.compress_db_zst(db_path)
-    import tempfile
     with tempfile.TemporaryDirectory() as td:
         rt_path = corpus_db.decompress_db_zst(new_zst, pathlib.Path(td) / "rt.sqlite")
         rt_conn = corpus_db.init_db(rt_path)
@@ -768,10 +782,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
     bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
     remote_corpus = client.list_prefix("corpus/")
     if remote_corpus.get(corpus_db.CORPUS_R2_KEY) != len(new_zst):
-        raise RuntimeError(
-            f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} "
-            f"(expected {len(new_zst)}, got {remote_corpus.get(corpus_db.CORPUS_R2_KEY)})"
-        )
+        raise RuntimeError(f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} (expected {len(new_zst)}, got {remote_corpus.get(corpus_db.CORPUS_R2_KEY)})")
 
     snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
     if snap_key not in corpus_keys:
@@ -788,12 +799,9 @@ def cmd_compact(args: argparse.Namespace) -> int:
 
     for k, _ in merged_pairs:
         client.delete_key(k)
+    shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
     pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
-    print(
-        f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, "
-        f"bootstrap={needs_bootstrap}, bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) "
-        f"into {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}"
-    )
+    print(f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, bootstrap={needs_bootstrap}, bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}")
     return 0
 
 
