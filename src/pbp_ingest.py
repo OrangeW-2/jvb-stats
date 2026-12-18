@@ -250,9 +250,15 @@ def _collect_vbr_pbp_rallies(
                 stats["zip_vbr_replays"] += 1
                 keep(("seed", seed) if seed is not None else ("file", zp.name, name), rallies)
 
-    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir):
+    import corpus_db
+    db_path = corpus_db.find_corpus_db(submissions_dir)
+    cached_vbr_seeds = corpus_db.get_cached_vbr_pbp_seeds(db_path) if db_path is not None else set()
+    sqlite_skip_seeds = covered_seeds | archived_seeds | cached_vbr_seeds
+    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(
+        submissions_dir, skip_seeds=sqlite_skip_seeds or None
+    ):
         seed = meta.get("match_seed")
-        if seed is not None and (seed in covered_seeds or seed in archived_seeds):
+        if seed is not None and seed in sqlite_skip_seeds:
             stats["vbr_skipped_archived"] += 1
             continue
         vbr_name = src_id.split(":", 1)[1] if ":" in src_id else src_id
@@ -434,7 +440,11 @@ def extract_pbp_rallies(
             _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
-    relinked = [_relink_rally(r, sid_latest, name_to_sid, cache=relink_cache) for r in rallies_out]
+    vbr_ids = {id(r) for r in vbr_rallies}
+    relinked = [
+        _relink_rally(r, sid_latest, name_to_sid, cache=relink_cache, inplace=(id(r) in vbr_ids))
+        for r in rallies_out
+    ]
     stats["merged_rallies"] = len(relinked)
     return {"rallies": relinked, "stats": dict(stats)}
 

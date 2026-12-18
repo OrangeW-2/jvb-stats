@@ -29,6 +29,8 @@ jobs:
       pages: write
       id-token: write
     environment: github-pages
+    outputs:
+      has_work: ${{ steps.pull.outputs.has_work }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,14 +51,25 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Pull corpus and pending submissions from R2
+        id: pull
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz
+        run: |
+          python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz
+          python - <<'PY'
+          import json, os, pathlib
+          pending = json.loads(pathlib.Path("_r2_staging/.pending_inbox.json").read_text(encoding="utf-8"))
+          has_work = bool(pending.get("keys")) or bool(pending.get("needs_sqlite_bootstrap"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"has_work={'true' if has_work else 'false'}\n")
+          print(f"R2 pull has_work={has_work} (keys={len(pending.get('keys') or [])}, bootstrap={bool(pending.get('needs_sqlite_bootstrap'))})")
+          PY
 
       - name: Validate and quarantine pending R2 inbox
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -65,6 +78,7 @@ jobs:
         run: python src/r2_sync.py validate-inbox --staging-dir _r2_staging
 
       - name: Build site
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         run: |
           mkdir -p _site
           PBP_FLAG="--no-pbp-archive"
@@ -75,9 +89,11 @@ jobs:
           test -d _site
 
       - name: Verify built output
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         run: python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
 
       - name: Archive and compact R2 submissions into Silver SQLite
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -86,6 +102,7 @@ jobs:
         run: python src/r2_sync.py compact --staging-dir _r2_staging
 
       - name: Write build summary
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         run: |
           python - <<'PY'
           import json, os, pathlib
@@ -107,9 +124,11 @@ jobs:
           PY
 
       - name: Configure GitHub Pages
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
       - name: Upload Pages artifact
+        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: _site
@@ -141,6 +160,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'schedule' || needs.build.outputs.has_work == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

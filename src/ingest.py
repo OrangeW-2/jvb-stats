@@ -652,6 +652,7 @@ def load_vbr_matches(
     sid_latest_name: dict[str, str],
     name_to_sid: dict[str, str],
     vbr_cache_path: pathlib.Path | None = None,
+    *, match_only: bool = False,
 ) -> tuple[list[MatchRecord], dict[str, int]]:
     records: list[MatchRecord] = []
     stats = Counter()
@@ -732,7 +733,7 @@ def load_vbr_matches(
             except Exception as exc:
                 print(f"WARN: Failed reading VBR from ZIP {zp}: {exc}", file=sys.stderr)
 
-    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir):
+    for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(submissions_dir, match_only=match_only):
         stats["total_entries"] += 1
         _add_vbr(src_id, mt_ts, meta, slots, events)
 

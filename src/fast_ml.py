@@ -557,6 +557,61 @@ def logistic_l2_gram(
     return w
 
 
+def _bt_underdetermined_cov_diag(x_mat: SparseMat, sw: np.ndarray, lam: float) -> np.ndarray:
+    """Compute diag((S^T S + lam I)^-1) via Woodbury without materializing dense S."""
+    n_matches, n_players = x_mat.n_rows, x_mat.n_cols
+    if x_mat.rows.size == 0:
+        return np.full(n_players, 1.0 / lam, dtype=np.float64)
+    sw_vals = x_mat.vals * sw[x_mat.rows]
+    order = np.lexsort((x_mat.rows, x_mat.cols))
+    cs, rs, vs = x_mat.cols[order], x_mat.rows[order], sw_vals[order]
+    if cs.size > 1 and np.any((cs[1:] == cs[:-1]) & (rs[1:] == rs[:-1])):
+        raise ValueError("bradley_terry_fit requires unique (row, col) entries in SparseMat")
+    bounds = np.flatnonzero(cs[1:] != cs[:-1]) + 1
+    starts = np.concatenate(([0], bounds))
+    ends = np.concatenate((bounds, [cs.size]))
+
+    b_mat = np.zeros((n_matches, n_matches), dtype=np.float64)
+    single_items: list[tuple[int, int, float]] = []
+    small_spans: list[tuple[int, int, int]] = []
+    dense_pids: list[int] = []
+    dense_spans: list[tuple[int, int]] = []
+    dense_col_threshold = 256
+    for p_id, st, en in zip(cs[starts], starts, ends):
+        span = int(en - st)
+        if span == 1:
+            r0 = int(rs[st])
+            v0 = float(vs[st])
+            b_mat[r0, r0] += v0 * v0
+            single_items.append((int(p_id), r0, v0))
+        elif span <= dense_col_threshold:
+            rr = rs[st:en]
+            vv = vs[st:en]
+            b_mat[np.ix_(rr, rr)] += np.outer(vv, vv)
+            small_spans.append((int(p_id), int(st), int(en)))
+        else:
+            dense_pids.append(int(p_id))
+            dense_spans.append((int(st), int(en)))
+    if dense_spans:
+        d_mat = np.zeros((n_matches, len(dense_spans)), dtype=np.float64)
+        for j, (st, en) in enumerate(dense_spans):
+            d_mat[rs[st:en], j] = vs[st:en]
+        b_mat += d_mat @ d_mat.T
+    b_mat[np.diag_indices(n_matches)] += lam
+    b_inv = np.linalg.inv(b_mat)
+
+    q = np.zeros(n_players, dtype=np.float64)
+    for p_id, r0, v0 in single_items:
+        q[p_id] = v0 * v0 * b_inv[r0, r0]
+    for p_id, st, en in small_spans:
+        rr = rs[st:en]
+        vv = vs[st:en]
+        q[p_id] = vv @ (b_inv[np.ix_(rr, rr)] @ vv)
+    if dense_spans:
+        q[dense_pids] = np.sum(d_mat * (b_inv @ d_mat), axis=0)
+    return np.maximum(0.0, (1.0 - q) / lam)
+
+
 def bradley_terry_fit(x_mat: SparseMat, y: np.ndarray, lam: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
     """Fit L2 Bradley-Terry model and return (theta, hessian_inv_diag)."""
     n_matches, n_players = x_mat.n_rows, x_mat.n_cols
@@ -566,18 +621,12 @@ def bradley_terry_fit(x_mat: SparseMat, y: np.ndarray, lam: float = 0.5) -> tupl
     lg = x_mat.matvec(theta)
     probs = 1.0 / (1.0 + np.exp(-np.clip(lg, -30.0, 30.0)))
     w = probs * (1.0 - probs)
+    sw = np.sqrt(w)
 
     if 0 < n_matches < n_players:
-        x_dense = np.zeros((n_matches, n_players), dtype=np.float64)
-        x_dense[x_mat.rows, x_mat.cols] = x_mat.vals
-        s_mat = x_dense * np.sqrt(w)[:, None]
-        b_mat = s_mat @ s_mat.T
-        b_mat[np.diag_indices(n_matches)] += lam
-        z_mat = np.linalg.solve(b_mat, s_mat)
-        cov_diag = np.maximum(0.0, (1.0 - np.sum(s_mat * z_mat, axis=0)) / lam)
+        cov_diag = _bt_underdetermined_cov_diag(x_mat, sw, lam)
     else:
         # Weighted Gram X^T diag(w) X via SparseMat scaled by sqrt(w)
-        sw = np.sqrt(w)
         xw = SparseMat(
             n_matches,
             x_mat.n_sparse,

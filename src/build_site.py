@@ -270,7 +270,7 @@ def build_site(
         blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
         sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
         prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
-        vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz")
+        vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz", match_only=True)
         matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
         matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
 
@@ -409,8 +409,10 @@ def build_site(
             "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
             "mmr_matches": len(matches), "mmr_players": len(mmr_players),
-            "pbp_rallies": len(rallies), "pbp_sessions": len({r["session"] for r in rallies}),
-            "pbp_contacts": sum(len(r["contacts"]) for r in rallies), "pbp_qualified": pbp_res["n_qual"],
+            "pbp_rallies": len(rallies),
+            "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
+            "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
+            "pbp_qualified": pbp_res["n_qual"],
             "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": 0.75, "default_m": 200.0,
             "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
             "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),

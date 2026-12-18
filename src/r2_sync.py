@@ -163,24 +163,36 @@ def iter_json_gz_profile_blobs(submissions_dir: pathlib.Path | None) -> list[tup
     return blobs
 
 
-def iter_json_gz_vbr_entries(submissions_dir: pathlib.Path | None) -> list[tuple[str, float, dict, list, list]]:
+def iter_json_gz_vbr_entries(
+    submissions_dir: pathlib.Path | None,
+    *,
+    match_only: bool = False,
+    skip_seeds: set[int] | None = None,
+) -> list[tuple[str, float, dict, list, list]]:
     """Extract pre-parsed .vbr replay entries from Silver jvb.sqlite (if present) and *.json.gz bundles."""
     import corpus_db
 
     out: list[tuple[str, float, dict, list, list]] = []
     db_path = corpus_db.find_corpus_db(submissions_dir)
     if db_path is not None:
-        out.extend(corpus_db.iter_sqlite_vbr_entries(db_path))
+        if match_only:
+            out.extend(corpus_db.iter_sqlite_vbr_match_entries(db_path))
+        elif skip_seeds:
+            out.extend(corpus_db.iter_sqlite_vbr_entries_uncached(db_path, skip_seeds))
+        else:
+            out.extend(corpus_db.iter_sqlite_vbr_entries(db_path))
     for p, doc in iter_json_gz_docs(submissions_dir):
         collected_ts = _parse_iso_utc_ts((doc.get("manifest") or {}).get("collected_at_utc"))
         for item in doc.get("vbr_replays") or []:
             if not isinstance(item, dict):
                 continue
+            meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+            if skip_seeds and (s := corpus_db._as_seed_int(meta.get("match_seed"))) is not None and s in skip_seeds:
+                continue
             fname = str(item.get("file") or "unknown.vbr")
             mt_ts = _parse_iso_utc_ts(item.get("mtime_utc")) or collected_ts
             out.append((
-                f"{p.name}:{fname}", mt_ts,
-                item.get("meta") if isinstance(item.get("meta"), dict) else {},
+                f"{p.name}:{fname}", mt_ts, meta,
                 item.get("slots") if isinstance(item.get("slots"), list) else [],
                 item.get("events") if isinstance(item.get("events"), list) else [],
             ))
@@ -719,6 +731,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
             print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}).")
             return 0
 
+        corpus_db.cache_vbr_pbp_rallies(conn)
         cur_counts = corpus_db.get_counts(conn)
         corpus_db.verify_monotonic(prev_counts, cur_counts)
         corpus_db.verify_integrity(conn)
