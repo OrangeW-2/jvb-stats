@@ -629,7 +629,7 @@
     listEl.style.setProperty("--role-cols", cfg.gridCols);
     if (!shown.length) {
       listEl.classList.remove("has-grid-head");
-      listEl.innerHTML = `<p class="muted" style="padding:12px 4px;">No ${cfg.label.toLowerCase()}s match that filter.</p>`;
+      listEl.innerHTML = `<div class="muted" style="padding:12px 4px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;"><span>No ${cfg.label.toLowerCase()}s match that filter. Can't find yourself?</span><button type="button" class="btn btn-sm" data-open-upload>upload data</button></div>`;
     } else {
       listEl.classList.add("has-grid-head");
       const headHtml = `<div class="s-role-head"><span>${esc(cfg.label.toLowerCase())}</span>${cfg.cols.map(c => {

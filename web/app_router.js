@@ -191,26 +191,28 @@
       });
       return _uploadBundlePromise;
     };
-    document.querySelectorAll("#open-upload, [data-open-upload]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const body = document.getElementById("upload-modal-body");
-        if (typeof globalThis.__jvbOpenUploadModal !== "function") {
-          const prevLabel = btn.textContent;
-          btn.disabled = true;
-          btn.textContent = "loading...";
-          if (body && !body.childElementCount) body.textContent = "Loading uploader...";
-          try {
-            await ensureUploadBundle();
-          } catch (_) {
-            if (body) body.textContent = "Failed to load uploader. Please try again.";
-            return;
-          } finally {
-            btn.disabled = false;
-            btn.textContent = prevLabel;
-          }
+    document.addEventListener("click", async e => {
+      const btn = e.target && e.target.closest ? e.target.closest("#open-upload, [data-open-upload]") : null;
+      if (!btn) return;
+      const dd = document.getElementById("main-search-results");
+      if (dd && dd.contains(btn)) dd.classList.add("hidden");
+      const body = document.getElementById("upload-modal-body");
+      if (typeof globalThis.__jvbOpenUploadModal !== "function") {
+        const prevLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "loading...";
+        if (body && !body.childElementCount) body.textContent = "Loading uploader...";
+        try {
+          await ensureUploadBundle();
+        } catch (_) {
+          if (body) body.textContent = "Failed to load uploader. Please try again.";
+          return;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prevLabel;
         }
-        if (typeof globalThis.__jvbOpenUploadModal === "function") globalThis.__jvbOpenUploadModal();
-      });
+      }
+      if (typeof globalThis.__jvbOpenUploadModal === "function") globalThis.__jvbOpenUploadModal();
     });
   }
 

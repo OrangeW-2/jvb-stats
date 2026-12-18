@@ -323,6 +323,25 @@
     }
   }
 
+  const LAST_UPLOAD_KEY = "jv_last_upload";
+  const STALE_DAYS = 14;
+  const STALE_GAMES = 50;
+
+  function _staleUploadNoteHtml(target) {
+    let rec = null;
+    try { rec = JSON.parse(localStorage.getItem(LAST_UPLOAD_KEY) || "null"); } catch (_) { return ""; }
+    if (!rec || !rec.sid4 || !rec.at || !target || !target.id) return "";
+    const tSid4 = String(target.id).replace(/[^\d]/g, "").slice(-4);
+    if (!tSid4 || tSid4 !== String(rec.sid4).replace(/[^\d]/g, "").slice(-4)) return "";
+    const upMs = Date.parse(rec.at);
+    if (!Number.isFinite(upMs)) return "";
+    const ageDays = Math.floor((Date.now() - upMs) / 86400000);
+    const gamesSince = (typeof target.gp === "number" && typeof rec.gp === "number") ? (target.gp - rec.gp) : 0;
+    if (ageDays < STALE_DAYS && gamesSince < STALE_GAMES) return "";
+    const reason = gamesSince >= STALE_GAMES ? `${gamesSince} games recorded since your last upload` : `Last synced ${ageDays}d ago`;
+    return `<div class="s-pin-stale"><span>${esc(reason)}. Sync before older replays roll off (~75-match limit).</span><button type="button" class="quick-link" data-open-upload>sync folder</button></div>`;
+  }
+
   function renderHomePinCard() {
     const el = document.getElementById("s-pinned-card");
     if (!el) return;
@@ -366,7 +385,8 @@
       </div>
       <div class="mv-strip is-compact">
         ${histRes ? _renderMoveStripHtml(histRes, "home", true) : `<span class="muted">Loading movement history...</span>`}
-      </div>`;
+      </div>
+      ${_staleUploadNoteHtml(target)}`;
 
     const openBtn = document.getElementById("s-pin-open");
     if (openBtn) openBtn.addEventListener("click", () => {

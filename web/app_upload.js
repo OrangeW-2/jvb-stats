@@ -445,15 +445,76 @@
     return `<div class="upload-contribs"><div class="muted" style="font-size:var(--text-sm);margin-bottom:6px;">Recent contributors (${byPlayer.size})</div><div class="row" style="gap:6px;flex-wrap:wrap;">${pills}</div></div>`;
   }
 
+  const UPLOAD_GUIDE_DISMISSED_KEY = "jv_upload_guide_dismissed";
+  const LAST_UPLOAD_KEY = "jv_last_upload";
+  const UPLOAD_IDB_NAME = "jvb_upload_db";
+  const UPLOAD_IDB_STORE = "handles";
+  const UPLOAD_IDB_KEY = "volleyball_dir";
+  const hasDirPicker = typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+  const readLocal = k => { try { return localStorage.getItem(k); } catch (_) { return null; } };
+  const writeLocal = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+  const idbRun = (mode, fn) => new Promise(resolve => {
+    try {
+      if (typeof indexedDB === "undefined") { resolve(null); return; }
+      const req = indexedDB.open(UPLOAD_IDB_NAME, 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore(UPLOAD_IDB_STORE); } catch (_) {} };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        try {
+          const db = req.result, tx = db.transaction(UPLOAD_IDB_STORE, mode);
+          const out = fn(tx.objectStore(UPLOAD_IDB_STORE));
+          out.onsuccess = () => { db.close(); resolve(out.result ?? null); };
+          out.onerror = () => { db.close(); resolve(null); };
+        } catch (_) { resolve(null); }
+      };
+    } catch (_) { resolve(null); }
+  });
+  const saveDirHandle = h => idbRun("readwrite", s => s.put(h, UPLOAD_IDB_KEY));
+  const loadDirHandle = () => idbRun("readonly", s => s.get(UPLOAD_IDB_KEY));
+  const clearDirHandle = () => idbRun("readwrite", s => s.delete(UPLOAD_IDB_KEY));
+  const recordLastUpload = sid4 => {
+    if (!sid4) return;
+    const sd = _getSiteData();
+    const row = sd && Array.isArray(sd.mmr_players)
+      ? sd.mmr_players.find(r => String(r[1] || "").replace(/[^\d]/g, "").slice(-4) === sid4)
+      : null;
+    const gp = row ? Number(row[4]) : null;
+    writeLocal(LAST_UPLOAD_KEY, JSON.stringify({ at: new Date().toISOString(), sid4, gp: Number.isFinite(gp) ? gp : null }));
+  };
+
   modalBody.innerHTML = `
+    <div id="upload-guide" class="upload-guide">
+      <div class="upload-guide-head">
+        <div>
+          <strong>First time uploading? Start here</strong>
+          <p class="muted prose" style="margin-top:2px;">Upload your entire <code>volleyball</code> folder directly in your browser. No scripts or downloads needed.</p>
+        </div>
+        <button id="upload-guide-hide" type="button" class="btn btn-sm">Hide guide</button>
+      </div>
+      <ol class="upload-guide-steps">
+        <li><span class="upload-step-num">1</span><div><strong>Copy the folder path below</strong> (Windows default, or open the Steam Deck path underneath).</div></li>
+        <li><span class="upload-step-num">2</span><div>Click <strong>Open <code>volleyball</code> folder</strong> below, paste the path into the address bar at the top of the file window, press <strong>Enter</strong>, then choose the folder.</div></li>
+        <li><span class="upload-step-num">3</span><div><strong>Confirm the browser prompt.</strong> Chrome/Edge may ask to &ldquo;Upload X files?&rdquo;. That only lets your browser filter the folder locally before anything is sent.</div></li>
+      </ol>
+      <div class="upload-what-box is-yes">
+        <div class="upload-what-title">What gets read &amp; sent</div>
+        <ul class="upload-what-list">
+          <li><code>data/profiles.json</code> (and backups): match results &amp; box scores</li>
+          <li><code>replays/*.vbr</code>: play-by-play contacts from your last ~75 matches</li>
+          <li><code>save_backups/</code>: older profile backups if present</li>
+        </ul>
+      </div>
+      <p class="muted prose" style="font-size:0.78rem;"><strong>Tip:</strong> One upload updates stats for <em>everyone</em> in your last ~75 lobbies, not just you. Just Volleyball deletes older <code>.vbr</code> replays after ~75 matches, so dropping your folder every week or two keeps history complete.</p>
+    </div>
     <div class="upload-step">
-      <strong>Upload from your Just Volleyball folder</strong>
+      <div class="between" style="gap:8px;flex-wrap:wrap;">
+        <strong>Your Just Volleyball folder</strong>
+        <button id="upload-guide-show" type="button" class="quick-link hidden">How to upload</button>
+      </div>
       <div class="upload-path-row">
         <code class="upload-path-code">${WIN_FOLDER_PATH}</code>
         <button id="upload-copy-path" type="button" class="btn btn-sm">Copy path</button>
       </div>
-      <p class="muted prose">Copy the path above, paste it into the folder dialog, and confirm. Your browser may warn about reading the whole folder, but only scrubbed match histories and replay contacts are read locally and uploaded.</p>
-      <p class="muted prose">Each upload only contains your last ~75 matches of replay data because Just Volleyball automatically clears older <code>.vbr</code> replays. Uploading periodically helps keep your history complete.</p>
       <details class="upload-alt" style="border-top:none;padding-top:2px;">
         <summary>Steam Deck / Proton folder path</summary>
         <div class="upload-path-row" style="margin-top:6px;">
@@ -462,10 +523,17 @@
         </div>
       </details>
     </div>
+    <div id="upload-saved-row" class="upload-saved-row hidden">
+      <div class="upload-saved-copy"><strong>Saved folder:</strong> <code id="upload-saved-name"></code></div>
+      <div class="row" style="gap:6px;">
+        <button id="upload-sync-saved" type="button" class="btn btn-sm btn-primary">Sync saved folder</button>
+        <button id="upload-forget-saved" type="button" class="btn btn-sm">Forget</button>
+      </div>
+    </div>
     <label id="upload-folder-drop" class="upload-drop" for="upload-folder">
       <input id="upload-folder" type="file" webkitdirectory multiple />
-      <span><strong>Open <code>volleyball</code> folder</strong> or drop it here</span>
-      <span class="muted">No chat logs, Steam tokens, settings, or 3D pose frames leave your PC.</span>
+      <span><strong>Open <code>volleyball</code> folder</strong> or drag &amp; drop it here</span>
+      <span class="muted">Pick the whole <code>volleyball</code> folder, not a single replay file.</span>
     </label>
     <div id="upload-progress-row" class="upload-actions hidden">
       <div class="upload-progress-wrap" style="flex:1;"><div id="upload-progress-bar" class="upload-progress-bar" style="width:0%;"></div></div>
@@ -474,15 +542,15 @@
     <div id="upload-status" class="upload-status hidden" aria-live="polite"></div>
     ${renderRecentUploadsHtml()}
     <details class="upload-alt">
-      <summary>Or use the offline collector script (.bat / .zip)</summary>
+      <summary>Have a pre-made .zip bundle? (Optional)</summary>
       <div class="upload-alt-body">
-        <div class="between" style="gap:10px;flex-wrap:wrap;">
-          <span class="muted">Runs locally on Windows and builds <code>JustVolleyball_Data_*.zip</code> (includes Documents save backups).</span>
-          <a class="btn btn-sm" href="${COLLECTOR_URL}" download="collect_just_volleyball_data.bat">Download .bat</a>
-        </div>
         <div class="between" style="gap:8px;flex-wrap:wrap;">
           <input id="upload-zip-file" type="file" accept=".zip,application/zip" style="max-width:260px;font-size:var(--text-sm);" />
           <button id="upload-zip-submit" type="button" class="btn btn-sm btn-primary" disabled>Upload .zip</button>
+        </div>
+        <div class="between" style="gap:10px;flex-wrap:wrap;">
+          <span class="muted">Offline Windows collector script (only needed if you also want Documents save backups).</span>
+          <a class="btn btn-sm" href="${COLLECTOR_URL}" download="collect_just_volleyball_data.bat">Download .bat</a>
         </div>
       </div>
     </details>
@@ -495,7 +563,25 @@
     </div>`;
 
   const copyBtn = document.getElementById("upload-copy-path"), copyDeckBtn = document.getElementById("upload-copy-deck-path");
+  const guideEl = document.getElementById("upload-guide"), guideHideBtn = document.getElementById("upload-guide-hide"), guideShowBtn = document.getElementById("upload-guide-show");
+  const setGuideVisible = show => {
+    if (guideEl) guideEl.classList.toggle("hidden", !show);
+    if (guideShowBtn) guideShowBtn.classList.toggle("hidden", show);
+  };
+  setGuideVisible(readLocal(UPLOAD_GUIDE_DISMISSED_KEY) !== "1");
+  if (guideHideBtn) guideHideBtn.addEventListener("click", () => { writeLocal(UPLOAD_GUIDE_DISMISSED_KEY, "1"); setGuideVisible(false); });
+  if (guideShowBtn) guideShowBtn.addEventListener("click", () => { writeLocal(UPLOAD_GUIDE_DISMISSED_KEY, "0"); setGuideVisible(true); });
   const folderDrop = document.getElementById("upload-folder-drop"), folderInput = document.getElementById("upload-folder");
+  const savedRow = document.getElementById("upload-saved-row"), savedNameEl = document.getElementById("upload-saved-name");
+  const syncSavedBtn = document.getElementById("upload-sync-saved"), forgetSavedBtn = document.getElementById("upload-forget-saved");
+  let savedHandle = null;
+  const refreshSavedRow = () => {
+    if (!savedRow) return;
+    const show = !!(hasDirPicker && savedHandle);
+    savedRow.classList.toggle("hidden", !show);
+    if (show && savedNameEl) savedNameEl.textContent = savedHandle.name || "volleyball";
+  };
+  if (hasDirPicker) loadDirHandle().then(h => { if (h) { savedHandle = h; refreshSavedRow(); } });
   const zipInput = document.getElementById("upload-zip-file"), zipSubmit = document.getElementById("upload-zip-submit");
   const statusEl = document.getElementById("upload-status"), progressWrap = document.getElementById("upload-progress-row");
   const progressBar = document.getElementById("upload-progress-bar"), cancelBtn = document.getElementById("upload-cancel-btn");
@@ -517,8 +603,8 @@
     } else statusEl.textContent = msg;
   };
 
-  function postBundle(payload, label, clearZipOnOk = false) {
-    cachedBundle = { payload, label, clearZipOnOk };
+  function postBundle(payload, label, clearZipOnOk = false, sid4 = "") {
+    cachedBundle = { payload, label, clearZipOnOk, sid4 };
     setStatus(`Uploading ${label}...`);
     setProgress(0, true);
     return new Promise(resolve => {
@@ -537,7 +623,7 @@
       const retry = () => {
         if (busy || !cachedBundle) return;
         busy = true; zipSubmit.disabled = true;
-        postBundle(cachedBundle.payload, cachedBundle.label, cachedBundle.clearZipOnOk).finally(() => {
+        postBundle(cachedBundle.payload, cachedBundle.label, cachedBundle.clearZipOnOk, cachedBundle.sid4).finally(() => {
           busy = false; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]);
         });
       };
@@ -549,6 +635,9 @@
         if (xhr.status >= 200 && xhr.status < 300) {
           cachedBundle = null;
           if (clearZipOnOk) zipInput.value = "";
+          writeLocal(UPLOAD_GUIDE_DISMISSED_KEY, "1");
+          setGuideVisible(false);
+          recordLastUpload(sid4);
           if (body.duplicate) setStatus("This exact bundle was already uploaded. No new data to add.", "ok");
           else {
             const rebuildNote = body.rebuild_triggered ? "A site rebuild has been triggered (usually live in ~2 minutes)." : "The site rebuilds automatically every 4 hours.";
@@ -571,7 +660,8 @@
     try {
       checkBrowserUploadCaps(); setStatus("Scanning folder...");
       const { zipBytes, manifest } = await buildBundleFromFiles(items, msg => setStatus(msg));
-      await postBundle(zipBytes, `${manifest.player_name}'s bundle (${(zipBytes.byteLength / 1024).toFixed(0)} KB)`, false);
+      const sid4 = manifest && manifest.player_sid ? String(manifest.player_sid).slice(-4) : "";
+      await postBundle(zipBytes, `${manifest.player_name}'s bundle (${(zipBytes.byteLength / 1024).toFixed(0)} KB)`, false, sid4);
     } catch (e) { setStatus(e && e.message ? e.message : "Failed to process folder.", "err"); }
     finally { busy = false; folderInput.value = ""; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]); }
   }
@@ -589,6 +679,51 @@
     finally { busy = false; zipSubmit.disabled = !(zipInput.files && zipInput.files[0]); }
   }
 
+  function nextWalkMode(dirName, mode) {
+    const low = dirName.toLowerCase();
+    if (SKIP_DIRS.has(low)) return null;
+    if (mode === "top" || mode === "volleyball") {
+      if (low === "data") return "data";
+      if (low === "replays") return "replays";
+      if (low === "save backups" || low === "save_backups") return "save_backups";
+      return (mode === "top" || low === "volleyball") ? "volleyball" : null;
+    }
+    if (mode === "data" && low === "flagged") return "flagged";
+    if (mode === "save_backups") return "save_backups";
+    return null;
+  }
+
+  async function walkDirHandle(handle, prefix, mode, out) {
+    for await (const [name, child] of handle.entries()) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (child.kind === "file") {
+        if (classifyBundleRelPath(normalizeRelPath(rel))) {
+          out.push({ file: await child.getFile(), relPath: rel });
+        }
+      } else if (child.kind === "directory") {
+        const nextMode = nextWalkMode(name, mode);
+        if (nextMode) await walkDirHandle(child, rel, nextMode, out);
+      }
+    }
+  }
+
+  async function syncFromDirHandle(handle) {
+    if (busy || !handle) return;
+    try {
+      let perm = await handle.queryPermission({ mode: "read" });
+      if (perm !== "granted") perm = await handle.requestPermission({ mode: "read" });
+      if (perm !== "granted") { setStatus("Folder read permission was not granted.", "err"); return; }
+      setStatus("Scanning saved folder...");
+      const collected = [];
+      await walkDirHandle(handle, "", "top", collected);
+      if (!collected.length) { setStatus("No Just Volleyball profiles or online replays were found in that folder.", "err"); return; }
+      await runUploadFolder(collected);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      setStatus(err && err.message ? err.message : "Failed to read saved folder.", "err");
+    }
+  }
+
   async function walkEntry(entry, prefix, mode, out) {
     try {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -600,16 +735,7 @@
         return;
       }
       if (!entry.isDirectory) return;
-      const low = entry.name.toLowerCase();
-      if (SKIP_DIRS.has(low)) return;
-      let nextMode = null;
-      if (mode === "top" || mode === "volleyball") {
-        if (low === "data") nextMode = "data";
-        else if (low === "replays") nextMode = "replays";
-        else if (low === "save backups" || low === "save_backups") nextMode = "save_backups";
-        else if (mode === "top" || low === "volleyball") nextMode = "volleyball";
-      } else if (mode === "data" && low === "flagged") nextMode = "flagged";
-      else if (mode === "save_backups") nextMode = "save_backups";
+      const nextMode = nextWalkMode(entry.name, mode);
       if (!nextMode) return;
       const reader = entry.createReader(), children = [];
       while (true) {
@@ -625,6 +751,29 @@
 
   copyBtn.addEventListener("click", () => copyText(WIN_FOLDER_PATH, copyBtn, null, "Copied"));
   if (copyDeckBtn) copyDeckBtn.addEventListener("click", () => copyText(DECK_FOLDER_PATH, copyDeckBtn, null, "Copied"));
+
+  if (hasDirPicker && folderDrop) {
+    folderDrop.addEventListener("click", async e => {
+      if (e.target === folderInput || busy) return;
+      e.preventDefault();
+      try {
+        const handle = await window.showDirectoryPicker({ id: "jvb-volleyball", mode: "read" });
+        savedHandle = handle;
+        await saveDirHandle(handle);
+        refreshSavedRow();
+        await syncFromDirHandle(handle);
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        folderInput.click();
+      }
+    });
+  }
+  if (syncSavedBtn) syncSavedBtn.addEventListener("click", () => { if (savedHandle) syncFromDirHandle(savedHandle); });
+  if (forgetSavedBtn) forgetSavedBtn.addEventListener("click", async () => {
+    savedHandle = null;
+    await clearDirHandle();
+    refreshSavedRow();
+  });
 
   folderInput.addEventListener("change", () => {
     const files = folderInput.files ? Array.from(folderInput.files) : [];

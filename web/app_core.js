@@ -450,7 +450,7 @@
     const matches = searchAllPlayers(q);
     mainSearchStatus.textContent = `${matches.length} match${matches.length === 1 ? "" : "es"}`;
     if (!matches.length) {
-      searchShown = []; mainSearchResults.innerHTML = `<div class="muted" style="padding:12px 14px;">No players match "${esc(q)}".</div>`;
+      searchShown = []; mainSearchResults.innerHTML = `<div class="muted" style="padding:12px 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;"><span>No players match "${esc(q)}". Can't find yourself?</span><button type="button" class="btn btn-sm btn-primary" data-open-upload>upload data</button></div>`;
       mainSearchResults.classList.remove("hidden"); mainSearchInput.setAttribute("aria-expanded", "true"); return;
     }
     searchShown = matches.slice(0, 12);

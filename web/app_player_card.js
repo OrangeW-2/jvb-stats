@@ -289,7 +289,7 @@
     const roleHtml = pcSkillBarsHtml(skills, false, null, pbp);
 
     if (state.pcTab === "matches") {
-      bodyEl.innerHTML = `<div class="pc-split">
+      bodyEl.innerHTML = `${pcUploadNudgeHtml(null, pbp)}<div class="pc-split">
         <div class="panel pc-matches-panel">
           <h3>match history</h3>
           <div class="band"><p class="prose">Match-level MMR history is not recorded for <b>${esc(pbp.name)}</b> yet. Their stats come from recorded play-by-play court telemetry (${pbp.rallies.toLocaleString()} rallies across ${pbp.pbp_s || 1} session${(pbp.pbp_s || 1) === 1 ? "" : "s"}).</p></div>
@@ -320,6 +320,20 @@
     upEl.innerHTML = upsellHtml(`Want ${pbp.name}'s scatter plot position, formula sandbox, and raw play-by-play breakdowns?`, "switch to advanced", "scatter");
     bindUpsellButtons(upEl);
     if (typeof updateDocumentTitle === "function") updateDocumentTitle();
+  }
+
+  function pcUploadNudgeHtml(pl, pbp) {
+    let msg = "";
+    if (!pl && pbp && !pbp.qualified) {
+      msg = `Only ${pbp.rallies.toLocaleString()} rallies tracked. Upload your volleyball folder to add your last ~75 matches for everyone in those lobbies.`;
+    } else if (pl && pl.gp <= 3) {
+      msg = `Only ${pl.gp} game${pl.gp === 1 ? "" : "s"} recorded. One upload adds your last ~75 matches for everyone in those lobbies.`;
+    } else if (pl && (!pbp || !pbp.qualified)) {
+      msg = `Limited play-by-play data on file. Upload your volleyball folder to add contact stats for everyone in your lobbies.`;
+    } else if (pl && isPartialPbp(pl, pbp)) {
+      msg = `Only part of ${esc(pl.name)}'s games have play-by-play data. Uploading your volleyball folder helps fill the gaps.`;
+    }
+    return msg ? `<div class="pc-upload-nudge"><span>${msg}</span><button type="button" class="btn btn-sm btn-primary" data-open-upload>upload data</button></div>` : "";
   }
 
   function renderSimplePlayer() {
@@ -492,7 +506,7 @@
         ? [["all", "all"], ["ranked", "ranked"], ["recent", "last 20"]]
         : [["all", "all"], ["recent", "last 20"]];
 
-      bodyEl.innerHTML = `<div class="pc-split">
+      bodyEl.innerHTML = `${pcUploadNudgeHtml(pl, pbp)}<div class="pc-split">
         <div class="panel pc-matches-panel">
           <div class="between">
             <div class="row" style="gap:10px;"><h3>match history</h3><span class="muted tabnum">${filtered.length} games · click any match for rosters</span></div>
