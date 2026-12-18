@@ -222,7 +222,7 @@
     { key: "rapm", label: "Rally RAPM (/ 100 Rallies)", zero: true },
     { key: "srv_rapm", label: "Serve RAPM", zero: true },
     { key: "side_rapm", label: "Sideout RAPM", zero: true },
-    { key: "true_hit", label: "True Hitting %", zero: true },
+    { key: "true_hit", label: "True Hitting %", zero: true, pct: true },
     { key: "true_ace", label: "True Ace %", zero: false },
     { key: "bt_mmr", label: "BT MMR", zero: false },
     { key: "v_war", label: "V-WAR (Match Wins)", zero: true },
@@ -271,8 +271,8 @@
       const xv = xMin + (i / 5) * (xMax - xMin), yv = yMin + (i / 5) * (yMax - yMin), gx = sx(xv), gy = sy(yv);
       svg.appendChild(svgEl("line", { x1: gx, y1: pad.t, x2: gx, y2: pad.t + ph, stroke: "var(--line)", "stroke-opacity": 0.65, "stroke-dasharray": "2,3" }));
       svg.appendChild(svgEl("line", { x1: pad.l, y1: gy, x2: pad.l + pw, y2: gy, stroke: "var(--line)", "stroke-opacity": 0.65, "stroke-dasharray": "2,3" }));
-      svg.appendChild(svgEl("text", { x: gx, y: H - 24, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 12 }, Math.abs(xv) >= 100 ? xv.toFixed(0) : xv.toFixed(1)));
-      svg.appendChild(svgEl("text", { x: pad.l - 8, y: gy + 4, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 12 }, Math.abs(yv) >= 100 ? yv.toFixed(0) : yv.toFixed(1)));
+      svg.appendChild(svgEl("text", { x: gx, y: H - 24, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 12 }, xMeta.pct ? fmtPct(xv, 0) : (Math.abs(xv) >= 100 ? xv.toFixed(0) : xv.toFixed(1))));
+      svg.appendChild(svgEl("text", { x: pad.l - 8, y: gy + 4, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 12 }, yMeta.pct ? fmtPct(yv, 0) : (Math.abs(yv) >= 100 ? yv.toFixed(0) : yv.toFixed(1))));
     }
     if (xMeta.zero && xMin < 0 && xMax > 0) svg.appendChild(svgEl("line", { x1: sx(0), y1: pad.t, x2: sx(0), y2: pad.t + ph, stroke: "var(--ink-muted)", "stroke-opacity": 0.5, "stroke-dasharray": "5,4" }));
     if (yMeta.zero && yMin < 0 && yMax > 0) svg.appendChild(svgEl("line", { x1: pad.l, y1: sy(0), x2: pad.l + pw, y2: sy(0), stroke: "var(--ink-muted)", "stroke-opacity": 0.5, "stroke-dasharray": "5,4" }));
@@ -302,7 +302,7 @@
       const circ = svgEl("circle", { cx, cy, r, fill: getColor(p), "fill-opacity": q ? (isMatch ? 0.95 : 0.22) : 0.85, stroke: baseStroke, "stroke-width": baseWidth, style: "cursor:pointer;" });
       circ.addEventListener("mouseenter", e => {
         circ.setAttribute("stroke", "var(--ink)"); circ.setAttribute("stroke-width", "2.4");
-        tt.innerHTML = `<div><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></div><div class="muted">${ARCH_NAMES[p.arch]} · ${p.rallies}R · ${p.touches}T</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;margin-top:6px;" class="tabnum"><span>VPM: <b>${fmt(p.vpm, 2, true)}</b> (±${fmt(p.vpm_se, 1)})</span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span><span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span><span>Use: <b>${fmt(p.usage, 2)}</b></span><span>TrueHit%: <b>${fmt(p.true_hit, 3)}</b></span><span>BT MMR: <b>${fmt(p.bt_mmr, 1)}</b></span></div>`;
+        tt.innerHTML = `<div><b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span></div><div class="muted">${ARCH_NAMES[p.arch]} · ${p.rallies}R · ${p.touches}T</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;margin-top:6px;" class="tabnum"><span>VPM: <b>${fmt(p.vpm, 2, true)}</b> (±${fmt(p.vpm_se, 1)})</span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span><span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span><span>Use: <b>${fmt(p.usage, 2)}</b></span><span>TrueHit%: <b>${fmtPct(p.true_hit, 1)}</b></span><span>BT MMR: <b>${fmt(p.bt_mmr, 1)}</b></span></div>`;
         tt.classList.remove("hidden"); placeTooltip(tt, e, 270, 140);
       });
       circ.addEventListener("mousemove", e => placeTooltip(tt, e, 270, 140));
@@ -338,7 +338,7 @@
       document.getElementById("ins-prof-btn").addEventListener("click", () => openPlayerProfile(m.idx));
     } else {
       const p = state.pinned || pts[0];
-      ins.innerHTML = `<div class="between"><div class="row" style="gap:8px;"><b style="font-size:var(--text-body);">${esc(p.name)}</b><span class="muted">${esc(p.id)} · ${ARCH_NAMES[p.arch]}</span></div><div class="row" style="gap:6px;">${p.mmr_idx >= 0 ? `<button id="ins-prof-btn" type="button" class="btn btn-sm btn-primary">View profile</button>` : ""}<button id="ins-cmp-btn" type="button" class="btn btn-sm">Compare</button></div></div><div class="row tabnum" style="gap:4px 14px;font-size:var(--text-sm);"><span>VPM: <b>${fmt(p.vpm, 2, true)}</b> ±${fmt(p.vpm_se, 1)} (O ${fmt(p.o_vpm, 1, true)} / D ${fmt(p.d_vpm, 1, true)})</span><span>Custom: <b class="pri">${fmt(p.custom_vpm, 2, true)}</b></span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span><span>7d VPM: <b>${fmt(p.rec_vpm, 1, true)}</b></span><span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span><span>TrueHit%: <b>${fmt(p.true_hit, 3)}</b></span><span>MMR: <b>${fmt(p.bt_mmr, 1)}</b></span><span>${p.rallies}R / ${p.touches}T</span></div>`;
+      ins.innerHTML = `<div class="between"><div class="row" style="gap:8px;"><b style="font-size:var(--text-body);">${esc(p.name)}</b><span class="muted">${esc(p.id)} · ${ARCH_NAMES[p.arch]}</span></div><div class="row" style="gap:6px;">${p.mmr_idx >= 0 ? `<button id="ins-prof-btn" type="button" class="btn btn-sm btn-primary">View profile</button>` : ""}<button id="ins-cmp-btn" type="button" class="btn btn-sm">Compare</button></div></div><div class="row tabnum" style="gap:4px 14px;font-size:var(--text-sm);"><span>VPM: <b>${fmt(p.vpm, 2, true)}</b> ±${fmt(p.vpm_se, 1)} (O ${fmt(p.o_vpm, 1, true)} / D ${fmt(p.d_vpm, 1, true)})</span><span>Custom: <b class="pri">${fmt(p.custom_vpm, 2, true)}</b></span><span>V-Eff: <b>${fmt(p.v_eff, 2, true)}</b></span><span>7d VPM: <b>${fmt(p.rec_vpm, 1, true)}</b></span><span>RAPM: <b>${fmt(p.rapm, 2, true)}</b></span><span>TrueHit%: <b>${fmtPct(p.true_hit, 1)}</b></span><span>MMR: <b>${fmt(p.bt_mmr, 1)}</b></span><span>${p.rallies}R / ${p.touches}T</span></div>`;
       const pBtn = document.getElementById("ins-prof-btn");
       if (pBtn) pBtn.addEventListener("click", () => openPlayerProfile(p.mmr_idx));
       document.getElementById("ins-cmp-btn").addEventListener("click", () => {
@@ -610,7 +610,7 @@
       { lbl: "VPM (Pts/100R)", k: "vpm", d: 2, plus: true }, { lbl: "O-VPM", k: "o_vpm", d: 2, plus: true },
       { lbl: "D-VPM", k: "d_vpm", d: 2, plus: true }, { lbl: "V-Eff (EPA/100T)", k: "v_eff", d: 2, plus: true },
       { lbl: "Rally RAPM", k: "rapm", d: 2, plus: true }, { lbl: "Usage (Touches/R)", k: "usage", d: 2, plus: false },
-      { lbl: "True Hitting %", k: "true_hit", d: 3, plus: false }, { lbl: "True Ace %", k: "true_ace", d: 1, plus: false },
+      { lbl: "True Hitting %", k: "true_hit", d: 1, plus: false, pct: true }, { lbl: "True Ace %", k: "true_ace", d: 1, plus: false, unit: "%" },
       { lbl: "BT MMR", k: "bt_mmr", d: 1, plus: false }, { lbl: "V-WAR", k: "v_war", d: 2, plus: true }
     ];
     const boundsFor = (k, va, vb) => {
@@ -625,7 +625,8 @@
     document.getElementById("cmp-bars").innerHTML = metrics.map(m => {
       const va = pA[m.k], vb = pB[m.k], [mn, mx] = boundsFor(m.k, va, vb);
       const aWins = va !== null && vb !== null && va > vb, bWins = va !== null && vb !== null && vb > va;
-      return `<div><div class="between tabnum"><span style="font-weight:500;">${m.lbl}</span><span><span style="color:${aWins ? "var(--chart-1)" : "var(--ink-muted)"};font-weight:${aWins ? 700 : 500};">${fmt(va, m.d, m.plus)}</span><span class="muted"> vs </span><span style="color:${bWins ? "var(--chart-2)" : "var(--ink-muted)"};font-weight:${bWins ? 700 : 500};">${fmt(vb, m.d, m.plus)}</span></span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;"><div class="bar-track" style="display:flex;justify-content:flex-end;"><div class="bar-fill" style="width:${norm(va, mn, mx)}%;background:var(--chart-1);opacity:${aWins ? 1 : 0.65};"></div></div><div class="bar-track"><div class="bar-fill" style="width:${norm(vb, mn, mx)}%;background:var(--chart-2);opacity:${bWins ? 1 : 0.65};"></div></div></div></div>`;
+      const fmtM = v => m.pct ? fmtPct(v, m.d, m.plus) : (fmt(v, m.d, m.plus) + (v !== null && v !== undefined && !Number.isNaN(v) && m.unit ? m.unit : ""));
+      return `<div><div class="between tabnum"><span style="font-weight:500;">${m.lbl}</span><span><span style="color:${aWins ? "var(--chart-1)" : "var(--ink-muted)"};font-weight:${aWins ? 700 : 500};">${fmtM(va)}</span><span class="muted"> vs </span><span style="color:${bWins ? "var(--chart-2)" : "var(--ink-muted)"};font-weight:${bWins ? 700 : 500};">${fmtM(vb)}</span></span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;"><div class="bar-track" style="display:flex;justify-content:flex-end;"><div class="bar-fill" style="width:${norm(va, mn, mx)}%;background:var(--chart-1);opacity:${aWins ? 1 : 0.65};"></div></div><div class="bar-track"><div class="bar-fill" style="width:${norm(vb, mn, mx)}%;background:var(--chart-2);opacity:${bWins ? 1 : 0.65};"></div></div></div></div>`;
     }).join("");
     if (typeof renderCompareRoles === "function") renderCompareRoles(pA, pB);
     if (typeof updateDocumentTitle === "function") updateDocumentTitle();
@@ -703,7 +704,7 @@
         <td class="left"><span class="dot" style="background:${ARCH_COLORS[p.arch]}"></span>${ARCH_NAMES[p.arch]}</td>
         <td class="right ${valCls(p.vpm)}"><b>${fmt(p.vpm, 2, true)}</b> <span class="muted">±${fmt(p.vpm_se, 1)}</span></td>
         <td class="right">${fmt(p.o_vpm, 2, true)}</td><td class="right">${fmt(p.d_vpm, 2, true)}</td>
-        <td class="right ${valCls(p.v_eff)}">${fmt(p.v_eff, 2, true)}</td><td class="right">${fmt(p.true_hit, 3)}</td>
+        <td class="right ${valCls(p.v_eff)}">${fmt(p.v_eff, 2, true)}</td><td class="right">${fmtPct(p.true_hit, 1)}</td>
         <td class="right">${fmt(p.usage, 2)}</td><td class="right ${valCls(p.rapm)}">${fmt(p.rapm, 2, true)}</td>
         <td class="right">${fmt(p.v_war, 2, true)}</td><td class="right">${fmt(p.bt_mmr, 1)}</td><td class="right">${p.rallies}</td>
       </tr>`).join("") : shown.map((p, i) => {

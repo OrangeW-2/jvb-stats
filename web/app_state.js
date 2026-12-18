@@ -233,6 +233,10 @@
     return (plus && Number(v) > 0) ? "+" + s : s;
   }
 
+  function fmtPct(v, d = 1, plus = false) {
+    return (v === null || v === undefined || Number.isNaN(v)) ? "-" : fmt(100 * Number(v), d, plus) + "%";
+  }
+
   function fmtStreak(st) {
     if (!st) return "-";
     return st > 0 ? `${st}W` : `${Math.abs(st)}L`;

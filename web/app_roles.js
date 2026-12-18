@@ -124,7 +124,7 @@
       svg.appendChild(svgEl("text", { x: pad.l - 7, y: yy + 4, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 12 }, yv.toFixed(1)));
       const xv = xMin + (i / 4) * (xMax - xMin), xx = sx(xv);
       svg.appendChild(svgEl("line", { x1: xx, y1: pad.t, x2: xx, y2: H - pad.b, stroke: "var(--line)", "stroke-opacity": 0.65, "stroke-dasharray": "2,3" }));
-      svg.appendChild(svgEl("text", { x: xx, y: H - pad.b + 16, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 12 }, xv.toFixed(cfg.xDec)));
+      svg.appendChild(svgEl("text", { x: xx, y: H - pad.b + 16, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 12 }, cfg.xFmt ? cfg.xFmt(xv) : xv.toFixed(cfg.xDec)));
     }
     if (xMin < 0 && xMax > 0) {
       svg.appendChild(svgEl("line", { x1: sx(0), y1: pad.t, x2: sx(0), y2: H - pad.b, stroke: "var(--ink-muted)", "stroke-dasharray": "4,3", "stroke-opacity": 0.55 }));
@@ -409,7 +409,7 @@
       byEff[0] ? { lbl: `Top Spiker (A-Eff, m=${state.rKM}${state.rKRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].a_eff, 2, true)} (${byEff[0].att} att)`, tip: "Highest Bayesian-shrunk Attack EPA per 100 attempts", pickIdx: byEff[0].idx } : { lbl: "Top Spiker", val: "-", sub: "" },
       byArch[0] ? { lbl: `Top A-Arch (K=${rm.spk_arch_k || 5})`, val: byArch[0].name, sub: `${fmt(byArch[0].a_arch, 2, true)} (${byArch[0].att} att)`, tip: "Archetype-EB predictive attack rating: 50% standardized A-Eff delta + 50% TrueHit event value, shrunk toward the player's pre-event style archetype", pickIdx: byArch[0].idx } : { lbl: "Top A-Arch", val: "-", sub: "" },
       byAvpm[0] ? { lbl: "Top volume attack (A-VPM)", val: byAvpm[0].name, sub: `${fmt(byAvpm[0].a_vpm, 2, true)} (${fmt(byAvpm[0].att_per_r, 2)}/R)`, tip: "Highest cumulative attack impact per 100 rallies", pickIdx: byAvpm[0].idx } : { lbl: "Top A-VPM", val: "-", sub: "" },
-      byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmt(byHit[0].true_hit, 3)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
+      byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmtPct(byHit[0].true_hit, 1)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
       { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 Spiker rallies and >=20 attacks" }
     ], idx => { state.rKSel = idx; renderSpikerTab(); });
 
@@ -428,13 +428,14 @@
       dimLowConf: state.rKDimLow,
       isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(13, Math.sqrt(p.att) * 0.5)),
-      xDec: (isLoad || isArch) ? 2 : 3,
+      xDec: 2,
+      xFmt: (isLoad || isArch) ? null : v => fmtPct(v, 0),
       xLabel: (isLoad || isArch) ? "Attack workload (attempts / rally)" : "True hitting % ((kills - err) / att)",
       yLabel: isArch ? `A-Arch (Archetype EB, K=${rm.spk_arch_k || 5})` : `A-Eff (attack EPA / 100 att, m=${state.rKM})`,
       selIdx: state.rKSel,
       tipHtml: p => isArch
         ? `<b>${esc(p.name)}</b><br/>A-Arch: <b>${fmt(p.a_arch, 2, true)}</b> (±${fmt(p.a_arch_se, 1)}) · A-Eff: ${fmt(p.a_eff, 2, true)}<br/>Att: ${p.att} · λ: ${fmt(p.a_arch_lam, 2)} · Arch ${p.a_arch_cluster}`
-        : `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmt(p.true_hit, 3)}`,
+        : `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmtPct(p.true_hit, 1)}`,
       onSelect: idx => { state.rKSel = idx; renderSpikerTab(); }
     });
 
@@ -455,7 +456,7 @@
         ["A-VPM (/100R)", fmt(p.a_vpm, 2, true), valCls(p.a_vpm)],
         ["Attacks (Spk / Tip)", `${p.att} (${p.spk} / ${p.tip})`, ""],
         ["Att share / Att/R", `${fmt(p.att_share, 1)}% / ${fmt(p.att_per_r, 2)}`, ""],
-        ["TrueHit%", fmt(p.true_hit, 3), valCls(p.true_hit)],
+        ["TrueHit%", fmtPct(p.true_hit, 1), valCls(p.true_hit)],
         ["A-Arch (predictive)", fmt(p.a_arch, 2, true), valCls(p.a_arch)],
         ["A-Arch λ / cluster", `${fmt(p.a_arch_lam, 2)} / ${p.a_arch_cluster}`, ""],
         ["Kill% / Err% / Tip%", `${fmt(p.kill_pct, 1)}% / ${fmt(p.err_pct, 1)}% / ${fmt(p.tip_pct, 1)}%`, ""],
@@ -493,7 +494,7 @@
         <td class="right">${fmt(r.a_vpm, 2, true)}</td>
         <td class="right">${r.att}</td>
         <td class="right">${fmt(r.att_share, 1)}%</td>
-        <td class="right">${fmt(r.true_hit, 3)}</td>
+        <td class="right">${fmtPct(r.true_hit, 1)}</td>
         <td class="right">${fmt(r.kill_pct, 1)}%</td>
         <td class="right">${fmt(r.err_pct, 1)}%</td>
         <td class="right">${fmt(r.tip_pct, 1)}%</td>
@@ -564,7 +565,7 @@
         ["Set share / Acts/R", `${fmt(p.set_share, 1)}% / ${fmt(p.sets_per_r, 2)}`, ""],
         ["Attackable% / Err%", `${fmt(p.att_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Box Ast/Set", p.box_ast_pct !== null ? `${fmt(p.box_ast_pct, 1)}% (${p.box_ast}/${p.box_sets})` : "-", ""],
-        ["Teammate TrueHit%", `${fmt(p.tm_hit, 3)} (${p.tm_att})`, ""],
+        ["Teammate TrueHit%", `${fmtPct(p.tm_hit, 1)} (${p.tm_att})`, ""],
         ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
         ["2nd-T Win%", p.dump_win_pct !== null ? `${fmt(p.dump_win_pct, 1)}% (${p.dump_win}/${p.dumps})` : "-", ""],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
@@ -585,7 +586,7 @@
       { k: "att_pct", lbl: "Att%", tip: "Share of 2nd-touch actions yielding 3rd-touch attack or active 2nd-touch attack" },
       { k: "err_pct", lbl: "Err%", tip: "Direct terminal set or 2nd-touch attack error rate" },
       { k: "tm_hit", lbl: "TmHit%", tip: "Teammate TrueHit% immediately after player's set" },
-      { k: "box_ast_pct", lbl: "Ast/Set", tip: "Box-score assist conversion % (>=10 box sets)" },
+      { k: "box_ast_pct", lbl: "Ast/Set %", tip: "Box-score assist conversion % (>=10 box sets)" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ];
     renderRoleTable("r-setter-tbl-head", "r-setter-tbl-body", list, cols, state.rSSort, state.rSSel,
@@ -602,7 +603,7 @@
         <td class="right">${fmt(r.set_share, 1)}%</td>
         <td class="right">${fmt(r.att_pct, 1)}%</td>
         <td class="right">${fmt(r.err_pct, 1)}%</td>
-        <td class="right">${fmt(r.tm_hit, 3)}</td>
+        <td class="right">${fmtPct(r.tm_hit, 1)}</td>
         <td class="right">${r.box_ast_pct !== null ? fmt(r.box_ast_pct, 1) + "%" : "-"}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>`,
       r => (state.rSDimLow && r.low_conf ? "is-low-conf" : ""),
@@ -723,9 +724,9 @@
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary libero (>=35% non-spiker rallies or FC >= 1.3x attacks) vs Hybrid" },
       { k: "l_eff", lbl: "L-Eff", tip: "Composite Libero rating: 50% Two-Way OAA (m) + 50% Prior-Informed Def-RAPM" },
-      { k: "sr_eff", lbl: "SR-OAA", tip: "Serve-Receive Outs Above Average (reach + phase pass quality)" },
-      { k: "dig_eff", lbl: "Dig-OAA", tip: "Floor Dig Outs Above Average (reach + dig quality off attacks/tips/dumps/blocks)" },
-      { k: "cov_oaa", lbl: "Cov-OAA", tip: "Saves Above Expected: team survival credit from preventing untouched kills/aces" },
+      { k: "sr_eff", lbl: "SR-OAA", tip: "Serve passing vs. an average defender facing the same serves (0.0 = average). Credits keeping tough serves playable and getting to serves others drop." },
+      { k: "dig_eff", lbl: "Dig-OAA", tip: "Floor digging vs. an average defender facing the same attacks, tips, dumps, and block covers (0.0 = average). Credits digging hard swings and covering balls others drop." },
+      { k: "cov_oaa", lbl: "Cov-OAA", tip: "Court coverage vs. an average defender: credit for reaching balls teammates would let hit the floor for aces or kills (0.0 = average)." },
       { k: "rapm_adj", lbl: "L-RAPM", tip: "Opponent- and setter-adjusted non-block Defensive Survival RAPM centered on Two-Way OAA" },
       { k: "fc_n", lbl: "FC", tip: "Total cross-net non-block first contacts" },
       { k: "sec_pct", lbl: "2nd%T", tip: "Share of touches taken as the team's second contact (distributor / 2nd-touch attack duty)" },

@@ -382,7 +382,7 @@
       : { lbl, val: "-", sub: "Below sample min", tab: null };
     const libSe = lb ? (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (lb.opp_n || lb.fc_n) + (rm.libero_opp_shrink || 550))) : 0;
     const cards = [
-      card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmt(sp.true_hit, 3)}` : "", "spiker", i => { state.rKSel = i; }),
+      card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmtPct(sp.true_hit, 1)}` : "", "spiker", i => { state.rKSel = i; }),
       card("Setter S-Eff (Arch EB)", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
       card("Libero L-Eff", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
       card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
