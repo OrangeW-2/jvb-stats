@@ -119,14 +119,36 @@ def normalize_events(events: list[dict]) -> list[dict]:
     return out
 
 
+_CONTACT_HIT_SFX = frozenset({"hit_soft", "hit_medium", "hit_hard", "spike"})
+_BLOCK_SFX = frozenset({"block_soft", "block_hard", "block_break"})
+
+
 def _near_context(ctx: list[dict], t: float) -> list[dict]:
-    """Events within the contact window, newest last.
+    """Events within the contact window, trimmed to the combo's trailing cluster.
 
     The window is time-based (not a fixed count of stored events) so that a raw
     `.vbr` event stream and the compacted `v1.1` payload select the same contact
-    cluster even though the compacted one drops non-contact events.
+    cluster even though the compacted one drops non-contact events. When the
+    game clamps end-of-replay timestamps (or rapid ricochets share the 20 ms
+    window), trimming past an earlier `burst` or `block_*` + `fx_impact` keeps
+    prior bounces from polluting this contact's `fx_impact` / `bigspike` flags.
     """
-    return [x for x in ctx if abs(x["t"] - t) <= NEAR_WINDOW_S]
+    near = [x for x in ctx if abs(x["t"] - t) <= NEAR_WINDOW_S]
+    burst_idxs = [i for i, x in enumerate(near) if x["k"] == "burst"]
+    if len(burst_idxs) >= 2:
+        near = near[burst_idxs[-2] + 1 :]
+    last_blk = max(
+        (i for i, x in enumerate(near) if x["k"] == "sfx" and x["d"].get("n") in _BLOCK_SFX),
+        default=-1,
+    )
+    if last_blk >= 0:
+        last_hit = max(
+            (i for i, x in enumerate(near) if x["k"] == "sfx" and x["d"].get("n") in _CONTACT_HIT_SFX),
+            default=-1,
+        )
+        if last_hit > last_blk and any(x["k"] == "fx_impact" for x in near[last_blk:last_hit]):
+            near = near[last_hit:]
+    return near
 
 
 def _ctx_flags(near: list[dict]) -> dict:

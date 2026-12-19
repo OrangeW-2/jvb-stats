@@ -19,7 +19,7 @@ import sanitize
 import vbr_reader
 
 SCHEMA_VERSION = 1
-VBR_PBP_CACHE_VER = "v2"
+VBR_PBP_CACHE_VER = "v3"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"
