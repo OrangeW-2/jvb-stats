@@ -446,7 +446,7 @@ def extract_pbp_rallies(
     if comm_rallies:
         rallies_out = _merge_rallies_by_session(comm_rallies, rallies_out)
     if vbr_rallies:
-        rallies_out = _merge_rallies_by_session(vbr_rallies, rallies_out)
+        rallies_out = _merge_rallies_by_session(rallies_out, vbr_rallies)
 
     relink_cache: dict[str | None, tuple[str | None, str | None]] = {}
     if archive_path is not None:
