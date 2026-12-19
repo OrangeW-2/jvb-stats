@@ -374,6 +374,7 @@ def build_site(
         archive_path=pbp_archive_path, submissions_dir=submissions_dir,
         preloaded_archive_bytes=pre_arch,
         preparsed_vbr=preparsed_vbr,
+        prof_recs=prof_recs,
     )
     rallies = [
         r for r in pbp_data["rallies"]

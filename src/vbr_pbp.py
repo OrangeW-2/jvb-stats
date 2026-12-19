@@ -378,6 +378,140 @@ def _apply_seat(sd: dict, active_slots: dict[int, dict], sid_latest: dict[str, s
         cur["key"], cur["name"] = key, disp
 
 
+def _recover_pruned_dup_slots(
+    session_ts: float,
+    meta: dict,
+    mode: str,
+    pts: list[dict],
+    evs: list[dict],
+    active_slots: dict[int, dict],
+    sid_latest: dict[str, str],
+    name_to_sid: dict[str, str],
+    prof_recs: list,
+    prof_idx: dict | None = None,
+) -> None:
+    """Backfill untouched initial slots cleared by a rejoin on pruned `.vbr` replays."""
+    sim: dict[int, dict] = {
+        idx: {"key": info["key"], "from_initial": True}
+        for idx, info in active_slots.items()
+    }
+    obs_by_side: dict[int, set[str]] = {1: set(), -1: set()}
+    for idx, info in active_slots.items():
+        if info["side"] in obs_by_side and info["key"] and info["key"] != _ing.CPU_KEY:
+            obs_by_side[info["side"]].add(info["key"])
+
+    departed_slots: set[tuple[int, str]] = set()
+    for ev in evs:
+        if ev["k"] == "seat" and ev["d"].get("bot"):
+            sd = ev["d"]
+            idx = int(_num(sd.get("s", -1), -1))
+            dep_base, has_sfx = _ing.strip_cpu_suffix(str(sd.get("name", "")).strip())
+            if idx in sim and has_sfx and dep_base:
+                dep_key, _ = _ing.resolve_player_key(dep_base, None, False, sid_latest, name_to_sid)
+                if dep_key and dep_key != _ing.CPU_KEY:
+                    departed_slots.add((idx, dep_key))
+
+    dup_cleared: list[int] = []
+    seen_dup: set[int] = set()
+    for ev in evs:
+        if ev["k"] != "seat":
+            continue
+        sd = ev["d"]
+        idx = int(_num(sd.get("s", -1), -1))
+        if idx not in sim:
+            continue
+        if sd.get("bot"):
+            sim[idx]["key"] = _ing.CPU_KEY
+            sim[idx]["from_initial"] = False
+            continue
+        key, _ = _ing.resolve_player_key(str(sd.get("name", "")).strip(), None, False, sid_latest, name_to_sid)
+        if not key:
+            continue
+        if key != _ing.CPU_KEY:
+            side = active_slots[idx]["side"]
+            if side in obs_by_side:
+                obs_by_side[side].add(key)
+            for other_idx, other in sim.items():
+                if other_idx != idx and other["key"] == key:
+                    if (
+                        other["from_initial"]
+                        and other_idx not in seen_dup
+                        and (other_idx, key) not in departed_slots
+                    ):
+                        seen_dup.add(other_idx)
+                        dup_cleared.append(other_idx)
+                    other["key"] = _ing.CPU_KEY
+                    other["from_initial"] = False
+        sim[idx]["key"] = key
+        sim[idx]["from_initial"] = False
+
+    if not dup_cleared or not mode:
+        return
+    hs = int(_num(meta.get("home_sets", 0), 0))
+    aws = int(_num(meta.get("away_sets", 0), 0))
+    if hs + aws <= 0:
+        return
+    stage = str(meta.get("stage", ""))
+    sets_sorted = sorted((hs, aws))
+    last_pd = pts[-1]["d"]
+    last_w = int(_num(last_pd.get("w", 0), 0))
+    last_set = int(_num(last_pd.get("set", 1), 1) or 1)
+    vbr_win_side = last_w * ((-1) ** (last_set - 1)) if last_w in (1, -1) else 0
+
+    if prof_idx is None:
+        cands = (pm for pm in prof_recs if pm.mode == mode)
+    else:
+        b = int(session_ts // 120.0)
+        cands = (pm for bk in (b - 1, b, b + 1) for _, pm in prof_idx.get((mode, bk), ()))
+
+    best_match: tuple[tuple[int, float], dict[int, set[str]]] | None = None
+    for pm in cands:
+        if abs(session_ts - pm.ts) > 120.0:
+            continue
+        if sorted((pm.sets_a, pm.sets_b)) != sets_sorted:
+            continue
+        if stage and pm.stage and stage != pm.stage:
+            continue
+        pm_a = {k for k in pm.team_a if k != _ing.CPU_KEY}
+        pm_b = {k for k in pm.team_b if k != _ing.CPU_KEY}
+        direct = len(obs_by_side[1] & pm_a) + len(obs_by_side[-1] & pm_b)
+        swapped = len(obs_by_side[1] & pm_b) + len(obs_by_side[-1] & pm_a)
+        overlap = max(direct, swapped)
+        if overlap < 2 or direct == swapped:
+            continue
+        auth_by_side = {1: pm_a, -1: pm_b} if direct > swapped else {1: pm_b, -1: pm_a}
+        if vbr_win_side in auth_by_side:
+            pm_win_team = pm_a if pm.winner == "A" else pm_b
+            if auth_by_side[vbr_win_side] is not pm_win_team:
+                continue
+        score = (-overlap, abs(session_ts - pm.ts))
+        if best_match is None or score < best_match[0]:
+            best_match = (score, auth_by_side)
+
+    if best_match is None:
+        return
+    auth_by_side = best_match[1]
+    for side in (1, -1):
+        ambig = [idx for idx in dup_cleared if active_slots[idx]["side"] == side]
+        if len(ambig) != 1:
+            continue
+        missing = auth_by_side[side] - obs_by_side[side]
+        if len(missing) != 1:
+            continue
+        mk = next(iter(missing))
+        if mk in obs_by_side[-side]:
+            continue
+        if mk.startswith("SID::"):
+            sid = mk[5:]
+            disp = sid_latest.get(sid) or sid
+        elif mk.startswith("NAME::"):
+            disp = mk[6:]
+        else:
+            disp = mk
+        target = active_slots[ambig[0]]
+        target["key"], target["name"] = mk, disp
+
+
 def reconstruct_vbr_session_rallies(
     source_name: str,
     session_ts: float,
@@ -386,10 +520,13 @@ def reconstruct_vbr_session_rallies(
     events: list[dict],
     sid_latest: dict[str, str],
     name_to_sid: dict[str, str],
+    prof_recs: list | None = None,
+    prof_idx: dict | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP rallies from one `.vbr` replay (events only)."""
     return reconstruct_with_stats(
-        source_name, session_ts, meta, slots, events, sid_latest, name_to_sid
+        source_name, session_ts, meta, slots, events, sid_latest, name_to_sid,
+        prof_recs=prof_recs, prof_idx=prof_idx,
     )[0]
 
 
@@ -401,6 +538,8 @@ def reconstruct_with_stats(
     events: list[dict],
     sid_latest: dict[str, str],
     name_to_sid: dict[str, str],
+    prof_recs: list | None = None,
+    prof_idx: dict | None = None,
 ) -> tuple[list[dict], dict]:
     """Same as :func:`reconstruct_vbr_session_rallies`, also returning counters."""
     stats = {"rallies": 0, "skipped_no_humans": 0, "skipped_pruned_first": 0, "skipped_bad_winner": 0}
@@ -441,6 +580,11 @@ def reconstruct_with_stats(
         key, disp = _ing.resolve_player_key(raw_name, None, is_bot, sid_latest, name_to_sid)
         base_side = int(_num(s.get("side", 0), 0)) * set0_flip
         active_slots[idx] = {"key": key, "name": disp, "side": base_side, "tid": base_side * flip}
+
+    if pruned and prof_recs:
+        _recover_pruned_dup_slots(
+            session_ts, meta, mode, pts, evs, active_slots, sid_latest, name_to_sid, prof_recs, prof_idx
+        )
 
     def set_flip(new_flip: int) -> None:
         nonlocal flip

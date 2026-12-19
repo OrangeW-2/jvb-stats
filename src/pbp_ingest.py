@@ -195,6 +195,7 @@ def _collect_vbr_pbp_rallies(
     stats: Counter,
     local_covered_seeds: set | None = None,
     preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
+    prof_recs: list | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
 
@@ -205,6 +206,7 @@ def _collect_vbr_pbp_rallies(
     """
     import vbr_pbp
 
+    prof_idx = _ing._mode_ts_index(prof_recs) if prof_recs else None
     best: dict[tuple, list[dict]] = {}
 
     def keep(key: tuple, rallies: list[dict]) -> None:
@@ -244,7 +246,7 @@ def _collect_vbr_pbp_rallies(
                     rallies, _ = vbr_pbp.reconstruct_with_stats(
                         name, _vbr_entry_ts(item), meta,
                         item.get("slots") or [], item.get("events") or [],
-                        sid_latest, name_to_sid,
+                        sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
                     )
                 except Exception:
                     stats["vbr_reconstruct_errors"] += 1
@@ -267,6 +269,7 @@ def _collect_vbr_pbp_rallies(
         try:
             rallies, _ = vbr_pbp.reconstruct_with_stats(
                 vbr_name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
+                prof_recs=prof_recs, prof_idx=prof_idx,
             )
         except Exception:
             stats["vbr_reconstruct_errors"] += 1
@@ -309,7 +312,8 @@ def _collect_vbr_pbp_rallies(
                     keep_sfx_names=vbr_pbp.SFX_ALLOW, skip_d_kinds=vbr_pbp.PRESENCE_KINDS,
                 )
                 rs, _ = vbr_pbp.reconstruct_with_stats(
-                    lp.name, lp.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid
+                    lp.name, lp.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid,
+                    prof_recs=prof_recs, prof_idx=prof_idx,
                 )
                 return lp, lseed, rs
             except Exception:
@@ -319,7 +323,8 @@ def _collect_vbr_pbp_rallies(
         for lp, lseed, (mt_ts, meta, slots, events) in preparsed_items:
             try:
                 rs, _ = vbr_pbp.reconstruct_with_stats(
-                    lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid
+                    lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
+                    prof_recs=prof_recs, prof_idx=prof_idx,
                 )
                 parsed_local.append((lp, lseed, rs))
             except Exception:
@@ -353,6 +358,7 @@ def extract_pbp_rallies(
     preloaded_archive_bytes: bytes | None = None,
     preloaded_archive_doc: dict | None = None,
     preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
+    prof_recs: list | None = None,
 ) -> dict:
     """Extract contact-only PBP rallies from `.vbr` replays and existing contact archives."""
     stats = Counter()
@@ -433,6 +439,7 @@ def extract_pbp_rallies(
         set(), archived_full_seeds, stats,
         local_covered_seeds=all_archived_seeds,
         preparsed_vbr=preparsed_vbr,
+        prof_recs=prof_recs,
     )
 
     rallies_out: list[dict] = []

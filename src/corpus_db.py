@@ -19,7 +19,7 @@ import sanitize
 import vbr_reader
 
 SCHEMA_VERSION = 1
-VBR_PBP_CACHE_VER = "v1"
+VBR_PBP_CACHE_VER = "v2"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"
@@ -861,16 +861,21 @@ def cache_vbr_pbp_rallies(
         import ingest as ing
         import vbr_pbp
 
+        p_rows = conn.execute("SELECT match_json FROM profile_matches ORDER BY ts_int, match_key").fetchall()
+        blobs = [(f"{CORPUS_DB_FILENAME}:profile_matches", {"profiles": [{"match_history": [json.loads(r[0]) for r in p_rows]}]})] if p_rows else []
         if sid_latest is None or name_to_sid is None:
-            p_rows = conn.execute("SELECT match_json FROM profile_matches ORDER BY ts_int, match_key").fetchall()
-            blobs = [(f"{CORPUS_DB_FILENAME}:profile_matches", {"profiles": [{"match_history": [json.loads(r[0]) for r in p_rows]}]})] if p_rows else []
             sid_latest, _, name_to_sid = ing.build_identity_maps(blobs) if blobs else ({}, {}, {})
+        prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid) if blobs else ([], {})
+        prof_idx = ing._mode_ts_index(prof_recs) if prof_recs else None
         all_keys = [rk for rks in pending_seeds.values() for rk in rks]
         key_to_seed = {rk: s for s, rks in pending_seeds.items() for rk in rks}
         best: dict[int, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
         for rk, fn, mt, ev_n, mj, sj, ej in _iter_vbr_rows_for_keys(conn, all_keys):
             s = key_to_seed[rk]
-            rs, _ = vbr_pbp.reconstruct_with_stats(fn, float(mt), json.loads(mj), json.loads(sj), json.loads(ej), sid_latest, name_to_sid)
+            rs, _ = vbr_pbp.reconstruct_with_stats(
+                fn, float(mt), json.loads(mj), json.loads(sj), json.loads(ej),
+                sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
+            )
             rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), int(ev_n))
             if s not in best or rank > best[s][0]:
                 best[s] = (rank, [sanitize.strip_forbidden_keys(r) for r in rs])
@@ -887,7 +892,7 @@ def cache_vbr_pbp_rallies(
                 cached_empty.pop(s_str, None)
                 continue
             if rs:
-                if row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False)):
+                if not valid or row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False)):
                     updated, deleted = _upsert_pbp_session(conn, sk, "vbr", rs)
                     if updated:
                         pbp_deleted = pbp_deleted or deleted
