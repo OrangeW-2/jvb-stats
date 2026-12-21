@@ -14,6 +14,7 @@ import zipfile
 from collections import Counter, defaultdict
 
 import ingest as _ing
+from pbp_arrays import normalize_t2_sets
 import r2_sync
 import sanitize
 
@@ -136,6 +137,7 @@ def _relink_rally(
         c["key"] = res[0]
         if res[1]:
             c["name"] = res[1]
+    normalize_t2_sets(r["contacts"])
     return r
 
 

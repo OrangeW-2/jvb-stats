@@ -79,6 +79,8 @@ const __jvbVbrParser = (() => {
           if ("s" in dd) cd.s = numVal(dd.s);
           if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]);
           else if ("vy" in dd) cd.vy = numVal(dd.vy);
+          if (Array.isArray(dd.d) && dd.d.length > 2) cd.vz = numVal(dd.d[2]);
+          else if ("vz" in dd) cd.vz = numVal(dd.vz);
         }
         return { t: et, k: "burst", d: cd };
       }
@@ -404,6 +406,7 @@ const __jvbVbrParser = (() => {
             if (dd && typeof dd === "object" && !Array.isArray(dd)) {
               if ("s" in dd) cd.s = numVal(dd.s);
               if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]); else if ("vy" in dd) cd.vy = numVal(dd.vy);
+              if (Array.isArray(dd.d) && dd.d.length > 2) cd.vz = numVal(dd.d[2]); else if ("vz" in dd) cd.vz = numVal(dd.vz);
             }
             return { t: round4(tVal), k: "burst", d: cd };
           }

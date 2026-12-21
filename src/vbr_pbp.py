@@ -9,7 +9,7 @@ The contact classifier is a calibration of the game's own audio/impact events:
 
 * `combo` marks a counted touch and carries the global slot index, the touch
   number, and the fail flag.
-* `burst` carries contact strength (`s`) and the shank arc (`vy`).
+* `burst` carries contact strength (`s`), the shank arc (`vy`), and cross-net velocity (`vz`).
 * `bigspike` / `fx_impact` / `combo_burst` / `shock` are presence-only booleans.
 * `sfx` names separate contact subtypes; `spike` decibel values are quantized to
   1/3 dB for float serves.
@@ -22,6 +22,7 @@ import pathlib
 from decimal import ROUND_HALF_UP, Decimal
 
 import ingest as _ing
+from pbp_arrays import normalize_t2_sets
 
 VBR_PBP_SRC = "vbr"
 
@@ -42,6 +43,11 @@ OWN_BURST_WINDOW_S = 0.005
 STANDALONE_WINDOW_S = 0.01
 DOUBLE_COMBO_WINDOW_S = 0.10
 DEFAULT_VY = 9.0
+# M1-sets (low-power spike used to set) share fx_impact/no-burst flags and vy=5.35
+# with offensive dinks, differing in near-zero cross-net launch velocity |vz|.
+M1_SET_VY = 5.35
+M1_SET_VY_TOL = 0.5
+M1_SET_MAX_VZ = 2.0
 
 
 _QUANT4 = Decimal("0.0001")
@@ -91,6 +97,17 @@ def _burst_vy(burst: dict) -> float:
     if isinstance(vec, (list, tuple)) and len(vec) > 1:
         return _num(vec[1], DEFAULT_VY)
     return DEFAULT_VY
+
+
+def _burst_vz(burst: dict) -> float | None:
+    """Compacted `vbr_replays.json` may store `vz`; a raw `.vbr` stores the 3D vector."""
+    bd = _burst_d(burst)
+    if "vz" in bd:
+        return _num(bd.get("vz"), 0.0)
+    vec = bd.get("d")
+    if isinstance(vec, (list, tuple)) and len(vec) > 2:
+        return _num(vec[2], 0.0)
+    return None
 
 
 def normalize_events(events: list[dict]) -> list[dict]:
@@ -161,6 +178,7 @@ def _ctx_flags(near: list[dict]) -> dict:
         "has_shk": any(x["k"] == "shock" for x in near),
         "bs_val": 0.0,
         "vy": DEFAULT_VY,
+        "vz": None,
         "spike_db": None,
         "has_spike_sfx": "spike" in sfxs,
         "has_block_break": False,
@@ -170,6 +188,7 @@ def _ctx_flags(near: list[dict]) -> dict:
         if x["k"] == "burst":
             flags["bs_val"] = _burst_power(x)
             flags["vy"] = _burst_vy(x)
+            flags["vz"] = _burst_vz(x)
         elif x["k"] == "sfx" and x["d"].get("n") == "spike" and "db" in x["d"]:
             flags["spike_db"] = _num(x["d"].get("db"), 0.0)
         elif x["k"] == "float":
@@ -214,6 +233,14 @@ def _classify(
     if has_fxi and "hit_medium" in sfxs:
         return "dump", False, max(0.0, (bs_val - 0.50) / 0.60)
     if has_fxi and not has_cb and not has_big:
+        vz = flags["vz"]
+        if (
+            n_val == 2
+            and vz is not None
+            and abs(vz) < M1_SET_MAX_VZ
+            and abs(flags["vy"] - M1_SET_VY) < M1_SET_VY_TOL
+        ):
+            return "set", False, _clamp((bs_val - 0.25) / 0.45, 0.0, 1.0)
         return "tip", False, _clamp((bs_val - 0.55) / 0.50, 0.0, 1.0)
     if has_fxi:
         if has_big and bs_val >= 1.5:
@@ -378,6 +405,7 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
                 "_flags": item.get("flags"),
             }
         )
+    normalize_t2_sets(contacts)
     return contacts
 
 

@@ -372,7 +372,7 @@ test("parseVbrFile scrubs slots/events identically across fast path, fallback ke
   assert.equal(parsed.events[2].d.slot, 0);
   assert.equal(parsed.events[2].d.cfg, undefined);
   assert.deepEqual(parsed.events[3], { t: 4.5, k: "combo", d: { s: 1, n: 2, f: true } });
-  assert.deepEqual(parsed.events[4], { t: 5, k: "burst", d: { s: 2, vy: 14.5 } });
+  assert.deepEqual(parsed.events[4], { t: 5, k: "burst", d: { s: 2, vy: 14.5, vz: 0 } });
   assert.deepEqual(parsed.events[5], { t: 5.5, k: "bigspike" });
   assert.deepEqual(parsed.events[6], { t: 6, k: "float", d: { t: "block broken!", s: 1 } });
   assert.equal(parsed.events[7].xtra, 77);

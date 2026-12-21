@@ -25,6 +25,38 @@ SERVE_FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "set"}
 DIRECT_ERROR_REASONS = {"ball out", "outside the antenna", "four touches", "line fault"}
 HARD_DIG_INCOMING = {"attack", "tip", "dump", "block"}
 THREAT_KINDS = {"serve", "attack", "tip", "dump"}
+# Touch-2 tips/dumps followed by a same-side 3rd touch are sets (e.g., M1-sets).
+M1_SET_RELABEL_KINDS = ("tip", "dump")
+
+
+def normalize_t2_sets(contacts: list[dict]) -> bool:
+    """Relabel touch-2 tip/dump followed by a same-side contact as set; return whether any changed."""
+    changed = False
+    for i in range(len(contacts) - 1):
+        c = contacts[i]
+        if c["touch_no"] == 2 and c["kind"] in M1_SET_RELABEL_KINDS and contacts[i + 1]["side"] == c["side"]:
+            c["kind"] = "set"
+            changed = True
+    return changed
+
+
+def normalize_rallies_t2_sets(rallies: list[dict]) -> list[dict]:
+    """Return rallies with same-side touch-2 tips/dumps relabeled as sets, copying only modified entries."""
+    out: list[dict] | None = None
+    for ri, r in enumerate(rallies):
+        cs = r.get("contacts") or ()
+        hit = any(
+            cs[i]["touch_no"] == 2 and cs[i]["kind"] in M1_SET_RELABEL_KINDS and cs[i + 1]["side"] == cs[i]["side"]
+            for i in range(len(cs) - 1)
+        )
+        if not hit:
+            continue
+        if out is None:
+            out = list(rallies)
+        new_cs = [dict(c) for c in cs]
+        normalize_t2_sets(new_cs)
+        out[ri] = {**r, "contacts": new_cs}
+    return rallies if out is None else out
 
 PG_NAMES = (
     "G0_err", "G1_carom_alive", "G2_blk_neutral", "G2_set_neutral",
@@ -215,13 +247,20 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
     p.r_is_rec = p.r_ts >= cutoff
     if n_c:
         c_kstr = list(map(ig("kind"), all_cs))
+        c_side_arr = np.fromiter(map(ig("side"), all_cs), dtype=np.int8, count=n_c)
+        c_touch_arr = np.fromiter(map(ig("touch_no"), all_cs), dtype=np.int32, count=n_c)
+        # Keep packed arrays consistent with dict path even for unnormalized caller rallies.
+        for s_i, ln_i in zip(r_starts.tolist(), r_lens.tolist()):
+            for ci in range(s_i, s_i + ln_i - 1):
+                if c_touch_arr[ci] == 2 and c_kstr[ci] in M1_SET_RELABEL_KINDS and c_side_arr[ci + 1] == c_side_arr[ci]:
+                    c_kstr[ci] = "set"
         kinds = sorted(set(c_kstr))
         kind_to_id = {k: i for i, k in enumerate(kinds)}
         p.kinds = kinds
         p.kind_to_id = kind_to_id
         p.c_kind = np.fromiter(map(kind_to_id.__getitem__, c_kstr), dtype=np.int32, count=n_c)
-        p.c_side = np.fromiter(map(ig("side"), all_cs), dtype=np.int8, count=n_c)
-        p.c_touch = np.fromiter(map(ig("touch_no"), all_cs), dtype=np.int32, count=n_c)
+        p.c_side = c_side_arr
+        p.c_touch = c_touch_arr
         try:
             p.c_pow = np.asarray(list(map(ig("power"), all_cs)), dtype=np.float64)
             p.c_is_flt = np.asarray(list(map(ig("is_float"), all_cs)), dtype=bool)

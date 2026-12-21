@@ -17,6 +17,7 @@ import libero_metrics as lm
 import archetype_metrics as am
 import role_fast
 import role_accum
+import pbp_arrays as pa
 
 CPU_KEY = "CPU::[CPU]"
 N_FOLDS = 5
@@ -614,6 +615,8 @@ def compute_role_metrics(
 
     sessions = packed.sess_names if packed is not None else sorted({r["session"] for r in rallies})
     sess_fold = {s: idx % N_FOLDS for idx, s in enumerate(sessions)}
+    if packed is None:
+        rallies = pa.normalize_rallies_t2_sets(rallies)
     if oof_std_epas is None:
         oof_std_epas = fit_std_markov_oof(rallies, sess_fold)
     if packed is not None and std_epas_flat is None:
