@@ -994,4 +994,6 @@ def verify_and_deduplicate(
     return final_matches, dict(overlaps)
 
 
-from pbp_ingest import extract_pbp_rallies  # noqa: E402,F401
+def __getattr__(name: str):
+    if name == "extract_pbp_rallies": return __import__("pbp_ingest").extract_pbp_rallies
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

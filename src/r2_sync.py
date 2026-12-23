@@ -19,6 +19,7 @@ import time
 import urllib.request
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 SRC_DIR = pathlib.Path(__file__).resolve().parent
@@ -382,6 +383,20 @@ class _R2Client:
         import urllib.parse
         self._cf_request("DELETE", f"objects/{urllib.parse.quote(key, safe='/')}")
 
+    def delete_keys(self, keys: list[str]) -> None:
+        """Delete multiple object keys via S3 DeleteObjects (or concurrent CF API calls)."""
+        if not keys:
+            return
+        if self.mode == "s3":
+            for i in range(0, len(keys), 1000):
+                chunk = keys[i : i + 1000]
+                resp = self._s3.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": True})
+                if errs := (resp or {}).get("Errors"):
+                    raise RuntimeError(f"S3 delete_objects failed for {len(errs)} key(s): {errs[:3]!r}")
+            return
+        with ThreadPoolExecutor(max_workers=min(8, len(keys))) as ex:
+            list(ex.map(self.delete_key, keys))
+
 
 def create_r2_client(bucket_override: str | None = None) -> _R2Client:
     """Create an R2 client from S3 env vars or local Cloudflare API env vars."""
@@ -396,7 +411,7 @@ def create_r2_client(bucket_override: str | None = None) -> _R2Client:
         s3 = boto3.client(
             "s3", endpoint_url=_normalize_s3_endpoint(ep, bucket),
             aws_access_key_id=ak, aws_secret_access_key=sk, region_name="auto",
-            config=Config(signature_version="s3v4", connect_timeout=15, read_timeout=60, retries={"max_attempts": 5, "mode": "standard"}),
+            config=Config(signature_version="s3v4", connect_timeout=15, read_timeout=60, max_pool_connections=16, retries={"max_attempts": 5, "mode": "standard"}),
         )
         return _R2Client(mode="s3", bucket=bucket, s3_client=s3)
 
@@ -599,210 +614,14 @@ def cmd_pull(args: argparse.Namespace) -> int:
 
 def cmd_validate_inbox(args: argparse.Namespace) -> int:
     """Validate staged inbox bundles in an isolated copy of jvb.sqlite and quarantine bad submissions."""
-    import corpus_db
-    import ingest as ing
-
-    staging_dir: pathlib.Path = args.staging_dir
-    pending_path = staging_dir / ".pending_inbox.json"
-    pending, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
-    if not pending_path.exists() or not inbox_pairs:
-        print("No pending R2 submissions/ to validate.")
-        return 0
-
-    client_cache: list[_R2Client] = []
-    get_client = lambda: client_cache[0] if client_cache else (client_cache.append(create_r2_client(args.bucket)) or client_cache[0])  # noqa: E731
-
-    valid_keys: list[str] = []
-    quarantined_keys: list[str] = []
-    import shutil, tempfile
-    with tempfile.TemporaryDirectory() as td:
-        td_path = pathlib.Path(td)
-        good_db = td_path / "good.sqlite"
-        src_db = staging_dir / corpus_db.CORPUS_DB_FILENAME
-        if src_db.is_file():
-            shutil.copy2(src_db, good_db)
-        else:
-            boot_conn = corpus_db.init_db(good_db)
-            try:
-                for bf in (bootstrap_files if needs_bootstrap else ()):
-                    if pathlib.Path(bf).is_file():
-                        corpus_db.ingest_bundle(boot_conn, pathlib.Path(bf), vacuum=False)
-            finally:
-                boot_conn.close()
-
-        for idx, (k, bp) in enumerate(inbox_pairs):
-            cand_dir = td_path / f"cand_{idx}"
-            cand_dir.mkdir(parents=True, exist_ok=True)
-            cand_db = cand_dir / corpus_db.CORPUS_DB_FILENAME
-            shutil.copy2(good_db, cand_db)
-            try:
-                cand_conn = corpus_db.init_db(cand_db)
-                try:
-                    res = corpus_db.ingest_bundle(cand_conn, bp, vacuum=False)
-                finally:
-                    cand_conn.close()
-                if res.get("skipped", 0) == 0 and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]):
-                    blobs = ing.discover_profile_blobs(None, cand_dir, include_local=False)
-                    sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
-                    prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
-                    vbr_recs, _ = ing.load_vbr_matches(None, cand_dir, False, sid_latest, name_to_sid)
-                    ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
-                cand_db.replace(good_db)
-                valid_keys.append(k)
-            except QUARANTINE_EXCS as exc:
-                _quarantine_submission(get_client, k, bp, exc, dry_run=args.dry_run)
-                quarantined_keys.append(k)
-                if not args.dry_run:
-                    bp.unlink(missing_ok=True)
-                    if k in (pending.get("keys") or []):
-                        pending["keys"].remove(k)
-                    if isinstance(pending.get("staged"), dict):
-                        pending["staged"].pop(k, None)
-            finally:
-                corpus_db.clear_read_caches(cand_db)
-                shutil.rmtree(cand_dir, ignore_errors=True)
-
-        if not args.dry_run and (valid_keys or needs_bootstrap):
-            gc = corpus_db.init_db(good_db)
-            try: corpus_db.cache_vbr_pbp_rallies(gc)
-            finally: gc.close()
-            val_dir = staging_dir / "_validated"
-            val_dir.mkdir(parents=True, exist_ok=True)
-            tmp_val = val_dir / f".{corpus_db.CORPUS_DB_FILENAME}.tmp"
-            shutil.copy2(good_db, tmp_val); tmp_val.replace(val_dir / corpus_db.CORPUS_DB_FILENAME)
-            pending["validated_db"], pending["validated_keys"] = f"_validated/{corpus_db.CORPUS_DB_FILENAME}", valid_keys
-
-    if not args.dry_run and (quarantined_keys or valid_keys or needs_bootstrap):
-        pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
-    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}")
-    return 0
+    import r2_pipeline
+    return r2_pipeline.run_validate_inbox(args)
 
 
 def cmd_compact(args: argparse.Namespace) -> int:
     """Archive pending submissions to Bronze archive/ and incrementally compact into Silver corpus/jvb.sqlite.zst."""
-    import bronze_archive
-    import corpus_db
-
-    staging_dir: pathlib.Path = args.staging_dir
-    pending_path = staging_dir / ".pending_inbox.json"
-    pending, inbox_pairs, needs_bootstrap, bootstrap_files = _load_pending_inbox(staging_dir)
-    if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap):
-        print("No pending R2 submissions/ to compact.")
-        return 0
-
-    client = create_r2_client(args.bucket)
-    corpus_keys = client.list_prefix("corpus/")
-    db_path = staging_dir / corpus_db.CORPUS_DB_FILENAME
-    prev_bytes: bytes | None = None
-    prev_etag: str | None = None
-    if corpus_db.CORPUS_R2_KEY in corpus_keys:
-        staged_etag = _normalize_etag(pending.get("corpus_etag"))
-        zst_name = str(pending.get("corpus_zst") or f"{corpus_db.CORPUS_DB_FILENAME}.zst")
-        zst_path = staging_dir / zst_name
-        if zst_path.resolve().parent != staging_dir.resolve():
-            raise RuntimeError(f"Refusing path escape in staged corpus_zst {zst_name!r}")
-        head = client.head_object(corpus_db.CORPUS_R2_KEY) if (staged_etag and db_path.is_file() and zst_path.is_file()) else None
-        if head is not None and head.get("etag") == staged_etag and head.get("size") == zst_path.stat().st_size:
-            prev_bytes = zst_path.read_bytes()
-            prev_etag = staged_etag
-        else:
-            prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
-            corpus_db.decompress_db_zst(prev_bytes, db_path)
-            zst_path.write_bytes(prev_bytes)
-        needs_bootstrap = False
-    elif db_path.exists():
-        db_path.unlink()
-
-    import shutil, tempfile
-    val_rel = pending.get("validated_db")
-    val_path = (staging_dir / str(val_rel)) if val_rel else None
-    val_ok = bool(val_path and val_path.is_file() and staging_dir.resolve() in val_path.resolve().parents and (needs_bootstrap or prev_etag == _normalize_etag(pending.get("corpus_etag"))) and pending.get("validated_keys") == [k for k, _ in inbox_pairs])
-    conn = corpus_db.init_db(db_path)
-    try:
-        prev_counts = corpus_db.get_counts(conn)
-        merged_pairs: list[tuple[str, pathlib.Path]] = []
-        quarantined_keys: list[str] = []
-        any_deleted = False
-        if val_ok and val_path is not None:
-            conn.close(); shutil.copy2(val_path, db_path); conn = corpus_db.init_db(db_path)
-            merged_pairs = list(inbox_pairs)
-        else:
-            if needs_bootstrap:
-                for bf in bootstrap_files:
-                    bp = pathlib.Path(bf)
-                    if not bp.exists(): raise FileNotFoundError(f"Missing bootstrap bundle {bp}")
-                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False).get("pbp_deleted"))
-            for k, bp in inbox_pairs:
-                try:
-                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False).get("pbp_deleted"))
-                    merged_pairs.append((k, bp))
-                except QUARANTINE_EXCS as exc:
-                    _quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
-                    quarantined_keys.append(k)
-
-        if not merged_pairs and not needs_bootstrap:
-            import player_history
-            seeded = (not args.dry_run and not pending.get("history_exists") and player_history.push_to_r2(client, staging_dir, pending))
-            if quarantined_keys and not args.dry_run:
-                pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
-            print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}, history_seeded={bool(seeded)}).")
-            return 0
-
-        cache_res = corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False)
-        if any_deleted or cache_res.get("pbp_deleted"):
-            conn.execute("VACUUM")
-        cur_counts = corpus_db.get_counts(conn)
-        corpus_db.verify_monotonic(prev_counts, cur_counts)
-        corpus_db.verify_integrity(conn)
-    finally:
-        conn.close()
-
-    new_zst = corpus_db.compress_db_zst(db_path)
-    with tempfile.TemporaryDirectory() as td:
-        rt_path = corpus_db.decompress_db_zst(new_zst, pathlib.Path(td) / "rt.sqlite")
-        rt_conn = corpus_db.init_db(rt_path)
-        try:
-            corpus_db.verify_integrity(rt_conn)
-            rt_counts = corpus_db.get_counts(rt_conn)
-        finally:
-            rt_conn.close()
-    if rt_counts != cur_counts:
-        raise AssertionError(f"Compacted Silver SQLite round-trip mismatch: {rt_counts} != {cur_counts}")
-
-    arch_res = bronze_archive.archive_staged_submissions(client, merged_pairs, dry_run=args.dry_run) if merged_pairs else {"archived": [], "skipped": []}
-    if args.dry_run:
-        print(
-            f"[DRY-RUN] Silver {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B, bootstrap={needs_bootstrap}, "
-            f"merged={len(merged_pairs)}, quarantined={len(quarantined_keys)}, bronze_archived={len(arch_res['archived'])}): {cur_counts}"
-        )
-        return 0
-
-    put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
-    uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
-    bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
-    remote_corpus = client.list_prefix("corpus/")
-    if remote_corpus.get(corpus_db.CORPUS_R2_KEY) != len(new_zst):
-        raise RuntimeError(f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} (expected {len(new_zst)}, got {remote_corpus.get(corpus_db.CORPUS_R2_KEY)})")
-
-    snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
-    if snap_key not in corpus_keys:
-        try:
-            client.put_bytes(snap_key, new_zst, "application/zstd", if_none_match="*")
-        except R2PreconditionError:
-            pass
-
-    if prev_bytes is not None:
-        client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, prev_bytes, "application/zstd")
-
-    import player_history
-    player_history.push_to_r2(client, staging_dir, pending)
-
-    for k, _ in merged_pairs:
-        client.delete_key(k)
-    shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
-    pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
-    print(f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, bootstrap={needs_bootstrap}, bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}")
-    return 0
+    import r2_pipeline
+    return r2_pipeline.run_compact(args)
 
 
 def cmd_archive_list(args: argparse.Namespace) -> int:
@@ -870,6 +689,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     checked_scripts = 0
     ext_srcs: list[str] = []
+    local_js: list[pathlib.Path] = []
+    inline_bodies: list[str] = []
     for attrs, body in re.findall(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
         m_src = re.search(r'\bsrc=["\']([^"\']+)["\']', attrs, re.I)
         if m_src:
@@ -879,11 +700,17 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 js_path = html_path.parent / src.split("?", 1)[0].split("#", 1)[0]
                 if not js_path.is_file():
                     raise RuntimeError(f"Missing external script {js_path} referenced by {html_path}")
-                subprocess.run(["node", "--check", str(js_path)], check=True)
-                checked_scripts += 1
+                local_js.append(js_path)
         elif body.strip():
-            _node_check_inline(body)
-            checked_scripts += 1
+            inline_bodies.append(body)
+    if len(local_js) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(local_js))) as ex:
+            list(ex.map(lambda jp: subprocess.run(["node", "--check", str(jp)], check=True), local_js))
+    elif local_js:
+        subprocess.run(["node", "--check", str(local_js[0])], check=True)
+    for body in inline_bodies:
+        _node_check_inline(body)
+    checked_scripts = len(local_js) + len(inline_bodies)
     if checked_scripts == 0:
         raise RuntimeError(f"No verifiable <script> blocks or external scripts found in {html_path}")
 

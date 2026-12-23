@@ -1,0 +1,332 @@
+"""Batch inbox validation, quarantine, and Silver/Bronze compaction orchestration for r2_sync."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
+import json
+import pathlib
+import shutil
+import tempfile
+from typing import Any
+
+
+def _dedup_check_dir(ing: Any, db_dir: pathlib.Path) -> tuple[dict[str, str], dict[str, str], list[Any]]:
+    blobs = ing.discover_profile_blobs(None, db_dir, include_local=False)
+    sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
+    prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid)
+    vbr_recs, _ = ing.load_vbr_matches(None, db_dir, False, sid_latest, name_to_sid, match_only=True)
+    ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
+    return sid_latest, name_to_sid, prof_recs
+
+
+def _uploader_entry(man: dict[str, Any] | None) -> dict[str, str]:
+    nm = str((man or {}).get("player_name") or "").strip() or "unknown"
+    sid = str((man or {}).get("player_sid") or "").strip()
+    return {"name": nm, "sid4": f"…{sid[-4:]}" if len(sid) >= 4 else ""}
+
+
+def run_validate_inbox(args: argparse.Namespace) -> int:
+    """Validate staged inbox bundles in an isolated copy of jvb.sqlite and quarantine bad submissions."""
+    import corpus_db
+    import ingest as ing
+    import r2_sync as rs
+
+    staging_dir: pathlib.Path = args.staging_dir
+    pending_path = staging_dir / ".pending_inbox.json"
+    pending, inbox_pairs, needs_bootstrap, bootstrap_files = rs._load_pending_inbox(staging_dir)
+    if not pending_path.exists() or not inbox_pairs:
+        print("No pending R2 submissions/ to validate.")
+        return 0
+
+    client_cache: list[Any] = []
+    get_client = lambda: client_cache[0] if client_cache else (client_cache.append(rs.create_r2_client(args.bucket)) or client_cache[0])  # noqa: E731
+    valid_keys: list[str] = []
+    quarantined_keys: list[str] = []
+    manifest_map: dict[str, dict[str, Any]] = {}
+    any_pbp_del = False
+    dedup_ctx: tuple[dict[str, str], dict[str, str], list[Any]] | None = None
+
+    def _mark_quarantined(k: str, bp: pathlib.Path, exc: Exception) -> None:
+        rs._quarantine_submission(get_client, k, bp, exc, dry_run=args.dry_run)
+        quarantined_keys.append(k)
+        if not args.dry_run:
+            bp.unlink(missing_ok=True)
+            if k in (pending.get("keys") or []):
+                pending["keys"].remove(k)
+            if isinstance(pending.get("staged"), dict):
+                pending["staged"].pop(k, None)
+
+    with tempfile.TemporaryDirectory(dir=staging_dir) as td:
+        td_path = pathlib.Path(td)
+        good_db = td_path / "good.sqlite"
+        src_db = staging_dir / corpus_db.CORPUS_DB_FILENAME
+        if src_db.is_file():
+            shutil.copy2(src_db, good_db)
+        else:
+            bc = corpus_db.init_db(good_db)
+            bc.execute("PRAGMA synchronous = OFF")
+            try:
+                for bf in (bootstrap_files if needs_bootstrap else ()):
+                    if pathlib.Path(bf).is_file():
+                        any_pbp_del |= bool(corpus_db.ingest_bundle(bc, pathlib.Path(bf), vacuum=False, count_pbp=False).get("pbp_deleted"))
+            finally:
+                bc.close()
+
+        batch_dir = td_path / "batch"
+        batch_dir.mkdir()
+        batch_db = batch_dir / corpus_db.CORPUS_DB_FILENAME
+        shutil.copy2(good_db, batch_db)
+        batch_ok, batch_valid, batch_del, batch_changed, batch_man = False, [], False, False, {}
+        batch_bad_ingest: list[tuple[str, pathlib.Path, Exception]] = []
+        bc = corpus_db.init_db(batch_db)
+        try:
+            bc.execute("PRAGMA synchronous = OFF")
+            bc.isolation_level = None
+            bc.execute("BEGIN")
+            for idx, (k, bp) in enumerate(inbox_pairs):
+                sp, m_info = f"sp_{idx}", {}
+                bc.execute(f"SAVEPOINT {sp}")
+                try:
+                    res = corpus_db.ingest_bundle(bc, bp, vacuum=False, count_pbp=False, manage_txn=False, manifest_out=m_info)
+                    bc.execute(f"RELEASE {sp}")
+                    batch_valid.append(k)
+                    batch_man[k] = m_info
+                    batch_del |= bool(res.get("pbp_deleted"))
+                    batch_changed |= bool(
+                        res.get("skipped", 0) == 0
+                        and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"])
+                    )
+                except rs.QUARANTINE_EXCS as exc:
+                    bc.execute(f"ROLLBACK TO {sp}")
+                    bc.execute(f"RELEASE {sp}")
+                    batch_bad_ingest.append((k, bp, exc))
+            bc.execute("COMMIT")
+        finally:
+            bc.close()
+
+        for k, bp, exc in batch_bad_ingest:
+            _mark_quarantined(k, bp, exc)
+        bad_set = {k for k, _, _ in batch_bad_ingest}
+        remaining_pairs = [(k, bp) for k, bp in inbox_pairs if k not in bad_set]
+        try:
+            if batch_valid and batch_changed:
+                dedup_ctx = _dedup_check_dir(ing, batch_dir)
+            if batch_valid:
+                batch_db.replace(good_db)
+                valid_keys.extend(batch_valid)
+                manifest_map.update(batch_man)
+                any_pbp_del |= batch_del
+            batch_ok = True
+        except rs.QUARANTINE_EXCS:
+            pass
+        finally:
+            corpus_db.clear_read_caches(batch_db)
+            shutil.rmtree(batch_dir, ignore_errors=True)
+
+        if not batch_ok:
+            for idx, (k, bp) in enumerate(remaining_pairs):
+                cand_dir = td_path / f"cand_{idx}"
+                cand_dir.mkdir(parents=True, exist_ok=True)
+                cand_db = cand_dir / corpus_db.CORPUS_DB_FILENAME
+                shutil.copy2(good_db, cand_db)
+                m_info = {}
+                try:
+                    cc = corpus_db.init_db(cand_db)
+                    cc.execute("PRAGMA synchronous = OFF")
+                    try:
+                        res = corpus_db.ingest_bundle(cc, bp, vacuum=False, count_pbp=False, manifest_out=m_info)
+                    finally:
+                        cc.close()
+                    if res.get("skipped", 0) == 0 and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]):
+                        dedup_ctx = _dedup_check_dir(ing, cand_dir)
+                    cand_db.replace(good_db)
+                    valid_keys.append(k)
+                    manifest_map[k] = m_info
+                    any_pbp_del |= bool(res.get("pbp_deleted"))
+                except rs.QUARANTINE_EXCS as exc:
+                    _mark_quarantined(k, bp, exc)
+                finally:
+                    corpus_db.clear_read_caches(cand_db)
+                    shutil.rmtree(cand_dir, ignore_errors=True)
+
+        if not args.dry_run and (valid_keys or needs_bootstrap):
+            gc = corpus_db.init_db(good_db)
+            gc.execute("PRAGMA synchronous = OFF")
+            try:
+                corpus_db.backfill_compat_columns(gc)
+                sl, n2s, pr = dedup_ctx if dedup_ctx is not None else (None, None, None)
+                cres = corpus_db.cache_vbr_pbp_rallies(gc, sid_latest=sl, name_to_sid=n2s, prof_recs=pr, vacuum=False)
+                any_pbp_del |= bool(cres.get("pbp_deleted"))
+            finally:
+                gc.close()
+            val_dir = staging_dir / "_validated"
+            val_dir.mkdir(parents=True, exist_ok=True)
+            good_db.replace(val_dir / corpus_db.CORPUS_DB_FILENAME)
+            pending.update({
+                "validated_db": f"_validated/{corpus_db.CORPUS_DB_FILENAME}",
+                "validated_keys": valid_keys,
+                "validated_cache_ran": True,
+                "validated_pbp_deleted": bool(any_pbp_del),
+                "validated_submitted_at": {
+                    k: manifest_map[k]["collected_at_utc"]
+                    for k in valid_keys
+                    if (manifest_map.get(k) or {}).get("collected_at_utc")
+                },
+            })
+
+    if not args.dry_run:
+        (staging_dir / ".build_uploaders.json").write_text(
+            json.dumps([_uploader_entry(manifest_map.get(k)) for k in valid_keys]),
+            encoding="utf-8",
+        )
+        if quarantined_keys or valid_keys or needs_bootstrap:
+            pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
+    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}")
+    return 0
+
+
+def run_compact(args: argparse.Namespace) -> int:
+    """Archive pending submissions to Bronze archive/ and incrementally compact into Silver corpus/jvb.sqlite.zst."""
+    import bronze_archive
+    import corpus_db
+    import player_history
+    import r2_sync as rs
+
+    staging_dir: pathlib.Path = args.staging_dir
+    pending_path = staging_dir / ".pending_inbox.json"
+    pending, inbox_pairs, needs_bootstrap, bootstrap_files = rs._load_pending_inbox(staging_dir)
+    if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap):
+        print("No pending R2 submissions/ to compact.")
+        return 0
+
+    client = rs.create_r2_client(args.bucket)
+    head = client.head_object(corpus_db.CORPUS_R2_KEY)
+    db_path = staging_dir / corpus_db.CORPUS_DB_FILENAME
+    prev_bytes: bytes | None = None
+    prev_etag: str | None = None
+    if head is not None:
+        staged_etag = rs._normalize_etag(pending.get("corpus_etag"))
+        zst_name = str(pending.get("corpus_zst") or f"{corpus_db.CORPUS_DB_FILENAME}.zst")
+        zst_path = staging_dir / zst_name
+        if zst_path.resolve().parent != staging_dir.resolve():
+            raise RuntimeError(f"Refusing path escape in staged corpus_zst {zst_name!r}")
+        if staged_etag and db_path.is_file() and zst_path.is_file() and head.get("etag") == staged_etag and head.get("size") == zst_path.stat().st_size:
+            prev_bytes, prev_etag = zst_path.read_bytes(), staged_etag
+        else:
+            prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
+            corpus_db.decompress_db_zst(prev_bytes, db_path)
+            zst_path.write_bytes(prev_bytes)
+        needs_bootstrap = False
+    elif db_path.exists():
+        db_path.unlink()
+
+    val_rel = pending.get("validated_db")
+    val_path = (staging_dir / str(val_rel)) if val_rel else None
+    val_ok = bool(
+        val_path
+        and val_path.is_file()
+        and staging_dir.resolve() in val_path.resolve().parents
+        and (needs_bootstrap or prev_etag == rs._normalize_etag(pending.get("corpus_etag")))
+        and pending.get("validated_keys") == [k for k, _ in inbox_pairs]
+    )
+    conn = corpus_db.init_db(db_path)
+    try:
+        prev_counts = corpus_db.get_counts(conn)
+        merged_pairs: list[tuple[str, pathlib.Path]] = []
+        quarantined_keys: list[str] = []
+        any_deleted = False
+        if val_ok and val_path is not None:
+            conn.close()
+            val_path.replace(db_path)
+            conn = corpus_db.init_db(db_path)
+            merged_pairs = list(inbox_pairs)
+            any_deleted = bool(pending.get("validated_pbp_deleted"))
+        else:
+            if needs_bootstrap:
+                for bf in bootstrap_files:
+                    bp = pathlib.Path(bf)
+                    if not bp.exists():
+                        raise FileNotFoundError(f"Missing bootstrap bundle {bp}")
+                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False, count_pbp=False).get("pbp_deleted"))
+            for k, bp in inbox_pairs:
+                try:
+                    any_deleted |= bool(corpus_db.ingest_bundle(conn, bp, vacuum=False, count_pbp=False).get("pbp_deleted"))
+                    merged_pairs.append((k, bp))
+                except rs.QUARANTINE_EXCS as exc:
+                    rs._quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
+                    quarantined_keys.append(k)
+
+        if not merged_pairs and not needs_bootstrap:
+            seeded = not args.dry_run and not pending.get("history_exists") and player_history.push_to_r2(client, staging_dir, pending)
+            if quarantined_keys and not args.dry_run:
+                pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
+            print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}, history_seeded={bool(seeded)}).")
+            return 0
+
+        corpus_db.backfill_compat_columns(conn)
+        if not (val_ok and pending.get("validated_cache_ran")):
+            any_deleted |= bool(corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False).get("pbp_deleted"))
+        if any_deleted:
+            conn.execute("VACUUM")
+        cur_counts = corpus_db.get_counts(conn)
+        corpus_db.verify_monotonic(prev_counts, cur_counts)
+        corpus_db.write_verify_counts_meta(conn)
+        corpus_db.verify_integrity(conn)
+    finally:
+        conn.close()
+
+    new_zst = corpus_db.compress_db_zst_checked(db_path)
+    arch_res = (
+        bronze_archive.archive_staged_submissions(
+            client, merged_pairs, submitted_at_map=pending.get("validated_submitted_at"), dry_run=args.dry_run
+        )
+        if merged_pairs else {"archived": [], "skipped": []}
+    )
+    if args.dry_run:
+        print(
+            f"[DRY-RUN] Silver {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B, bootstrap={needs_bootstrap}, "
+            f"merged={len(merged_pairs)}, quarantined={len(quarantined_keys)}, bronze_archived={len(arch_res['archived'])}): {cur_counts}"
+        )
+        return 0
+
+    put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
+    uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
+    bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
+    clean_etag = str(uploaded_etag).strip().strip('"') if uploaded_etag is not None else ""
+    if not clean_etag or "-" in clean_etag:
+        stored_sz = bronze_archive._remote_object_size(client, corpus_db.CORPUS_R2_KEY)
+        if stored_sz != len(new_zst):
+            raise RuntimeError(f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} (expected {len(new_zst)}, got {stored_sz})")
+
+    snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
+
+    def _put_snap() -> None:
+        if client.head_object(snap_key) is None:
+            try:
+                client.put_bytes(snap_key, new_zst, "application/zstd", if_none_match="*")
+            except rs.R2PreconditionError:
+                pass
+
+    tasks = [_put_snap, lambda: player_history.push_to_r2(client, staging_dir, pending)]
+    if prev_bytes is not None:
+        tasks.append(lambda: client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, prev_bytes, "application/zstd"))
+    with ThreadPoolExecutor(max_workers=len(tasks)) as ex:
+        for fut in [ex.submit(fn) for fn in tasks]:
+            fut.result()
+
+    del_keys = [k for k, _ in merged_pairs]
+    if hasattr(client, "delete_keys"):
+        client.delete_keys(del_keys)
+    else:
+        for k in del_keys:
+            client.delete_key(k)
+    shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
+    pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
+    print(
+        f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, bootstrap={needs_bootstrap}, "
+        f"bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into "
+        f"{corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}"
+    )
+    return 0

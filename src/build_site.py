@@ -244,12 +244,12 @@ _ROLE_BUCKETS = ("serve", "block", "first_contact", "set", "attack", "other")
 _ROLE_B_IDX = {b: i for i, b in enumerate(_ROLE_BUCKETS)}
 
 
-def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict], presorted: bool = False, packed=None, keep_lists: bool = True) -> dict:
+def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict], presorted: bool = False, packed=None, keep_lists: bool = True, diagnostics: bool = True) -> dict:
     if not presorted:
         rallies = sorted(rallies, key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
     if packed is None or packed.n_r != len(rallies):
         packed = pbp_arrays.pack_rallies(rallies)
-    return pbp_model.compute_pbp_and_rapm(rallies, box_res, display_names, mmr_rows, packed, keep_lists=keep_lists)
+    return pbp_model.compute_pbp_and_rapm(rallies, box_res, display_names, mmr_rows, packed, keep_lists=keep_lists, diagnostics=diagnostics)
 
 
 def build_site(
@@ -448,7 +448,7 @@ def build_site(
         if len(rk_rallies) >= 200 and len(rk_sess_names) >= 5:
             rk_packed = pbp_arrays.pack_rallies(rk_rallies)
             rk_empty_box = {"player_box": {}, "weights": [], "bpm_r2": 0.0}
-            rk_res = compute_pbp_and_rapm(rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup, presorted=True, packed=rk_packed, keep_lists=False)
+            rk_res = compute_pbp_and_rapm(rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup, presorted=True, packed=rk_packed, keep_lists=False, diagnostics=False)
             ranked_pbp_players = _pack_pbp_rows([r for r in rk_res["pbp_rows"] if r["is_qual"]])
             ranked_pbp_meta = {
                 "ranked_pbp_rallies": len(rk_rallies),

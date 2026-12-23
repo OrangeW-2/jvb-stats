@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import gzip
 import hashlib
@@ -158,6 +159,13 @@ def verify_etag_md5(etag: Any, raw_bytes: bytes, key: str) -> None:
             )
 
 
+def _remote_object_size(client: Any, key: str) -> int | None:
+    if hasattr(client, "head_object"):
+        head = client.head_object(key)
+        return None if head is None else int(head.get("size") or 0)
+    return client.list_prefix(key).get(key)
+
+
 def archive_bytes(
     client: Any,
     raw_bytes: bytes,
@@ -165,14 +173,18 @@ def archive_bytes(
     *,
     submitted_at_utc: str | None = None,
     existing_index: dict[str, int] | None = None,
+    skip_prelist: bool = False,
     dry_run: bool = False,
 ) -> tuple[str, bool]:
     """Idempotently archive raw bundle bytes under archive/YYYY-MM/ with immutability and size verification."""
     from r2_sync import R2PreconditionError
 
     archive_key = build_archive_key(raw_bytes, raw_name, submitted_at_utc=submitted_at_utc)
-    month_prefix = f"{archive_key.rsplit('/', 1)[0]}/"
-    index = client.list_prefix(month_prefix) if existing_index is None else existing_index
+    if existing_index is None and not skip_prelist:
+        month_prefix = f"{archive_key.rsplit('/', 1)[0]}/"
+        index: dict[str, int] = client.list_prefix(month_prefix)
+    else:
+        index = existing_index or {}
 
     if archive_key in index:
         existing_size = int(index[archive_key])
@@ -192,8 +204,7 @@ def archive_bytes(
                 if_none_match="*",
             )
         except R2PreconditionError:
-            remote = client.list_prefix(archive_key)
-            stored_size = remote.get(archive_key)
+            stored_size = _remote_object_size(client, archive_key)
             if stored_size != len(raw_bytes):
                 raise RuntimeError(
                     f"Bronze archive immutability violation after precondition race for {archive_key!r}: "
@@ -209,13 +220,14 @@ def archive_bytes(
             return archive_key, False
 
         verify_etag_md5(etag, raw_bytes, archive_key)
-        remote = client.list_prefix(archive_key)
-        stored_size = remote.get(archive_key)
-        if stored_size != len(raw_bytes):
-            raise RuntimeError(
-                f"Bronze archive upload verification failed for {archive_key!r}: "
-                f"expected {len(raw_bytes)} bytes, stored {stored_size!r}"
-            )
+        clean_etag = str(etag).strip().strip('"') if etag is not None else ""
+        if not clean_etag or "-" in clean_etag:
+            stored_size = _remote_object_size(client, archive_key)
+            if stored_size != len(raw_bytes):
+                raise RuntimeError(
+                    f"Bronze archive upload verification failed for {archive_key!r}: "
+                    f"expected {len(raw_bytes)} bytes, stored {stored_size!r}"
+                )
         if existing_index is not None:
             existing_index[archive_key] = len(raw_bytes)
 
@@ -226,34 +238,43 @@ def archive_staged_submissions(
     client: Any,
     keys_and_paths: list[tuple[str, pathlib.Path]],
     *,
+    submitted_at_map: dict[str, str] | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Archive all staged submissions before inbox pruning, listing archive/ once."""
+    """Archive all staged submissions concurrently before inbox pruning using if_none_match='*'."""
     archived: list[str] = []
     skipped: list[str] = []
     key_map: dict[str, str] = {}
     if not keys_and_paths:
         return {"archived": archived, "skipped": skipped, "key_map": key_map}
 
-    existing_index = dict(client.list_prefix(ARCHIVE_PREFIX))
-    for orig_key, local_path in keys_and_paths:
+    ts_map = submitted_at_map or {}
+
+    def _upload_one(item: tuple[str, pathlib.Path]) -> tuple[str, str, bool]:
+        orig_key, local_path = item
         raw_bytes = local_path.read_bytes()
         raw_name = posixpath.basename(orig_key.replace("\\", "/")) or local_path.name
-        submitted_at = _extract_submitted_at_utc(raw_bytes, raw_name)
+        cached_ts = str(ts_map.get(orig_key) or "").strip() or None
+        submitted_at = cached_ts if cached_ts is not None else _extract_submitted_at_utc(raw_bytes, raw_name)
         archive_key, uploaded = archive_bytes(
             client,
             raw_bytes,
             raw_name,
             submitted_at_utc=submitted_at,
-            existing_index=existing_index,
+            skip_prelist=True,
             dry_run=dry_run,
         )
+        return orig_key, archive_key, uploaded
+
+    if len(keys_and_paths) == 1:
+        results = [_upload_one(keys_and_paths[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(keys_and_paths))) as ex:
+            results = list(ex.map(_upload_one, keys_and_paths))
+
+    for orig_key, archive_key, uploaded in results:
         key_map[orig_key] = archive_key
-        if uploaded:
-            archived.append(archive_key)
-            existing_index[archive_key] = len(raw_bytes)
-        else:
-            skipped.append(archive_key)
+        (archived if uploaded else skipped).append(archive_key)
 
     return {"archived": archived, "skipped": skipped, "key_map": key_map}
 

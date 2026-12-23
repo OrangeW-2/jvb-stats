@@ -250,9 +250,11 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         c_side_arr = np.fromiter(map(ig("side"), all_cs), dtype=np.int8, count=n_c)
         c_touch_arr = np.fromiter(map(ig("touch_no"), all_cs), dtype=np.int32, count=n_c)
         # Keep packed arrays consistent with dict path even for unnormalized caller rallies.
-        for s_i, ln_i in zip(r_starts.tolist(), r_lens.tolist()):
-            for ci in range(s_i, s_i + ln_i - 1):
-                if c_touch_arr[ci] == 2 and c_kstr[ci] in M1_SET_RELABEL_KINDS and c_side_arr[ci + 1] == c_side_arr[ci]:
+        cand_t2 = np.flatnonzero(c_touch_arr == 2)
+        if cand_t2.size:
+            cand_r = np.searchsorted(r_ends, cand_t2, side="right")
+            for ci in cand_t2[cand_t2 < r_ends[cand_r] - 1].tolist():
+                if c_kstr[ci] in M1_SET_RELABEL_KINDS and c_side_arr[ci + 1] == c_side_arr[ci]:
                     c_kstr[ci] = "set"
         kinds = sorted(set(c_kstr))
         kind_to_id = {k: i for i, k in enumerate(kinds)}

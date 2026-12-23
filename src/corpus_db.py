@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -14,11 +15,13 @@ from typing import Any
 
 import zstandard as zstd
 
+import corpus_checks as _cc
 import r2_sync
 import sanitize
 import vbr_reader
 
 SCHEMA_VERSION = 1
+VERIFY_COUNTS_VER = _cc.VERIFY_COUNTS_VER
 VBR_PBP_CACHE_VER = "v3"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
@@ -57,9 +60,12 @@ CREATE TABLE IF NOT EXISTS profile_matches (
 );
 CREATE TABLE IF NOT EXISTS vbr_replays (
     replay_key TEXT PRIMARY KEY, file_name TEXT NOT NULL, mtime_utc TEXT NOT NULL, mtime_ts REAL NOT NULL,
-    event_count INTEGER NOT NULL, meta_json TEXT NOT NULL, slots_json TEXT NOT NULL, events_json TEXT NOT NULL
+    event_count INTEGER NOT NULL, meta_json TEXT NOT NULL, slots_json TEXT NOT NULL, events_json TEXT NOT NULL,
+    match_events_json TEXT
 );
-CREATE TABLE IF NOT EXISTS pbp_sessions (session_key TEXT PRIMARY KEY, src TEXT NOT NULL, rally_count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pbp_sessions (
+    session_key TEXT PRIMARY KEY, src TEXT NOT NULL, rally_count INTEGER NOT NULL, block_ok INTEGER
+);
 CREATE TABLE IF NOT EXISTS pbp_rallies (
     session_key TEXT NOT NULL, rally_idx INTEGER NOT NULL, rally_json TEXT NOT NULL, PRIMARY KEY (session_key, rally_idx)
 );
@@ -162,6 +168,7 @@ def init_db(db_path: pathlib.Path) -> sqlite3.Connection:
         conn.execute("PRAGMA synchronous = FULL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(_SCHEMA_SQL)
+        _cc.ensure_compat_columns(conn)
 
         row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is not None:
@@ -254,6 +261,10 @@ def _stage_profile_blob(
     return count
 
 
+def _strip_nested(val: Any) -> Any:
+    return sanitize.strip_forbidden_keys(val) if isinstance(val, (dict, list)) else val
+
+
 def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     kind = ev.get("k")
     try:
@@ -266,11 +277,11 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(d, dict):
         return None
     if kind == "point":
-        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if str(k).lower() not in sanitize.FORBIDDEN_KEYS}}
+        return {"t": t, "k": kind, "d": {k: _strip_nested(v) for k, v in d.items() if str(k).lower() not in sanitize.FORBIDDEN_KEYS}}
     if kind == "seat":
-        return {"t": t, "k": kind, "d": {k: v for k, v in d.items() if k in {"s", "bot", "name"}}}
+        return {"t": t, "k": kind, "d": {k: _strip_nested(v) for k, v in d.items() if k in {"s", "bot", "name"}}}
     if kind == "combo":
-        return {"t": t, "k": kind, "d": {k: d[k] for k in ("s", "n", "f") if k in d}}
+        return {"t": t, "k": kind, "d": {k: _strip_nested(d[k]) for k in ("s", "n", "f") if k in d}}
     if kind == "burst":
         clean_d: dict[str, Any] = {}
         if "s" in d:
@@ -287,7 +298,7 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
             return None
         clean_d: dict[str, Any] = {"t": "block broken!"}
         if "s" in d:
-            clean_d["s"] = d["s"]
+            clean_d["s"] = _strip_nested(d["s"])
         return {"t": t, "k": kind, "d": clean_d}
     if kind == "sfx":
         sn = d.get("n")
@@ -312,9 +323,9 @@ def _scrub_vbr_entry(
     return {
         "file": fname,
         "mtime_utc": mtime_utc,
-        "meta": {k: v for k, v in meta.items() if k in VBR_KEEP_META},
+        "meta": {k: _strip_nested(v) for k, v in meta.items() if k in VBR_KEEP_META},
         "slots": [
-            {"side": int(s["side"]), "name": str(s.get("name", "")), "is_bot": bool(s.get("is_bot", False)), "slot": s.get("slot")}
+            {"side": int(s["side"]), "name": str(s.get("name", "")), "is_bot": bool(s.get("is_bot", False)), "slot": _strip_nested(s.get("slot"))}
             for s in slots if isinstance(s, dict) and "side" in s
         ],
         "events": clean_events,
@@ -376,7 +387,7 @@ def _stage_vbr_item(
     else:
         raise ValueError(f"VBR entry {fname!r} missing valid mtime_utc/recorded_at timestamp")
 
-    cleaned = sanitize.strip_forbidden_keys(_scrub_vbr_entry(fname, mtime_val, meta, slots, events))
+    cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events)
     vbr_ts = r2_sync._parse_iso_utc_ts(cleaned["mtime_utc"]) or (
         float(mtime_val) if isinstance(mtime_val, (int, float)) else fallback_ts
     )
@@ -403,7 +414,10 @@ def _upsert_pbp_session(conn: sqlite3.Connection, sk: str, src: str, rs: list[di
         "INSERT INTO pbp_rallies (session_key, rally_idx, rally_json) VALUES (?, ?, ?)",
         [(sk, idx, _dumps_compact(r)) for idx, r in enumerate(rs)],
     )
-    conn.execute("INSERT OR REPLACE INTO pbp_sessions (session_key, src, rally_count) VALUES (?, ?, ?)", (sk, src, len(rs)))
+    conn.execute(
+        "INSERT OR REPLACE INTO pbp_sessions (session_key, src, rally_count, block_ok) VALUES (?, ?, ?, ?)",
+        (sk, src, len(rs), int(bool(rs and rs[0].get("block_ok")))),
+    )
     return True, bool(cur.rowcount and cur.rowcount > 0)
 
 
@@ -451,6 +465,9 @@ def ingest_bundle(
     *,
     skip_if_seen: bool = True,
     vacuum: bool = True,
+    count_pbp: bool = True,
+    manage_txn: bool = True,
+    manifest_out: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """Ingest a .zip or .json.gz bundle atomically into the SQLite Silver corpus."""
     path = pathlib.Path(bundle_path)
@@ -493,6 +510,12 @@ def ingest_bundle(
                 man_doc = sanitize.loads_strict_json(_read_zip_capped(zf, man_nm, MANIFEST_MAX_BYTES))
                 if isinstance(man_doc, dict) and man_doc.get("collected_at_utc") not in (None, ""):
                     sanitize.validate_iso_utc(man_doc["collected_at_utc"], field="manifest.collected_at_utc")
+                if manifest_out is not None and isinstance(man_doc, dict):
+                    manifest_out.update({
+                        "player_name": str(man_doc.get("player_name") or "").strip(),
+                        "player_sid": str(man_doc.get("player_sid") or "").strip(),
+                        "collected_at_utc": str(man_doc.get("collected_at_utc") or man_doc.get("submitted_at_utc") or "").strip(),
+                    })
                 _stage_upload(man_doc, staged_uploads)
 
             zip_records = 0
@@ -567,6 +590,12 @@ def ingest_bundle(
         if isinstance(manifest_obj, dict) and manifest_obj.get("collected_at_utc") not in (None, ""):
             iso_col = sanitize.validate_iso_utc(manifest_obj["collected_at_utc"], field="manifest.collected_at_utc")
             collected_ts = r2_sync._parse_iso_utc_ts(iso_col)
+        if manifest_out is not None and isinstance(manifest_obj, dict):
+            manifest_out.update({
+                "player_name": str(manifest_obj.get("player_name") or "").strip(),
+                "player_sid": str(manifest_obj.get("player_sid") or "").strip(),
+                "collected_at_utc": str(manifest_obj.get("collected_at_utc") or manifest_obj.get("submitted_at_utc") or "").strip(),
+            })
         for pb in _extract_profile_blobs_from_doc(doc):
             _stage_profile_blob(pb, staged_profiles)
         for item in doc.get("vbr_replays") or []:
@@ -594,7 +623,7 @@ def ingest_bundle(
     uploads_added = 0
     now_iso = _utc_now_iso()
 
-    with conn:
+    with (conn if manage_txn else contextlib.nullcontext()):
         for mkey, (ts_int, rich, m) in staged_profiles.items():
             rich_json, m_json = _dumps_compact(list(rich)), _dumps_compact(m)
             row = conn.execute("SELECT richness_json, match_json FROM profile_matches WHERE match_key = ?", (mkey,)).fetchone()
@@ -609,15 +638,17 @@ def ingest_bundle(
             ev_count = len(item["events"])
             row = conn.execute("SELECT event_count FROM vbr_replays WHERE replay_key = ?", (rkey,)).fetchone()
             if row is None:
+                match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
                 conn.execute(
-                    "INSERT INTO vbr_replays (replay_key, file_name, mtime_utc, mtime_ts, event_count, meta_json, slots_json, events_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (rkey, item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"])),
+                    "INSERT INTO vbr_replays (replay_key, file_name, mtime_utc, mtime_ts, event_count, meta_json, slots_json, events_json, match_events_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (rkey, item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]), match_ev_json),
                 )
                 vbr_added += 1
             elif ev_count > int(row[0]):
+                match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
                 conn.execute(
-                    "UPDATE vbr_replays SET file_name = ?, mtime_utc = ?, mtime_ts = ?, event_count = ?, meta_json = ?, slots_json = ?, events_json = ? WHERE replay_key = ?",
-                    (item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]), rkey),
+                    "UPDATE vbr_replays SET file_name = ?, mtime_utc = ?, mtime_ts = ?, event_count = ?, meta_json = ?, slots_json = ?, events_json = ?, match_events_json = ? WHERE replay_key = ?",
+                    (item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]), match_ev_json, rkey),
                 )
                 vbr_updated += 1
 
@@ -639,11 +670,13 @@ def ingest_bundle(
 
         conn.execute("INSERT OR REPLACE INTO ingested_bundles (sha256, source_name, ingested_at_utc) VALUES (?, ?, ?)", (digest, path.name, now_iso))
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
+        if profile_added or profile_updated or vbr_added or vbr_updated or pbp_sessions_updated:
+            _cc.invalidate_verify_counts(conn)
 
-    if pbp_deleted and vacuum:
+    if pbp_deleted and vacuum and manage_txn:
         conn.execute("VACUUM")
     _clear_conn_read_caches(conn)
-    pbp_rallies_total = int(conn.execute("SELECT COUNT(*) FROM pbp_rallies").fetchone()[0])
+    pbp_rallies_total = int(conn.execute("SELECT COUNT(*) FROM pbp_rallies").fetchone()[0]) if count_pbp else 0
     return {
         "skipped": 0, "profile_matches_added": profile_added, "profile_matches_updated": profile_updated,
         "vbr_added": vbr_added, "vbr_updated": vbr_updated, "pbp_sessions_updated": pbp_sessions_updated,
@@ -763,12 +796,8 @@ def iter_sqlite_vbr_entries(db_path: pathlib.Path) -> list[tuple[str, float, dic
 
 
 def iter_sqlite_vbr_match_entries(db_path: pathlib.Path) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
-    """Return VBR entries with only 'point' and 'seat' events filtered in Python."""
-    def _load(conn: sqlite3.Connection) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
-        rows = conn.execute("SELECT file_name, mtime_ts, meta_json, slots_json, events_json FROM vbr_replays ORDER BY replay_key").fetchall()
-        return [(f"{CORPUS_DB_FILENAME}:{fn}", float(mt), json.loads(mj), json.loads(sj), [e for e in json.loads(ej) if isinstance(e, dict) and e.get("k") in ("point", "seat")]) for fn, mt, mj, sj, ej in rows]
-
-    return list(_cached_sqlite_read("vbr_match_entries", db_path, _load))
+    """Return VBR entries with only 'point' and 'seat' events, reading match_events_json when available."""
+    return list(_cached_sqlite_read("vbr_match_entries", db_path, _cc.load_vbr_match_rows))
 
 
 def get_cached_vbr_pbp_seeds(db_path: pathlib.Path) -> set[int]:
@@ -815,121 +844,14 @@ def iter_sqlite_vbr_entries_uncached(db_path: pathlib.Path, skip_seeds: set[int]
         conn.close()
 
 
-def cache_vbr_pbp_rallies(
-    conn: sqlite3.Connection, sid_latest: dict[str, str] | None = None, name_to_sid: dict[str, str] | None = None,
-    *, vacuum: bool = True,
-) -> dict[str, int]:
-    """Persist missing/updated src='vbr' PBP rallies in SQLite without overwriting full-contact sessions."""
-    valid, cached_seeds, cached_empty = _read_vbr_pbp_cache_meta(conn)
-    existing_sess = {sk: (str(src), int(rc)) for sk, src, rc in conn.execute("SELECT session_key, src, rally_count FROM pbp_sessions")}
-    block_ok_by_sess = {str(sk): bool(bo) for sk, bo in conn.execute("SELECT session_key, json_extract(rally_json, '$.block_ok') FROM pbp_rallies WHERE rally_idx = 0")}
-    rows_by_seed: dict[int, list[tuple[str, int]]] = {}
-    max_ev: dict[int, int] = {}
-    blk_seeds: set[int] = set()
-    for rk, ev_n, raw_seed, b_attr in conn.execute("SELECT replay_key, event_count, json_extract(meta_json, '$.match_seed'), json_extract(meta_json, '$.blk_attr') FROM vbr_replays ORDER BY replay_key"):
-        if (s := _as_seed_int(raw_seed)) is None:
-            continue
-        ev_i = int(ev_n)
-        rows_by_seed.setdefault(s, []).append((rk, ev_i))
-        if s not in max_ev or ev_i > max_ev[s]:
-            max_ev[s] = ev_i
-        if b_attr:
-            blk_seeds.add(s)
-
-    pending_seeds: dict[int, list[str]] = {}
-    meta_dirty = not valid
-    for s, m_ev in max_ev.items():
-        s_str, sess = str(s), existing_sess.get(f"seed:{s}")
-        if sess is not None and sess[0] != "vbr":
-            if cached_seeds.pop(s_str, None) is not None or cached_empty.pop(s_str, None) is not None:
-                meta_dirty = True
-            continue
-        if sess is not None and sess[1] > 0:
-            if cached_seeds.get(s_str) == m_ev and (s not in blk_seeds or block_ok_by_sess.get(f"seed:{s}", False)):
-                continue
-        elif cached_empty.get(s_str) == m_ev:
-            continue
-        pending_seeds[s] = [rk for rk, _ in rows_by_seed[s]]
-
-    if not pending_seeds and not meta_dirty:
-        return {"seeds_checked": 0, "sessions_updated": 0, "rallies_written": 0, "empty_seeds": 0}
-
-    sessions_updated = rallies_written = empty_count = 0
-    pbp_deleted = False
-    reconstructed: dict[int, list[dict[str, Any]]] = {}
-    if pending_seeds:
-        import ingest as ing
-        import vbr_pbp
-
-        p_rows = conn.execute("SELECT match_json FROM profile_matches ORDER BY ts_int, match_key").fetchall()
-        blobs = [(f"{CORPUS_DB_FILENAME}:profile_matches", {"profiles": [{"match_history": [json.loads(r[0]) for r in p_rows]}]})] if p_rows else []
-        if sid_latest is None or name_to_sid is None:
-            sid_latest, _, name_to_sid = ing.build_identity_maps(blobs) if blobs else ({}, {}, {})
-        prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid) if blobs else ([], {})
-        prof_idx = ing._mode_ts_index(prof_recs) if prof_recs else None
-        all_keys = [rk for rks in pending_seeds.values() for rk in rks]
-        key_to_seed = {rk: s for s, rks in pending_seeds.items() for rk in rks}
-        best: dict[int, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
-        for rk, fn, mt, ev_n, mj, sj, ej in _iter_vbr_rows_for_keys(conn, all_keys):
-            s = key_to_seed[rk]
-            rs, _ = vbr_pbp.reconstruct_with_stats(
-                fn, float(mt), json.loads(mj), json.loads(sj), json.loads(ej),
-                sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
-            )
-            rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), int(ev_n))
-            if s not in best or rank > best[s][0]:
-                best[s] = (rank, [sanitize.strip_forbidden_keys(r) for r in rs])
-        sanitize.assert_no_forbidden_keys([pair[1] for pair in best.values()])
-        reconstructed = {s: pair[1] for s, pair in best.items()}
-
-    now_iso = _utc_now_iso()
-    with conn:
-        for s, rs in reconstructed.items():
-            sk, s_str, m_ev = f"seed:{s}", str(s), max_ev[s]
-            row = conn.execute("SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?", (sk,)).fetchone()
-            if row is not None and str(row[0]) != "vbr":
-                cached_seeds.pop(s_str, None)
-                cached_empty.pop(s_str, None)
-                continue
-            if rs:
-                if not valid or row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False)):
-                    updated, deleted = _upsert_pbp_session(conn, sk, "vbr", rs)
-                    if updated:
-                        pbp_deleted = pbp_deleted or deleted
-                        sessions_updated += 1
-                        rallies_written += len(rs)
-                        block_ok_by_sess[sk] = bool(rs[0].get("block_ok"))
-                cached_seeds[s_str] = m_ev
-                cached_empty.pop(s_str, None)
-            elif row is not None and int(row[1]) > 0:
-                cached_seeds[s_str] = m_ev
-                cached_empty.pop(s_str, None)
-            else:
-                cached_empty[s_str] = m_ev
-                cached_seeds.pop(s_str, None)
-                empty_count += 1
-        meta_payload: dict[str, Any] = {"ver": VBR_PBP_CACHE_VER, "seeds": cached_seeds}
-        if cached_empty:
-            meta_payload["empty"] = cached_empty
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (VBR_PBP_CACHE_META_KEY, _dumps_compact(meta_payload)))
-        if sessions_updated:
-            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
-
-    if pbp_deleted and vacuum:
-        conn.execute("VACUUM")
-    _clear_conn_read_caches(conn)
-    return {"seeds_checked": len(pending_seeds), "sessions_updated": sessions_updated, "rallies_written": rallies_written, "empty_seeds": empty_count, "pbp_deleted": int(pbp_deleted)}
-
-
 def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
     """Return all archived contact-only PBP rally dicts ordered deterministically by (session_key, rally_idx)."""
-    def _load(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-        rows = conn.execute(
-            "SELECT rally_json FROM pbp_rallies ORDER BY session_key, rally_idx"
-        ).fetchall()
+    conn = _open_existing_db(db_path)
+    try:
+        rows = conn.execute("SELECT rally_json FROM pbp_rallies ORDER BY session_key, rally_idx").fetchall()
         return [json.loads(r[0]) for r in rows]
-
-    return list(_cached_sqlite_read("pbp_rallies", db_path, _load))
+    finally:
+        conn.close()
 
 
 def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int = 30) -> list[dict[str, str]]:
@@ -955,33 +877,9 @@ def _is_allowed_mode_team(mode: str, team_a: list[str], team_b: list[str], cpu_k
     return pad_a.count(cpu_key) <= 1 and pad_b.count(cpu_key) <= 1
 
 
-def count_allowed_pbp_rallies(db_path: pathlib.Path) -> int:
-    """Count 4v4/5v5 rallies with at most 1 CPU per side using cached Python rows."""
-    import ingest as ing
-
-    cpu = ing.CPU_KEY
-    return sum(
-        1 for r in iter_sqlite_pbp_rallies(db_path)
-        if _is_allowed_mode_team(str(r.get("mode") or ""), r.get("team_pos") if isinstance(r.get("team_pos"), list) else [], r.get("team_neg") if isinstance(r.get("team_neg"), list) else [], cpu)
-    )
-
-
-def verify_against_prev_db(prev_db: pathlib.Path, meta: dict[str, Any]) -> None:
-    """Verify Gold match and rally counts did not drop >5% relative to prev_db."""
-    import ingest as ing
-
-    _open_existing_db(prev_db).close()
-    blobs = iter_sqlite_profile_blobs(prev_db)
-    sid_latest, _, name_to_sid = ing.build_identity_maps(blobs) if blobs else ({}, {}, {})
-    prof_recs = ing.load_profile_matches(blobs, sid_latest, name_to_sid)[0] if blobs else []
-    vbr_recs = [
-        rec for src_id, mt_ts, vm, sl, ev in iter_sqlite_vbr_match_entries(prev_db)
-        if (rec := ing.match_from_vbr_parsed(src_id, mt_ts, vm, sl, ev, sid_latest, name_to_sid)[0]) is not None
-    ]
-    prev_matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
-    prev_mmr = sum(1 for m in prev_matches if _is_allowed_mode_team(m.mode, m.team_a, m.team_b, ing.CPU_KEY))
-    prev_pbp = count_allowed_pbp_rallies(prev_db)
-    if prev_mmr > 0 and int(meta.get("mmr_matches", 0)) < int(prev_mmr * 0.95):
-        raise AssertionError(f"Catastrophic >5% drop in mmr_matches vs {prev_db}: {prev_mmr} -> {meta.get('mmr_matches')}")
-    if prev_pbp > 0 and int(meta.get("pbp_rallies", 0)) < int(prev_pbp * 0.95):
-        raise AssertionError(f"Catastrophic >5% drop in pbp_rallies vs {prev_db}: {prev_pbp} -> {meta.get('pbp_rallies')}")
+backfill_compat_columns = _cc.backfill_compat_columns
+cache_vbr_pbp_rallies = _cc.cache_vbr_pbp_rallies
+count_allowed_pbp_rallies = _cc.count_allowed_pbp_rallies
+verify_against_prev_db = _cc.verify_against_prev_db
+write_verify_counts_meta = _cc.write_verify_counts_meta
+compress_db_zst_checked = _cc.compress_db_zst_checked

@@ -202,7 +202,8 @@ class SparseMat:
             if valid.any():
                 idx_ab = c1[valid].astype(np.int64) * n_s + c2[valid]
                 mat = np.bincount(idx_ab, weights=v12[valid], minlength=n_s * n_s).reshape(n_s, n_s)
-                gram[:n_s, :n_s] = mat + mat.T
+                gram[:n_s, :n_s] = mat
+                gram[:n_s, :n_s] += mat.T
         if self.cols.size:
             d_s = np.bincount(self.cols, weights=self.vals * self.vals, minlength=n_s)
             gram[np.arange(n_s), np.arange(n_s)] += d_s

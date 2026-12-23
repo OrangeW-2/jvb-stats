@@ -98,52 +98,66 @@ def find_designated_sets(p, pid_hum: np.ndarray | None = None):
     in_neg = _in_sorted(neg_pair, h_pair) & ~in_pos
     h_sess = c_sess_h
 
-    set_ev = (c_kind_h == set_id) & (c_touch_h == 2)
+    def _sparse_pair_counts(keys_arr: np.ndarray, weights: np.ndarray | None = None):
+        if keys_arr.size == 0:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        uniq_k, inv = np.unique(keys_arr, return_inverse=True)
+        cnt = np.bincount(inv, weights=weights, minlength=uniq_k.size).astype(np.float64)
+        return uniq_k, cnt
 
-    def _tm_counts(ev_mask):
-        r_ev = h_r[ev_mask]
-        pid_ev = h_pid[ev_mask]
-        sess_ev = h_sess[ev_mask]
+    def _pair_tm_counts(ev_mask: np.ndarray):
         pos_hit = in_pos[ev_mask]
         neg_hit = in_neg[ev_mask]
         other = ~pos_hit & ~neg_hit
-        rc_pos = np.bincount(r_ev[pos_hit], minlength=p.n_r).astype(np.float64)
-        rc_neg = np.bincount(r_ev[neg_hit], minlength=p.n_r).astype(np.float64)
-        tm = np.zeros(n_sess * n_pid, dtype=np.float64)
-        if pos_pair.size:
-            tm += _roster_contrib_to_matrix(p, pos_pair, rc_pos, n_sess, n_pid, pid_hum)
-        if neg_pair.size:
-            tm += _roster_contrib_to_matrix(p, neg_pair, rc_neg, n_sess, n_pid, pid_hum)
+        rc_pos = np.bincount(h_r[ev_mask][pos_hit], minlength=p.n_r).astype(np.float64)
+        rc_neg = np.bincount(h_r[ev_mask][neg_hit], minlength=p.n_r).astype(np.float64)
+        k_parts: list[np.ndarray] = []
+        w_parts: list[np.ndarray] = []
+        for pairs, rc in ((pos_pair, rc_pos), (neg_pair, rc_neg)):
+            if pairs.size:
+                pr = (pairs // n_pid).astype(np.int32)
+                pp = (pairs % n_pid).astype(np.int32)
+                pw = rc[pr]
+                nz = pw > 0
+                if nz.any():
+                    k_parts.append(p.r_sess[pr[nz]].astype(np.int64) * n_pid + pp[nz])
+                    w_parts.append(pw[nz])
         if other.any():
-            tm += np.bincount(sess_ev[other].astype(np.int64) * n_pid + pid_ev[other], minlength=n_sess * n_pid)
-        return tm.reshape(n_sess, n_pid)
+            k_parts.append(h_sess[ev_mask][other].astype(np.int64) * n_pid + h_pid[ev_mask][other])
+            w_parts.append(np.ones(int(other.sum()), dtype=np.float64))
+        if not k_parts:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        return _sparse_pair_counts(np.concatenate(k_parts), np.concatenate(w_parts))
 
-    p_sets_mat = np.bincount(
-        h_sess[set_ev].astype(np.int64) * n_pid + h_pid[set_ev],
-        minlength=n_sess * n_pid,
-    ).reshape(n_sess, n_pid).astype(np.float64)
-    tm_sets = _tm_counts(set_ev)
-    ratio = np.divide(p_sets_mat, np.maximum(1.0, tm_sets), out=np.zeros_like(p_sets_mat), where=p_sets_mat > 0)
-    desig_set_mat = (p_sets_mat >= rm.SETTER_MIN_SESS_SETS) & (ratio >= rm.SETTER_MIN_TEAM_SET_SHARE)
+    def _lookup_counts(keys_q: np.ndarray, tm_keys: np.ndarray, tm_vals: np.ndarray) -> np.ndarray:
+        if keys_q.size == 0 or tm_keys.size == 0:
+            return np.zeros(keys_q.size, dtype=np.float64)
+        idx = np.searchsorted(tm_keys, keys_q)
+        clipped = np.minimum(idx, tm_keys.size - 1)
+        hit = (idx < tm_keys.size) & (tm_keys[clipped] == keys_q)
+        return np.where(hit, tm_vals[clipped], 0.0)
+
+    def _to_pairs_keys(keys_sel: np.ndarray):
+        return {(p.sess_names[int(k // n_pid)], p.pid_keys[int(k % n_pid)]) for k in keys_sel.tolist()}
+
+    set_ev = (c_kind_h == set_id) & (c_touch_h == 2)
+    set_k, p_sets = _sparse_pair_counts(h_sess[set_ev].astype(np.int64) * n_pid + h_pid[set_ev])
+    tm_set_k, tm_set_v = _pair_tm_counts(set_ev)
+    tm_sets = _lookup_counts(set_k, tm_set_k, tm_set_v)
+    set_ratio = np.divide(p_sets, np.maximum(1.0, tm_sets), out=np.zeros_like(p_sets), where=p_sets > 0)
+    desig_set_keys = set_k[(p_sets >= rm.SETTER_MIN_SESS_SETS) & (set_ratio >= rm.SETTER_MIN_TEAM_SET_SHARE)]
 
     att_cand = spk_kind_mask[c_kind_h]
-    # exclude attack events by designated setters
-    att_sess = h_sess
-    att_set_hit = desig_set_mat[att_sess, h_pid]
+    h_sp_keys = h_sess.astype(np.int64) * n_pid + h_pid
+    att_set_hit = _in_sorted(desig_set_keys, h_sp_keys)
     att_ev = att_cand & ~att_set_hit
-    p_att_mat = np.bincount(
-        h_sess[att_ev].astype(np.int64) * n_pid + h_pid[att_ev],
-        minlength=n_sess * n_pid,
-    ).reshape(n_sess, n_pid).astype(np.float64)
-    tm_att = _tm_counts(att_ev)
-    ratio_att = np.divide(p_att_mat, np.maximum(1.0, tm_att), out=np.zeros_like(p_att_mat), where=p_att_mat > 0)
-    desig_spk_mat = (p_att_mat >= rm.SPIKER_MIN_SESS_ATT) & (ratio_att >= rm.SPIKER_MIN_TEAM_ATT_SHARE)
+    att_k, p_att = _sparse_pair_counts(h_sp_keys[att_ev])
+    tm_att_k, tm_att_v = _pair_tm_counts(att_ev)
+    tm_att = _lookup_counts(att_k, tm_att_k, tm_att_v)
+    att_ratio = np.divide(p_att, np.maximum(1.0, tm_att), out=np.zeros_like(p_att), where=p_att > 0)
+    desig_spk_keys = att_k[(p_att >= rm.SPIKER_MIN_SESS_ATT) & (att_ratio >= rm.SPIKER_MIN_TEAM_ATT_SHARE)]
 
-    def _to_pairs(mat):
-        rs, cs = np.nonzero(mat)
-        return {(p.sess_names[int(i)], p.pid_keys[int(j)]) for i, j in zip(rs, cs)}
-
-    result = (_to_pairs(desig_set_mat), _to_pairs(desig_spk_mat))
+    result = (_to_pairs_keys(desig_set_keys), _to_pairs_keys(desig_spk_keys))
     p.desig_sets = result
     return result
 

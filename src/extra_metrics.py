@@ -56,7 +56,7 @@ def compute_rapm_se(
     sigma2 = float(np.dot(resid, resid) / df)
     A = XtX - n_obs * np.outer(mu, mu)
     A[np.diag_indices(n_cols)] += alpha
-    if cand_idx is not None and 0 < len(cand_idx) < n_cols // 2:
+    if cand_idx is not None and 0 < len(cand_idx) < n_cols:
         c_arr = np.asarray(cand_idx, dtype=np.int32)
         e_mat = np.zeros((n_cols, len(c_arr)), dtype=np.float64)
         e_mat[c_arr, np.arange(len(c_arr))] = 1.0

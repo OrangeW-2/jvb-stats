@@ -262,7 +262,21 @@ def update_and_export(
     )
     updated = update_history(existing, cur_snap)
     if history_out is not None:
-        save_history(history_out, updated)
+        unchanged = (
+            history_in is not None
+            and history_in.is_file()
+            and (existing.get("latest") or {}).get("sig") == (updated.get("latest") or {}).get("sig")
+            and (existing.get("prev") or {}).get("sig") == (updated.get("prev") or {}).get("sig")
+            and [(s["day"], s["sig"]) for s in existing.get("daily") or []]
+            == [(s["day"], s["sig"]) for s in updated.get("daily") or []]
+        )
+        if unchanged:
+            if history_in.resolve() != history_out.resolve():
+                import shutil
+                history_out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(history_in, history_out)
+        else:
+            save_history(history_out, updated)
 
     now_ts = int(cur_snap["ts"])
     window_snaps = _pick_window_snapshots(updated, now_ts)
@@ -317,6 +331,9 @@ def push_to_r2(
     if not new_path.is_file():
         return False
     payload = new_path.read_bytes()
+    prev_path = staging_dir / HISTORY_FILENAME
+    if pending_doc.get("history_exists") and prev_path.is_file() and prev_path.read_bytes() == payload:
+        return False
     put_kwargs: dict[str, Any] = {}
     if pending_doc.get("history_exists") and pending_doc.get("history_etag"):
         put_kwargs["if_match"] = pending_doc["history_etag"]

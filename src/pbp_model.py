@@ -70,6 +70,7 @@ def compute_pbp_and_rapm(
     mmr_rows: dict[str, dict],
     packed: pa.PackedRallies,
     keep_lists: bool = True,
+    diagnostics: bool = True,
 ) -> dict:
     p = packed
     r_lens, r_starts, r_ends = p.r_lens, p.r_starts, p.r_ends
@@ -159,47 +160,50 @@ def compute_pbp_and_rapm(
     raw_epas = _per_rally_lists(epas_raw_all, r_ends) if keep_lists else []
     adj_epas = _per_rally_lists(epas_adj_all, r_ends) if keep_lists else []
 
-    cuts_all: list[tuple[float, float] | None] = []
-    nt_all_m = ~c_is_flt
-    for ki in range(n_k):
-        vals = c_pow[(c_kind == ki) & nt_all_m]
-        if vals.size < 30:
-            cuts_all.append(None)
-        else:
-            part = np.partition(vals, (vals.size // 3, (2 * vals.size) // 3))
-            cuts_all.append((float(part[vals.size // 3]), float(part[(2 * vals.size) // 3])))
-    hq_a, eq_a, q33_a, q67_a = fast_ml.make_bin_arrays(cuts_all, n_k)
-    pb_all = fast_ml.vec_power_bins(c_kind, c_is_flt, c_pow, hq_a, eq_a, q33_a, q67_a)
-    st_flat = (c_kind * 4 + c_t) * 6 + pb_all
-    n_st = n_k * 24
-    st_n_all = np.bincount(st_flat, minlength=n_st)
-    st_w_all = np.bincount(st_flat, weights=c_won, minlength=n_st)
-    nt_sub = ~c_is_last
-    st_n_nt = np.bincount(st_flat[nt_sub], minlength=n_st)
-    st_w_nt = np.bincount(st_flat[nt_sub], weights=c_won[nt_sub], minlength=n_st)
-    st_term = st_n_all - st_n_nt
-    markov_states = []
-    for idx_s in np.flatnonzero(st_n_all >= 15).tolist():
-        ki, rem = divmod(idx_s, 24)
-        t_i, bi = divmod(rem, 6)
-        na, wa = int(st_n_all[idx_s]), float(st_w_all[idx_s])
-        nn, wn, tn = int(st_n_nt[idx_s]), float(st_w_nt[idx_s]), int(st_term[idx_s])
-        markov_states.append([kinds[ki], t_i, fast_ml.MARKOV_BIN_NAMES[bi], na, r3(wa / na), nn, r3(wn / nn) if nn else None, r3(tn / na)])
-    markov_states.sort(key=lambda row: (row[0], row[1], row[2]))
+    if diagnostics:
+        cuts_all: list[tuple[float, float] | None] = []
+        nt_all_m = ~c_is_flt
+        for ki in range(n_k):
+            vals = c_pow[(c_kind == ki) & nt_all_m]
+            if vals.size < 30:
+                cuts_all.append(None)
+            else:
+                part = np.partition(vals, (vals.size // 3, (2 * vals.size) // 3))
+                cuts_all.append((float(part[vals.size // 3]), float(part[(2 * vals.size) // 3])))
+        hq_a, eq_a, q33_a, q67_a = fast_ml.make_bin_arrays(cuts_all, n_k)
+        pb_all = fast_ml.vec_power_bins(c_kind, c_is_flt, c_pow, hq_a, eq_a, q33_a, q67_a)
+        st_flat = (c_kind * 4 + c_t) * 6 + pb_all
+        n_st = n_k * 24
+        st_n_all = np.bincount(st_flat, minlength=n_st)
+        st_w_all = np.bincount(st_flat, weights=c_won, minlength=n_st)
+        nt_sub = ~c_is_last
+        st_n_nt = np.bincount(st_flat[nt_sub], minlength=n_st)
+        st_w_nt = np.bincount(st_flat[nt_sub], weights=c_won[nt_sub], minlength=n_st)
+        st_term = st_n_all - st_n_nt
+        markov_states = []
+        for idx_s in np.flatnonzero(st_n_all >= 15).tolist():
+            ki, rem = divmod(idx_s, 24)
+            t_i, bi = divmod(rem, 6)
+            na, wa = int(st_n_all[idx_s]), float(st_w_all[idx_s])
+            nn, wn, tn = int(st_n_nt[idx_s]), float(st_w_nt[idx_s]), int(st_term[idx_s])
+            markov_states.append([kinds[ki], t_i, fast_ml.MARKOV_BIN_NAMES[bi], na, r3(wa / na), nn, r3(wn / nn) if nn else None, r3(tn / na)])
+        markov_states.sort(key=lambda row: (row[0], row[1], row[2]))
 
-    k_n_all = np.bincount(c_kind, minlength=n_k)
-    k_epa_sum = np.bincount(c_kind, weights=epas_raw_all, minlength=n_k)
-    k_w_all = np.bincount(c_kind, weights=c_won, minlength=n_k)
-    k_n_nt = np.bincount(c_kind[nt_sub], minlength=n_k)
-    k_w_nt = np.bincount(c_kind[nt_sub], weights=c_won[nt_sub], minlength=n_k)
-    markov_kinds = [
-        [
-            kinds[ki], int(k_n_all[ki]), r2(100.0 * k_epa_sum[ki] / k_n_all[ki]),
-            r3(k_w_all[ki] / k_n_all[ki]) if k_n_all[ki] else 0.5,
-            r3(k_w_nt[ki] / k_n_nt[ki]) if k_n_nt[ki] else 0.5,
+        k_n_all = np.bincount(c_kind, minlength=n_k)
+        k_epa_sum = np.bincount(c_kind, weights=epas_raw_all, minlength=n_k)
+        k_w_all = np.bincount(c_kind, weights=c_won, minlength=n_k)
+        k_n_nt = np.bincount(c_kind[nt_sub], minlength=n_k)
+        k_w_nt = np.bincount(c_kind[nt_sub], weights=c_won[nt_sub], minlength=n_k)
+        markov_kinds = [
+            [
+                kinds[ki], int(k_n_all[ki]), r2(100.0 * k_epa_sum[ki] / k_n_all[ki]),
+                r3(k_w_all[ki] / k_n_all[ki]) if k_n_all[ki] else 0.5,
+                r3(k_w_nt[ki] / k_n_nt[ki]) if k_n_nt[ki] else 0.5,
+            ]
+            for ki in sorted(range(n_k), key=lambda i: -(k_epa_sum[i] / max(int(k_n_all[i]), 1)))
         ]
-        for ki in sorted(range(n_k), key=lambda i: -(k_epa_sum[i] / max(int(k_n_all[i]), 1)))
-    ]
+    else:
+        markov_states, markov_kinds = [], []
 
     # 2. Accumulate player EPA & true splits (+ even/odd split-half) vectorized
     n_pid = p.n_pid
@@ -392,7 +396,7 @@ def compute_pbp_and_rapm(
     pool = ThreadPoolExecutor(max_workers=n_workers)
     try:
         fold_g_futs = [pool.submit(_gram_stats, X_r, va_i, y_pm) for _, va_i in folds]
-        even_g_fut = pool.submit(_gram_stats, X_r, r_even_idx, y_pm)
+        even_g_fut = pool.submit(_gram_stats, X_r, r_even_idx, y_pm) if diagnostics else None
         fut_split = pool.submit(fast_ml.ridge_solve_sparse, X_sp, s_y, SPLIT_RAPM_ALPHA, True, None, 1e-7)
 
         fold_stats = [f.result() for f in fold_g_futs]
@@ -401,8 +405,9 @@ def compute_pbp_and_rapm(
         for fg, fxs, fxy, fys in fold_stats[1:]:
             G_full += fg; xsum_full += fxs; xty_full += fxy; ysum_full += fys
 
-        G_even, xsum_even, xty_even, ysum_even = even_g_fut.result()
-        G_odd, xsum_odd, xty_odd, ysum_odd = G_full - G_even, xsum_full - xsum_even, xty_full - xty_even, ysum_full - ysum_even
+        if even_g_fut is not None:
+            G_even, xsum_even, xty_even, ysum_even = even_g_fut.result()
+            G_odd, xsum_odd, xty_odd, ysum_odd = G_full - G_even, xsum_full - xsum_even, xty_full - xty_even, ysum_full - ysum_even
         ym_full = ysum_full / n_r
         rapm_coef, rapm_inter = fast_ml.ridge_solve_gram(
             G_full, xsum_full, n_r, xty_full - xsum_full * ym_full, RAPM_ALPHA, True, y_mean=ym_full, tol=1e-10
@@ -445,9 +450,6 @@ def compute_pbp_and_rapm(
             X_p_tr, X_p_va = X_p.subset_rows(tr_i), X_p.subset_rows(va_i)
             y_tr, sc_tr, sc_va = y_bin[tr_i], srv_cov[tr_i], srv_cov[va_i]
 
-            ws, bs = fast_ml.logistic_l2_dense(sc_tr[:, None], y_tr, lam=1e-6)
-            pred_srv = sc_va * ws[0] + bs
-
             fg, fxs, fxy, fys = fold_stats[f_idx]
             G_tr, xs_tr, xty_tr, ys_tr, n_tr = G_full - fg, xsum_full - fxs, xty_full - fxy, ysum_full - fys, len(tr_i)
             ym_tr = ys_tr / n_tr
@@ -455,12 +457,17 @@ def compute_pbp_and_rapm(
             rc_full, _ = fast_ml.ridge_solve_gram(
                 G_tr, xs_tr, n_tr, xty_tr - xs_tr * ym_tr, RAPM_ALPHA, True, y_mean=ym_tr, tol=1e-8
             )
-            w_bt = fast_ml.logistic_l2_gram(
-                X_p_tr, G_tr[:n_p, :n_p], y_tr, lam=0.5, w_init=2.0 * rc_full[:n_p], tol=5e-3, max_iter=3
-            )
-            tr_bt_s, va_bt_s = X_p_tr.matvec(w_bt), X_p_va.matvec(w_bt)
-            wbc, bbc = fast_ml.logistic_l2_dense(np.column_stack([tr_bt_s, sc_tr]), y_tr, lam=1e-6)
-            pred_bt = va_bt_s * wbc[0] + sc_va * wbc[1] + bbc
+            if diagnostics:
+                ws, bs = fast_ml.logistic_l2_dense(sc_tr[:, None], y_tr, lam=1e-6)
+                pred_srv = sc_va * ws[0] + bs
+                w_bt = fast_ml.logistic_l2_gram(
+                    X_p_tr, G_tr[:n_p, :n_p], y_tr, lam=0.5, w_init=2.0 * rc_full[:n_p], tol=5e-3, max_iter=3
+                )
+                tr_bt_s, va_bt_s = X_p_tr.matvec(w_bt), X_p_va.matvec(w_bt)
+                wbc, bbc = fast_ml.logistic_l2_dense(np.column_stack([tr_bt_s, sc_tr]), y_tr, lam=1e-6)
+                pred_bt = va_bt_s * wbc[0] + sc_va * wbc[1] + bbc
+            else:
+                pred_srv = pred_bt = None
 
             tr_c_m = c_gkf_fold != f_idx
             tr_c = np.flatnonzero(tr_c_m)
@@ -501,28 +508,34 @@ def compute_pbp_and_rapm(
                 (100.0 * acc_full["tot"][ep_mask] / nr_sh) * (nr_sh / (nr_sh + m_shr))
             )
 
-        n_ev, n_od = len(r_even_idx), len(r_odd_idx)
-        ym_ev, ym_od = (ysum_even / n_ev if n_ev else 0.0), (ysum_odd / n_od if n_od else 0.0)
         oof_srv, oof_bt, oof_epa, oof_rapm = np.zeros(n_r), np.zeros(n_r), np.zeros(n_r), np.zeros(n_r)
         fut_se = pool.submit(em.compute_rapm_se, X_r, y_pm, rapm_coef, n_p, RAPM_ALPHA, rapm_inter, cand_idx, G_full, xsum_full / n_r)
-        fut_wa = pool.submit(fast_ml.ridge_solve_gram, G_even, xsum_even, n_ev, xty_even - xsum_even * ym_ev, RAPM_ALPHA * 0.5, True, ym_ev, 1e-10)
-        fut_wb = pool.submit(fast_ml.ridge_solve_gram, G_odd, xsum_odd, n_od, xty_odd - xsum_odd * ym_od, RAPM_ALPHA * 0.5, True, ym_od, 1e-10)
-        fut_wsa = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(srv_even_m)), s_y[srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
-        fut_wsb = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(~srv_even_m)), s_y[~srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
+        if diagnostics:
+            n_ev, n_od = len(r_even_idx), len(r_odd_idx)
+            ym_ev, ym_od = (ysum_even / n_ev if n_ev else 0.0), (ysum_odd / n_od if n_od else 0.0)
+            fut_wa = pool.submit(fast_ml.ridge_solve_gram, G_even, xsum_even, n_ev, xty_even - xsum_even * ym_ev, RAPM_ALPHA * 0.5, True, ym_ev, 1e-10)
+            fut_wb = pool.submit(fast_ml.ridge_solve_gram, G_odd, xsum_odd, n_od, xty_odd - xsum_odd * ym_od, RAPM_ALPHA * 0.5, True, ym_od, 1e-10)
+            fut_wsa = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(srv_even_m)), s_y[srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
+            fut_wsb = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(~srv_even_m)), s_y[~srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
+        else:
+            fut_wa = fut_wb = fut_wsa = fut_wsb = None
         fut_cal_e = pool.submit(fast_ml.logistic_l2_dense, np.column_stack([X_p.matvec(epa_shr_vec), srv_cov]), y_bin, 1e-6)
         fut_cal_r = pool.submit(fast_ml.logistic_l2_dense, np.column_stack([X_p.matvec(100.0 * w_rapm), srv_cov]), y_bin, 1e-6)
         fold_futs = [pool.submit(_run_cv_fold, f_idx) for f_idx in range(n_folds)]
 
         rapm_se = fut_se.result()
-        wa_r = fut_wa.result()[0][:n_p]
-        wb_r = fut_wb.result()[0][:n_p]
-        wsa_r = fut_wsa.result()[0]
-        wsb_r = fut_wsb.result()[0]
+        if diagnostics and fut_wa is not None and fut_wb is not None and fut_wsa is not None and fut_wsb is not None:
+            wa_r = fut_wa.result()[0][:n_p]
+            wb_r = fut_wb.result()[0][:n_p]
+            wsa_r = fut_wsa.result()[0]
+            wsb_r = fut_wsb.result()[0]
         cal_e_w, _ = fut_cal_e.result()
         cal_r_w, _ = fut_cal_r.result()
         for ff in fold_futs:
             va_i, ps, pb, pe, pr_v = ff.result()
-            oof_srv[va_i], oof_bt[va_i], oof_epa[va_i], oof_rapm[va_i] = ps, pb, pe, pr_v
+            if diagnostics and ps is not None and pb is not None:
+                oof_srv[va_i], oof_bt[va_i] = ps, pb
+            oof_epa[va_i], oof_rapm[va_i] = pe, pr_v
     finally:
         pool.shutdown(wait=True)
 
@@ -538,40 +551,43 @@ def compute_pbp_and_rapm(
     else:
         w_epa = 0.25
 
-    cv_bench = [
-        ["Serve Baseline"] + eval_lg(oof_srv), ["In-fold BT MMR"] + eval_lg(oof_bt),
-        ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Markov EPA"] + eval_lg(oof_epa),
-        [f"Blended VPM ({1.0 - w_epa:.2f}/{w_epa:.2f})"] + eval_lg((1.0 - w_epa) * oof_rapm + w_epa * oof_epa),
-    ]
     k_epa = float(cal_e_w[0] / cal_r_w[0]) if abs(cal_r_w[0]) > 1e-9 else 10.0
+    if diagnostics:
+        cv_bench = [
+            ["Serve Baseline"] + eval_lg(oof_srv), ["In-fold BT MMR"] + eval_lg(oof_bt),
+            ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Markov EPA"] + eval_lg(oof_epa),
+            [f"Blended VPM ({1.0 - w_epa:.2f}/{w_epa:.2f})"] + eval_lg((1.0 - w_epa) * oof_rapm + w_epa * oof_epa),
+        ]
 
-    def sb_pair(xs, ys):
-        if len(xs) < 3 or np.std(xs) < 1e-12 or np.std(ys) < 1e-12:
-            return [0.0, 0.0]
-        r_val = fast_ml.pearson_r(xs, ys)
-        return [r3(r_val), r3((2.0 * r_val / (1.0 + r_val)) if (1.0 + r_val) > 1e-9 else 0.0)]
+        def sb_pair(xs, ys):
+            if len(xs) < 3 or np.std(xs) < 1e-12 or np.std(ys) < 1e-12:
+                return [0.0, 0.0]
+            r_val = fast_ml.pearson_r(xs, ys)
+            return [r3(r_val), r3((2.0 * r_val / (1.0 + r_val)) if (1.0 + r_val) > 1e-9 else 0.0)]
 
-    q_idx = pid_to_k[qual_pids]
-    q_ev_t = acc_even["t"][qual_pids]
-    q_od_t = acc_odd["t"][qual_pids]
-    q_ev_r = acc_even["r"][qual_pids]
-    q_od_r = acc_odd["r"][qual_pids]
-    q_ev_tot = acc_even["tot"][qual_pids]
-    q_od_tot = acc_odd["tot"][qual_pids]
-    q_ev_o = acc_even["o"][qual_pids]
-    q_od_o = acc_odd["o"][qual_pids]
-    q_ev_d = acc_even["d"][qual_pids]
-    q_od_d = acc_odd["d"][qual_pids]
-    reliability = [
-        ["Usage (Touches/Rally)"] + sb_pair(q_ev_t / q_ev_r, q_od_t / q_od_r),
-        ["Rally RAPM"] + sb_pair(wa_r[q_idx], wb_r[q_idx]),
-        ["PBP EPA / 100 Rallies"] + sb_pair(100 * q_ev_tot / q_ev_r, 100 * q_od_tot / q_od_r),
-        ["Serve RAPM"] + sb_pair(wsa_r[:n_p][q_idx], wsb_r[:n_p][q_idx]),
-        ["V-Eff (EPA / 100 Touches)"] + sb_pair(100 * q_ev_tot / np.maximum(q_ev_t, 1), 100 * q_od_tot / np.maximum(q_od_t, 1)),
-        ["O-EPA / 100 Rallies"] + sb_pair(100 * q_ev_o / q_ev_r, 100 * q_od_o / q_od_r),
-        ["Sideout RAPM"] + sb_pair(wsa_r[n_p:][q_idx], wsb_r[n_p:][q_idx]),
-        ["D-EPA / 100 Rallies"] + sb_pair(100 * q_ev_d / q_ev_r, 100 * q_od_d / q_od_r),
-    ]
+        q_idx = pid_to_k[qual_pids]
+        q_ev_t = acc_even["t"][qual_pids]
+        q_od_t = acc_odd["t"][qual_pids]
+        q_ev_r = acc_even["r"][qual_pids]
+        q_od_r = acc_odd["r"][qual_pids]
+        q_ev_tot = acc_even["tot"][qual_pids]
+        q_od_tot = acc_odd["tot"][qual_pids]
+        q_ev_o = acc_even["o"][qual_pids]
+        q_od_o = acc_odd["o"][qual_pids]
+        q_ev_d = acc_even["d"][qual_pids]
+        q_od_d = acc_odd["d"][qual_pids]
+        reliability = [
+            ["Usage (Touches/Rally)"] + sb_pair(q_ev_t / q_ev_r, q_od_t / q_od_r),
+            ["Rally RAPM"] + sb_pair(wa_r[q_idx], wb_r[q_idx]),
+            ["PBP EPA / 100 Rallies"] + sb_pair(100 * q_ev_tot / q_ev_r, 100 * q_od_tot / q_od_r),
+            ["Serve RAPM"] + sb_pair(wsa_r[:n_p][q_idx], wsb_r[:n_p][q_idx]),
+            ["V-Eff (EPA / 100 Touches)"] + sb_pair(100 * q_ev_tot / np.maximum(q_ev_t, 1), 100 * q_od_tot / np.maximum(q_od_t, 1)),
+            ["O-EPA / 100 Rallies"] + sb_pair(100 * q_ev_o / q_ev_r, 100 * q_od_o / q_od_r),
+            ["Sideout RAPM"] + sb_pair(wsa_r[n_p:][q_idx], wsb_r[n_p:][q_idx]),
+            ["D-EPA / 100 Rallies"] + sb_pair(100 * q_ev_d / q_ev_r, 100 * q_od_d / q_od_r),
+        ]
+    else:
+        cv_bench, reliability = [], []
 
     # 6. Synthesize VPM, O-VPM, D-VPM, V-WAR & classify archetypes
     key_to_pid = p.key_to_pid
