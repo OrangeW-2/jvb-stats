@@ -108,7 +108,7 @@ flowchart LR
 | [`tests/`](tests/) | Python (`pytest`) and Node (`node --test`) automated verification suites |
 | [`data/`](data/) | Local/submitted `.zip` bundles (`data/submissions/`) and local PBP archive (`data/pbp_archive.json.gz`, gitignored) |
 | [`.github/workflows/`](.github/workflows/) | GitHub Actions rebuild/deploy and CI workflows |
-| Root static files | Standalone [`index.html`](index.html), [`favicon.svg`](favicon.svg), [`og-image.png`](og-image.png), [`apple-touch-icon.png`](apple-touch-icon.png), [`robots.txt`](robots.txt), [`sitemap.xml`](sitemap.xml), [`manifest.webmanifest`](manifest.webmanifest) |
+| Root static files | Standalone [`index.html`](index.html), [`CHANGELOG.md`](CHANGELOG.md), [`favicon.svg`](favicon.svg), [`og-image.png`](og-image.png), [`apple-touch-icon.png`](apple-touch-icon.png), [`robots.txt`](robots.txt), [`sitemap.xml`](sitemap.xml), [`manifest.webmanifest`](manifest.webmanifest) |
 
 ---
 
@@ -147,6 +147,16 @@ Run the Python and Node test suites:
 pytest -q
 node --test tests/test_worker.mjs tests/test_upload_client.mjs
 ```
+
+### Updating the Changelog
+
+Whenever shipping user-visible changes (new features, UI updates, stat or rating adjustments, or bug fixes), update [`CHANGELOG.md`](CHANGELOG.md) so the in-app **What's New** popup stays current and re-shows for returning visitors:
+
+- **Write for the average, non-technical player:** Use plain, everyday English without internal file names, code symbols, or math jargon. For each bullet, explain **what changed** and **its practical impact on an everyday user** (what they will see, click, or notice differently on the dashboard).
+- **Re-trigger the "What's New" popup:** At build time, [`src/gold_export.py`](src/gold_export.py) parses [`CHANGELOG.md`](CHANGELOG.md) and computes each entry's ID as `YYYY-MM-DD-<slug>` using the first 32 characters of the slugified heading title. [`web/app_changelog.js`](web/app_changelog.js) automatically re-opens the popup for returning visitors whenever the **topmost** `## YYYY-MM-DD — Title` entry's ID differs from their browser's saved `jv_changelog_seen` value in `localStorage`.
+  - Prepend a new `## YYYY-MM-DD — Short Title` section at the top of [`CHANGELOG.md`](CHANGELOG.md), or change the date or first 32 slugified characters of the top heading if revising a release that should re-show.
+  - Use `- ` bullets (supporting `**bold**` and `` `code` ``) and an optional first `![alt](image)` line. If you add a new image asset, also add it to `STATIC_ROOT_ASSETS` and the standalone copy list in [`src/gold_export.py`](src/gold_export.py).
+  - Rebuild or push to `main`: `CHANGELOG.md` is not listed in [`.github/workflows/rebuild.yml`](.github/workflows/rebuild.yml)'s `paths-ignore`, so pushing it automatically triggers a site rebuild and deploy.
 
 ---
 
