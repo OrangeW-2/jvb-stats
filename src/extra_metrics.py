@@ -629,9 +629,10 @@ def compute_match_grade_sheets(
                                 if rem_l - opp_a == 0 and opp_a <= 1 and c["side"] == w_side:
                                     p_agg[pk]["set_ast"] += 1
 
+        sub_ab = rf.infer_sub_team_ab(rallies, sess, ta_set, tb_set) if any(k not in ta_set and k not in tb_set for k in p_agg) else {}
         rows = []
         for pk, d in p_agg.items():
-            team_ab = 0 if pk in ta_set else (1 if pk in tb_set else 0)
+            team_ab = 0 if pk in ta_set else (1 if pk in tb_set else sub_ab.get(pk, 0))
             nm = display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1])
             a_v = rm._clean_num(100.0 * d["spk_d"] / d["spk_n"], 1) if d["spk_n"] >= 2 else None
             s_v = rm._clean_num(100.0 * d["set_d"] / d["set_n"], 1) if d["set_n"] >= 2 else None
@@ -957,10 +958,12 @@ def _compute_match_grade_sheets_packed(
         rng = ranges.get(mi)
         rows: list[list[Any]] = []
         if rng:
+            pks = [p.pid_keys[int(pid_of[j])] for j in range(rng[0], rng[1])]
+            sub_ab = rf.infer_sub_team_ab(p.rallies, p.sess_names[match_to_sess[mi]], ta_set, tb_set) if any(k not in ta_set and k not in tb_set for k in pks) else {}
             for j in range(rng[0], rng[1]):
                 pid = int(pid_of[j])
                 pk = p.pid_keys[pid]
-                team_ab = 0 if pk in ta_set else (1 if pk in tb_set else 0)
+                team_ab = 0 if pk in ta_set else (1 if pk in tb_set else sub_ab.get(pk, 0))
                 nm = display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1])
                 sn = int(role_cnts["spk"][j])
                 stn = int(role_cnts["set"][j])

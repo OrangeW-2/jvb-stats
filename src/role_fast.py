@@ -509,3 +509,23 @@ def _bins(fold, kind_id, flt, pow_arr, tabs, serve_id):
     pb[(kind_id == serve_id) & flt] = 0
     return pb
 
+
+def infer_sub_team_ab(rallies: list[dict], sess: str, ta: set[str], tb: set[str]) -> dict[str, int]:
+    """Infer team_a (0) or team_b (1) for non-roster fill-ins via teammate majority."""
+    votes: dict[str, list[int]] = {}
+    for r in rallies:
+        if r.get("session") != sess:
+            continue
+        for tp, tn in ((r["team_pos"], r["team_neg"]), (r["team_neg"], r["team_pos"])):
+            a_hit = sum(1 for k in tp if k in ta) + sum(1 for k in tn if k in tb)
+            b_hit = sum(1 for k in tp if k in tb) + sum(1 for k in tn if k in ta)
+            if a_hit == b_hit:
+                continue
+            side_i = 0 if a_hit > b_hit else 1
+            for k in tp:
+                if k and not k.startswith("CPU::") and k not in ta and k not in tb:
+                    v = votes.setdefault(k, [0, 0])
+                    v[side_i] += 1
+    return {k: (1 if v[1] > v[0] else 0) for k, v in votes.items()}
+
+

@@ -362,14 +362,18 @@
       ? `Click any player for skills · +${subCount} fill-in${subCount === 1 ? "" : "s"} in Advanced`
       : "Click any player for skills";
 
+    const winCpu = winTeam.filter(i => i < 0).length;
+    const loseCpu = loseTeam.filter(i => i < 0).length;
+    const cpuSimple = n => n > 0 ? Array.from({ length: n }, () => `<div class="mr-prow is-static"><div class="mr-pmain"><span class="mr-role-ic is-sub mr-role-cpu">—</span><div class="mr-pname"><span class="mr-pname-txt muted">[CPU]</span></div><div></div><div class="mr-pepa muted">-</div></div></div>`).join("") : "";
+    const cpuAdv = n => n > 0 ? Array.from({ length: n }, () => `<tr class="mr-arow is-sub"><td class="left"><div class="mr-aname"><span class="mr-role-ic is-sub mr-role-cpu">—</span><div><span class="muted">[CPU]</span></div></div></td><td class="muted">-</td><td></td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`).join("") : "";
     body.innerHTML = `
       <div class="mr-simple${mrUi.mode === "simple" ? "" : " hidden"}" id="mr-view-simple">
         ${heroHtml}
         ${mrRenderDuels(allWin, allLoss, winLabel, loseLabel)}
         <div class="mr-lineups">
           <div class="mr-lgrid">
-            <div><div class="mr-lhdr is-win">${MR_IC.trophySm} ${esc(winLabel)}</div>${coreWin.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}</div>
-            <div><div class="mr-lhdr is-loss">${esc(loseLabel)}</div>${coreLoss.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}</div>
+            <div><div class="mr-lhdr is-win">${MR_IC.trophySm} ${esc(winLabel)}</div>${coreWin.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}${cpuSimple(winCpu)}</div>
+            <div><div class="mr-lhdr is-loss">${esc(loseLabel)}</div>${coreLoss.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}${cpuSimple(loseCpu)}</div>
           </div>
         </div>
         <div class="mr-foot">
@@ -426,13 +430,14 @@
         const lRows = list.filter(it => !it.isWin).sort(mrByRole);
         const wSum = wRows.reduce((a, x) => a + x.epa, 0);
         const lSum = lRows.reduce((a, x) => a + x.epa, 0);
-        const wNote = `${fmt(wSum, 2, true)} EPA`;
-        const lNote = subCount > 0 ? `${fmt(lSum, 2, true)} EPA (${mrUi.showSubs ? `all ${lRows.length}` : `core ${lRows.length}`})` : `${fmt(lSum, 2, true)} EPA`;
+        const wHasSubs = allWin.some(it => it.isSub);
+        const lHasSubs = allLoss.some(it => it.isSub);
+        const sideNote = (sum, n, hasS) => hasS ? `${fmt(sum, 2, true)} EPA (${mrUi.showSubs ? `all ${n}` : `core ${n}`})` : `${fmt(sum, 2, true)} EPA`;
         tb.innerHTML =
-          `<tr class="mr-thead is-win"><td colspan="7" class="left">${esc(winLabel)}<span class="mr-thead-meta">${wNote}</span></td></tr>` +
-          wRows.map(it => mrAdvRow(it, maxAbsEpa)).join("") + mrAdvFoot(wRows, "Team") +
-          `<tr class="mr-thead is-loss"><td colspan="7" class="left">${esc(loseLabel)}<span class="mr-thead-meta">${lNote}</span></td></tr>` +
-          lRows.map(it => mrAdvRow(it, maxAbsEpa)).join("") + mrAdvFoot(lRows, mrUi.showSubs && subCount > 0 ? "Team (all)" : "Team");
+          `<tr class="mr-thead is-win"><td colspan="7" class="left">${esc(winLabel)}<span class="mr-thead-meta">${sideNote(wSum, wRows.length, wHasSubs)}</span></td></tr>` +
+          wRows.map(it => mrAdvRow(it, maxAbsEpa)).join("") + cpuAdv(winCpu) + mrAdvFoot(wRows, mrUi.showSubs && wHasSubs ? "Team (all)" : "Team") +
+          `<tr class="mr-thead is-loss"><td colspan="7" class="left">${esc(loseLabel)}<span class="mr-thead-meta">${sideNote(lSum, lRows.length, lHasSubs)}</span></td></tr>` +
+          lRows.map(it => mrAdvRow(it, maxAbsEpa)).join("") + cpuAdv(loseCpu) + mrAdvFoot(lRows, mrUi.showSubs && lHasSubs ? "Team (all)" : "Team");
       } else {
         tb.innerHTML = [...list].sort((a, b) => b.epa - a.epa).map(it => mrAdvRow(it, maxAbsEpa)).join("");
       }
@@ -448,7 +453,7 @@
       if (aEl) aEl.classList.toggle("is-active", mName === "advanced");
     };
 
-    body.querySelectorAll(".mr-prow").forEach(row => {
+    body.querySelectorAll(".mr-prow:not(.is-static)").forEach(row => {
       const toggle = () => row.classList.toggle("is-open");
       row.addEventListener("click", toggle);
       bindKeyActivate(row, toggle);

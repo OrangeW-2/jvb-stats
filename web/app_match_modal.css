@@ -130,6 +130,9 @@
 .mr-role-ic.is-spk { background: color-mix(in srgb, var(--role-spiker) 16%, transparent); color: var(--role-spiker); }
 .mr-role-ic.is-lib { background: color-mix(in srgb, var(--role-libero) 16%, transparent); color: var(--role-libero-ink); }
 .mr-role-ic.is-sub { opacity: 0.55; }
+.mr-role-cpu { background: var(--surface-subtle); color: var(--ink-muted); font-size: 0.8rem; font-weight: 700; }
+.mr-prow.is-static { cursor: default; }
+.mr-prow.is-static:hover { background: transparent; }
 
 .mr-pname {
   font-size: 0.94rem; font-weight: 700; color: var(--ink);

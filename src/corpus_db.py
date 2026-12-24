@@ -22,7 +22,7 @@ import vbr_reader
 
 SCHEMA_VERSION = 1
 VERIFY_COUNTS_VER = _cc.VERIFY_COUNTS_VER
-VBR_PBP_CACHE_VER = "v4"
+VBR_PBP_CACHE_VER = "v5"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"

@@ -530,6 +530,11 @@ def _recover_pruned_dup_slots(
         sim[idx]["key"] = key
         sim[idx]["from_initial"] = False
 
+    for idx, info in active_slots.items():
+        if info["key"] == _ing.CPU_KEY and idx not in seen_dup and sim[idx]["from_initial"]:
+            seen_dup.add(idx)
+            dup_cleared.append(idx)
+
     if not dup_cleared or not mode:
         return
     hs = int(_num(meta.get("home_sets", 0), 0))
