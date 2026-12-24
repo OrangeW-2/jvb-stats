@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-24 — Missed-Block Drops & Blow-Bys
+
+- **Missed blocks now count on Match Recaps:** On matches with replay snapshots, when you jump to block near the net and the ball drops untouched within 4 meters of you (closer than grounded teammates), that drop now moves off your team's Pass/Libero score and onto your Block score. When an attack blows untouched past your blocking spot into the backcourt, your Block score also takes a small missed-contest penalty (never double-counted with near drops). Hovering any Block cell shows the exact breakdown of touches, near drops, and blow-bys.
+- **Fairer Libero scores:** Grounded defenders and liberos are no longer docked for unreturned balls that land right around or behind a teammate who jumped to block.
+
 ## 2026-12-24 — Broken Block Double-Count Fix
 
 - **Stopped double-counting broken blocks in standard replays:** Previously, when a spike broke through a block, standard replays counted that single play as two back-to-back blocks against the same blocker (and sometimes three or four), dragging down Blocker ratings, Block EPA, and single-match recap lines for players who contested hard swings. Each broken block now counts once, and existing replays automatically recalculate on rebuild.

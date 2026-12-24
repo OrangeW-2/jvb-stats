@@ -422,7 +422,7 @@
               <td class="right ${valCls(r[5])}">${r[5] !== null ? `${fmt(r[5], 1, true)} <span class="muted">(${r[6]})</span>` : "-"}</td>
               <td class="right ${valCls(r[7])}">${r[7] !== null ? `${fmt(r[7], 1, true)} <span class="muted">(${r[8]})</span>` : "-"}</td>
               <td class="right ${valCls(r[9])}">${r[9] !== null ? `${fmt(r[9], 1, true)} <span class="muted">(${r[10]})</span>` : "-"}</td>
-              <td class="right ${valCls(r[11])}">${(r[11] !== null && r[11] !== undefined && r[12] > 0) ? `${fmt(r[11], 2, true)} <span class="muted">(${r[12]})</span>` : "-"}</td>
+              <td class="right ${valCls(r[11])}">${(r[11] !== null && r[11] !== undefined && (r[12] > 0 || (r[21] && r[21].bl && ((r[21].bl[4] || 0) > 0 || (r[21].bl[6] || 0) > 0)))) ? `${fmt(r[11], 2, true)} <span class="muted">(${r[12] || 0})</span>` : "-"}</td>
             </tr>`).join("")}
           </tbody>
         </table>

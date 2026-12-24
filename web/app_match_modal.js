@@ -54,13 +54,22 @@
     return n > 0 ? { v: sum / n, n } : null;
   }
 
+  function mrBlCtx(r) {
+    const ctx = (r.length > 21 && r[21] && typeof r[21] === "object") ? r[21] : null;
+    return ctx && Array.isArray(ctx.bl) ? ctx.bl : null;
+  }
+
+  function mrHasBlk(r, blC) {
+    if (r[11] === null || r[11] === undefined) return false;
+    return (r[12] || 0) > 0 || !!(blC && ((blC[4] || 0) > 0 || (blC[6] || 0) > 0));
+  }
+
   function mrBlockTotal(rows) {
-    let sum = 0, n = 0;
+    let sum = 0, n = 0, any = false;
     for (const r of rows) {
-      const v = r[11], c = r[12] || 0;
-      if (v !== null && v !== undefined && c > 0) { sum += v; n += c; }
+      if (mrHasBlk(r, mrBlCtx(r))) { sum += r[11]; n += (r[12] || 0); any = true; }
     }
-    return n > 0 ? { v: sum, n } : null;
+    return any ? { v: sum, n } : null;
   }
 
   function mrParseRows(grades, winSide, winTeam, loseTeam, mode) {
@@ -139,8 +148,12 @@
       atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${bx[0]}</span><span class="mr-bden">/${bx[1]}</span></td>`;
     }
 
+    const blC = it.ctx && Array.isArray(it.ctx.bl) ? it.ctx.bl : null;
+    const blMissParts = [];
+    if (blC && (blC[4] || 0) > 0) blMissParts.push(`${blC[4]} near drop${blC[4] === 1 ? "" : "s"}`);
+    if (blC && (blC[6] || 0) > 0) blMissParts.push(`${blC[6]} blow-by${blC[6] === 1 ? "" : "s"}`);
     const blkCell = bx[9] > 0
-      ? `<td title="${esc(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"} · ${bx[9]} block touch${bx[9] === 1 ? "" : "es"}`)}"><span class="mr-bval">${bx[8]}</span><span class="mr-bden">/${bx[9]}</span></td>`
+      ? `<td title="${esc(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"} · ${bx[9]} block touch${bx[9] === 1 ? "" : "es"}${blMissParts.length ? ` · ${blMissParts.join(" · ")}` : ""}`)}"><span class="mr-bval">${bx[8]}</span><span class="mr-bden">/${bx[9]}</span></td>`
       : `<td class="mr-dash">-</td>`;
 
     const hasSetSub = r.length > 17 && r[17] !== undefined;
@@ -203,12 +216,19 @@
       : '<span class="mr-dash">-</span>';
 
     const blC = sctx && sctx.bl ? sctx.bl : null;
-    const blTip = blC
-      ? `Speed-adjusted Block EPA (raw ${fmt(blC[0], 2, true)})${blC[1] !== null ? ` · med incoming ${fmt(blC[1], 1)} m/s` : ""}${blC[3] > 0 ? ` · Team left ${blC[2]}/${blC[3]} (${Math.round((100 * blC[2]) / blC[3])}%) open` : ""}`
-      : "";
+    const blTipParts = [];
+    if (blC) {
+      if (blC[0] !== null && blC[0] !== undefined) blTipParts.push(`Speed-adjusted Block EPA (raw ${fmt(blC[0], 2, true)})`);
+      else blTipParts.push("Block EPA (0 touches)");
+      if (blC[1] !== null && blC[1] !== undefined) blTipParts.push(`med incoming ${fmt(blC[1], 1)} m/s`);
+      if ((blC[4] || 0) > 0) blTipParts.push(`${blC[4]} near drop${blC[4] === 1 ? "" : "s"} (${fmt(blC[5] || 0, 2, true)})`);
+      if ((blC[6] || 0) > 0) blTipParts.push(`${blC[6]} blow-by${blC[6] === 1 ? "" : "s"} (${fmt(blC[7] || 0, 2, true)})`);
+      if (blC[3] > 0) blTipParts.push(`Team left ${blC[2]}/${blC[3]} (${Math.round((100 * blC[2]) / blC[3])}%) open`);
+    }
+    const blTip = blTipParts.join(" · ");
     const blSub = (blC && blC[3] > 0) ? `${Math.round((100 * blC[2]) / blC[3])}%o` : "";
-    const blk = (r[11] !== null && r[11] !== undefined && (r[12] || 0) > 0)
-      ? `<span${blTip ? ` title="${esc(blTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[11])}">${fmt(r[11], 2, true)}</span><span class="mr-vn">(${r[12]})</span></span>${blSub ? `<span class="mr-vsub">${esc(blSub)}</span>` : ""}`
+    const blk = mrHasBlk(r, blC)
+      ? `<span${blTip ? ` title="${esc(blTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[11])}">${fmt(r[11], 2, true)}</span><span class="mr-vn">(${r[12] || 0})</span></span>${blSub ? `<span class="mr-vsub">${esc(blSub)}</span>` : ""}`
       : '<span class="mr-dash">-</span>';
 
     const subMeta = it.isSub ? `sub · ${it.rallies}r` : `${it.mmr !== null ? `${it.mmr} · ` : ""}${it.rallies}r`;

@@ -71,7 +71,6 @@ def _vec3_r2(val: Any) -> list[float] | None:
 TIP_GRAVITY_RAMP = 80.0
 TIP_GRAVITY_CAP = -28.0
 FLOAT_DRAG_C = 0.032
-BLK_SPD_LAM = 50.0
 
 
 def predict_landing_xz(
@@ -713,7 +712,10 @@ def attach_match_spatial_libero(
             sess_to_rallies.setdefault(r["session"], []).append((ri, r))
     if not sess_to_rallies:
         return
+    import vbr_block_spatial
+
     tp_map = lib_threat_p or {}
+    a_claims: dict[tuple[int, int], tuple[str, float]] = {}
     for mi, sname in match_to_sess_name.items():
         sr_list = sess_to_rallies.get(sname)
         rows = sheets.get(str(mi))
@@ -769,6 +771,11 @@ def attach_match_spatial_libero(
                 if tp_val is None:
                     continue
                 p_est, v_tch = float(tp_val[0]), float(tp_val[1])
+                if touched == 0:
+                    blk_kp = vbr_block_spatial.find_near_blocker_drop(r, c, snaps, snap_ts)
+                    if blk_kp is not None:
+                        a_claims[(ri, j)] = (blk_kp, p_est * v_tch)
+                        continue
                 info = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(touched == 0))
                 if info is None:
                     continue
@@ -818,141 +825,9 @@ def attach_match_spatial_libero(
                         comb_pts = (tq_100 / 100.0) * n_tch + sv_pts - dr_pts
                         row[9] = round(100.0 * comb_pts / tot_wt, 1)
                     row.extend([scov_100, unt_w, round(tq_100, 1)])
-    _attach_match_role_spatial_ctx(sheets, match_to_sess_name, sess_to_rallies, mmr_key_to_idx, display_names)
-
-
-def _count_near_air_blockers(sn: list[Any], smap: dict[int, tuple[str, int]], att_side: int, bx: float) -> int:
-    def_side = -att_side
-    return sum(
-        1 for s_idx, sx, _sy, sz, flags, _stam in sn[9]
-        if (info := smap.get(s_idx)) and info[1] == def_side and (flags & SNAP_FLAG_AIR)
-        and abs(float(sz)) < 2.8 and abs(float(sx) - bx) < 2.5
+    vbr_block_spatial.attach_match_role_spatial_ctx(
+        sheets, match_to_sess_name, sess_to_rallies, mmr_key_to_idx, display_names, a_claims=a_claims
     )
-
-
-def _attach_match_role_spatial_ctx(
-    sheets: dict[str, list[list[Any]]],
-    match_to_sess_name: dict[int, str],
-    sess_to_rallies: dict[str, list[tuple[int, dict]]],
-    mmr_key_to_idx: dict[str, int],
-    display_names: dict[str, str],
-) -> None:
-    """Speed-adjust `row[11]` Block EPA on snapped matches and append optional role spatial context at `row[21]`."""
-    import hashlib
-    import numpy as np
-
-    blk_samples: list[tuple[int, float, float]] = []
-    for sname, sr_list in sess_to_rallies.items():
-        fold = int(hashlib.md5(sname.encode()).hexdigest(), 16) % 5
-        for _ri, r in sr_list:
-            cs = r["contacts"]
-            w = r["winner_side"]
-            for j, c in enumerate(cs):
-                if c["kind"] == "block" and j > 0 and c.get("key") and not c["key"].startswith("CPU::"):
-                    d0 = cs[j - 1].get("d")
-                    if isinstance(d0, (list, tuple)) and len(d0) == 3:
-                        spd = math.sqrt(float(d0[0]) ** 2 + float(d0[1]) ** 2 + float(d0[2]) ** 2)
-                        blk_samples.append((fold, spd, 1.0 if c["side"] == w else 0.0))
-    blk_slope_by_fold: dict[int, tuple[float, float]] = {}
-    if len(blk_samples) >= 50:
-        f_arr = np.array([x[0] for x in blk_samples], dtype=np.int32)
-        s_arr = np.array([x[1] for x in blk_samples], dtype=np.float64)
-        y_arr = np.array([x[2] for x in blk_samples], dtype=np.float64)
-        for fold in range(5):
-            tr = f_arr != fold
-            if int(tr.sum()) < 20:
-                blk_slope_by_fold[fold] = (float(s_arr.mean()), 0.0)
-                continue
-            mu_s = float(s_arr[tr].mean())
-            sc = s_arr[tr] - mu_s
-            beta = float(np.dot(sc, y_arr[tr] - float(y_arr[tr].mean())) / (float(np.dot(sc, sc)) + BLK_SPD_LAM))
-            blk_slope_by_fold[fold] = (mu_s, beta)
-
-    def _med(xs: list[float]) -> float | None:
-        if not xs:
-            return None
-        s = sorted(xs)
-        n = len(s)
-        return round(s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2]), 2)
-
-    for mi, sname in match_to_sess_name.items():
-        sr_list = sess_to_rallies.get(sname)
-        rows = sheets.get(str(mi))
-        if not sr_list or not rows:
-            continue
-        unique_name_ident: dict[str, tuple[int, str]] = {}
-        dup_names: set[str] = set()
-        for row in rows:
-            nm_r = str(row[0])
-            ident_r = (int(row[1]), nm_r)
-            if nm_r in unique_name_ident and unique_name_ident[nm_r] != ident_r:
-                dup_names.add(nm_r)
-            else:
-                unique_name_ident[nm_r] = ident_r
-
-        def _ident(kp: str) -> tuple[int, str]:
-            nm_k = display_names.get(kp) or (f"Player …{kp[-4:]}" if kp.startswith("SID::") else kp.split("::", 1)[-1])
-            midx = mmr_key_to_idx.get(kp, -1)
-            if midx >= 0:
-                return (midx, nm_k)
-            return unique_name_ident[nm_k] if (nm_k not in dup_names and nm_k in unique_name_ident) else (-1, nm_k)
-
-        mu_s, beta_s = blk_slope_by_fold.get(int(hashlib.md5(sname.encode()).hexdigest(), 16) % 5, (0.0, 0.0))
-        # Spiker sub-context removed per UI cleanup; keep tm_open for Blocker %o.
-        st_acc: dict[tuple[int, str], list[float]] = {}
-        bl_acc: dict[tuple[int, str], list[Any]] = {}
-        tm_open: dict[int, list[int]] = {0: [0, 0], 1: [0, 0]}
-        row_team = {(int(r[1]), str(r[0])): int(r[2]) for r in rows}
-
-        for _ri, r in sr_list:
-            cs = r["contacts"]
-            snaps = r["_snaps"]
-            smap = r["_slot_map"]
-            sts = [float(sn[0]) for sn in snaps]
-            for j, c in enumerate(cs):
-                kp = c.get("key")
-                if not kp or kp.startswith("CPU::"):
-                    continue
-                ik = _ident(kp)
-                ck = c["kind"]
-                cp, ct = c.get("p"), c.get("t")
-                if ck == "attack" and c.get("touch_no") != 2 and isinstance(cp, (list, tuple)) and len(cp) == 3 and ct is not None:
-                    sn = find_snap_at(snaps, sts, float(ct), "c")
-                    if sn is not None:
-                        nb = _count_near_air_blockers(sn, smap, int(c["side"]), float(cp[0]))
-                        att_tm = row_team.get(ik)
-                        if att_tm in (0, 1):
-                            def_tm = 1 - att_tm
-                            tm_open[def_tm][1] += 1
-                            if nb == 0:
-                                tm_open[def_tm][0] += 1
-                        if j > 0 and cs[j - 1]["side"] == c["side"] and cs[j - 1]["kind"] == "set" and cs[j - 1].get("t") is not None:
-                            sp_k = cs[j - 1].get("key")
-                            if sp_k and not sp_k.startswith("CPU::"):
-                                st_acc.setdefault(_ident(sp_k), []).append(float(ct) - float(cs[j - 1]["t"]))
-                if ck == "block" and j > 0:
-                    d0 = cs[j - 1].get("d")
-                    if isinstance(d0, (list, tuple)) and len(d0) == 3:
-                        spd = math.sqrt(float(d0[0]) ** 2 + float(d0[1]) ** 2 + float(d0[2]) ** 2)
-                        ba = bl_acc.setdefault(ik, [0.0, []])
-                        # Higher incoming speed lowers expected block win%, so credit positive adjustment above mean speed.
-                        ba[0] += beta_s * (mu_s - spd)
-                        ba[1].append(spd)
-
-        for row in rows:
-            ik = (int(row[1]), str(row[0]))
-            ctx: dict[str, Any] = {}
-            if row[7] is not None and (tempos := st_acc.get(ik)):
-                ctx["st"] = [_med(tempos)]
-            if row[11] is not None and (row[12] or 0) > 0 and (ba := bl_acc.get(ik)) and ba[1]:
-                raw_b = float(row[11])
-                row[11] = round(raw_b + ba[0], 2)
-                to = tm_open.get(int(row[2]), [0, 0])
-                ctx["bl"] = [round(raw_b, 2), _med(ba[1]), to[0], to[1]]
-            if ctx:
-                while len(row) < 21:
-                    row.append(None)
-                row.append(ctx)
 
 
 def load_sidecar(path: pathlib.Path | None) -> dict[str, Any]:
