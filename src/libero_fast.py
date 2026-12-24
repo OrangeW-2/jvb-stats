@@ -374,6 +374,7 @@ def compute_libero_engine_packed(
     qual_arr = np.zeros(n_threats, dtype=np.float64)
     res_arr = np.zeros(n_threats, dtype=np.float64)
     p_reach_arr = np.full(n_threats, np.nan, dtype=np.float64)
+    v_tch_arr = np.full(n_threats, np.nan, dtype=np.float64)
     cd_qual_arr = np.zeros(n_cd, dtype=np.float64)
     sec_delta_arr = np.zeros(n_sec, dtype=np.float64)
     Xsp_all = p.c_sp_feats[idx_t] if n_threats else np.zeros((0, 8), dtype=np.float64)
@@ -419,7 +420,7 @@ def compute_libero_engine_packed(
             )
         else:
             vt_w, vt_b = None, 0.0
-        sc_va = qc_va = None
+        sc_va = qc_va = vt_th_arr = None
         if va_m.any():
             if vt_w is not None:
                 t_tr_m = vt_folds[:n_touched] != fold
@@ -464,15 +465,17 @@ def compute_libero_engine_packed(
         else:
             sec_va_idx = np.empty(0, dtype=np.int64)
             sec_va_vals = np.empty(0, dtype=np.float64)
-        return fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals
+        return fold, va_m, sc_va, qc_va, p_sp_va, vt_th_arr, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals
 
     with ThreadPoolExecutor(max_workers=min(8, __import__("os").cpu_count() or 4)) as ex:
-        for fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals in ex.map(_fit_lib_fold, range(5)):
+        for fold, va_m, sc_va, qc_va, p_sp_va, vt_th_arr, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals in ex.map(_fit_lib_fold, range(5)):
             if sc_va is not None and qc_va is not None:
                 save_arr[va_m] = sc_va
                 qual_arr[va_m] = qc_va
                 res_arr[va_m] = sc_va + qc_va
                 p_reach_arr[va_m] = p_sp_va
+                if vt_th_arr is not None:
+                    v_tch_arr[va_m] = vt_th_arr
             if cd_q_va is not None:
                 cd_qual_arr[cd_va_m] = cd_q_va
             if sec_va_idx.size:
@@ -789,9 +792,9 @@ def compute_libero_engine_packed(
             "pure_lib_rallies": int(p_pure_lib_rallies[k]),
         }
     threat_p_map = {
-        (int(tr_r[i]), int(idx_t[i] - p.r_starts[tr_r[i]])): float(p_reach_arr[i])
+        (int(tr_r[i]), int(idx_t[i] - p.r_starts[tr_r[i]])): (float(p_reach_arr[i]), float(v_tch_arr[i]))
         for i in np.flatnonzero(has_sp_all).tolist()
-        if np.isfinite(p_reach_arr[i])
+        if np.isfinite(p_reach_arr[i]) and np.isfinite(v_tch_arr[i])
     }
     return {
         "players": players,

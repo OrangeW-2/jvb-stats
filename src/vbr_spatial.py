@@ -655,12 +655,12 @@ def attach_match_spatial_libero(
     sheets: dict[str, list[list[Any]]],
     match_to_sess_name: dict[int, str],
     rallies: list[dict],
-    lib_threat_p: dict[tuple[int, int], float] | None,
+    lib_threat_p: dict[tuple[int, int], tuple[float, float]] | None,
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
     tau: float = SP_LIB_TAU,
 ) -> None:
-    """Append `[scov_100, untch_w]` at `MATCH_GRADES` `[18, 19]` on snapped matches for Libero-graded rows."""
+    """Replace `row[9]` with combined touch+spatial score and append `[scov_100, untch_w, tq_100]` at `[18..20]` on snapped matches."""
     if not rallies or not match_to_sess_name:
         return
     sess_to_rallies: dict[str, list[tuple[int, dict]]] = {}
@@ -678,6 +678,8 @@ def attach_match_spatial_libero(
         p_sum: dict[tuple[int, str], float] = {}
         p_wt: dict[tuple[int, str], float] = {}
         p_unt: dict[tuple[int, str], float] = {}
+        p_save_pts: dict[tuple[int, str], float] = {}
+        p_drop_pts: dict[tuple[int, str], float] = {}
         unique_name_ident: dict[str, tuple[int, str]] = {}
         dup_names: set[str] = set()
         for row in rows:
@@ -719,9 +721,10 @@ def attach_match_spatial_libero(
                         t_key = nx.get("key")
                     else:
                         continue
-                p_est = tp_map.get((ri, j))
-                if p_est is None:
+                tp_val = tp_map.get((ri, j))
+                if tp_val is None:
                     continue
+                p_est, v_tch = float(tp_val[0]), float(tp_val[1])
                 info = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(touched == 0))
                 if info is None:
                     continue
@@ -731,8 +734,9 @@ def attach_match_spatial_libero(
                     # Credit saves strictly to the player who reached the ball (no free-rider credit for teammate rescues).
                     if t_key and not t_key.startswith("CPU::"):
                         ik = _ident(t_key)
-                        p_sum[ik] = p_sum.get(ik, 0.0) + (1.0 - float(p_est))
+                        p_sum[ik] = p_sum.get(ik, 0.0) + (1.0 - p_est)
                         p_wt[ik] = p_wt.get(ik, 0.0) + 1.0
+                        p_save_pts[ik] = p_save_pts.get(ik, 0.0) + (1.0 - p_est) * v_tch
                 else:
                     m0 = elig[0][2]
                     exps = [math.exp(-max(-20.0, min(20.0, (e[2] - m0) / tau))) for e in elig]
@@ -742,13 +746,19 @@ def attach_match_spatial_libero(
                             continue
                         wt = ev / s_ex
                         ik = _ident(kp)
-                        p_sum[ik] = p_sum.get(ik, 0.0) - wt * float(p_est)
+                        p_sum[ik] = p_sum.get(ik, 0.0) - wt * p_est
                         p_wt[ik] = p_wt.get(ik, 0.0) + wt
                         p_unt[ik] = p_unt.get(ik, 0.0) + wt
+                        p_drop_pts[ik] = p_drop_pts.get(ik, 0.0) + wt * p_est * v_tch
         if not has_any:
             continue
-        by_ident: dict[tuple[int, str], tuple[float | None, float | None]] = {
-            ik: (round(100.0 * p_sum[ik] / wt, 1), round(p_unt.get(ik, 0.0), 1))
+        by_ident: dict[tuple[int, str], tuple[float, float, float, float]] = {
+            ik: (
+                round(100.0 * p_sum[ik] / wt, 1),
+                round(p_unt.get(ik, 0.0), 1),
+                p_save_pts.get(ik, 0.0),
+                p_drop_pts.get(ik, 0.0),
+            )
             for ik, wt in p_wt.items() if wt >= 2.0
         }
         for row in rows:
@@ -756,7 +766,14 @@ def attach_match_spatial_libero(
             if len(row) > 10 and row[9] is not None:
                 val = by_ident.get((row[1], row[0]))
                 if val is not None:
-                    row.extend([val[0], val[1]])
+                    scov_100, unt_w, sv_pts, dr_pts = val
+                    tq_100 = float(row[9])
+                    n_tch = int(row[10])
+                    tot_wt = n_tch + unt_w
+                    if tot_wt > 0:
+                        comb_pts = (tq_100 / 100.0) * n_tch + sv_pts - dr_pts
+                        row[9] = round(100.0 * comb_pts / tot_wt, 1)
+                    row.extend([scov_100, unt_w, round(tq_100, 1)])
 
 
 def load_sidecar(path: pathlib.Path | None) -> dict[str, Any]:

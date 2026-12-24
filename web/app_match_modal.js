@@ -61,10 +61,11 @@
       const fmtLib = (v, n, r) => {
         if (v === null) return "-";
         const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined;
+        const hasTq = r.length > 20 && r[20] !== null && r[20] !== undefined;
         const scTip = hasSc
-          ? `Spatial coverage ${fmt(r[18], 1, true)} pts/100 (own saves vs est. ${fmt(r[19], 1)} untouched balls in your zone; no credit for teammate rescues)`
+          ? `Combined defense (touch qual + own saves vs untouched drops in your zone, no credit for teammate rescues). ${hasTq ? `Touches only: ${fmt(r[20], 1, true)} (${n}) · ` : ""}Coverage: ${fmt(r[18], 1, true)} · Est. untouched: ${fmt(r[19], 1)}`
           : "";
-        return `<span${scTip ? ` title="${esc(scTip)}"` : ""}>${fmt(v, 1, true)} <span class="muted">(${n})</span></span>${hasSc ? `<div class="muted" style="font-size:10px;line-height:1.15;">SC:${fmt(r[18], 1, true)} · u:${fmt(r[19], 1)}</div>` : ""}`;
+        return `<span${scTip ? ` title="${esc(scTip)}"` : ""}>${fmt(v, 1, true)} <span class="muted">(${n})</span></span>${hasSc ? `<div class="muted" style="font-size:10px;line-height:1.15;">${hasTq ? `T:${fmt(r[20], 1, true)} · ` : `SC:${fmt(r[18], 1, true)} · `}u:${fmt(r[19], 1)}</div>` : ""}`;
       };
       const fmtSet = (v, n, r) => {
         if (v === null) return "-";
@@ -79,7 +80,7 @@
         <h3 style="margin-bottom:8px;">player impact breakdown</h3>
         <div class="tbl-wrap" style="max-height:300px;">
           <table class="tabnum">
-            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th title="Per-touch pass quality delta (pts/100 touches). When court tracking is available, SC shows threat coverage factoring in nearby untouched balls (u) at contact.">Libero</th><th title="Total blocking EPA added in this match (block count)">Block</th></tr></thead>
+            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th title="Combined defense (touch quality + own saves vs untouched drops in your zone) on tracked matches; touch quality only on older matches without snapshots.">Libero</th><th title="Total blocking EPA added in this match (block count)">Block</th></tr></thead>
             <tbody>${sorted.map(r => {
               const nm = safeName(r[0], "");
               const isWin = r[2] === winSide;

@@ -451,6 +451,7 @@ def compute_libero_engine(
     save_arr = np.zeros(n_threats, dtype=np.float64)
     qual_arr = np.zeros(n_threats, dtype=np.float64)
     p_reach_arr = np.full(n_threats, np.nan, dtype=np.float64)
+    v_tch_arr = np.full(n_threats, np.nan, dtype=np.float64)
     cd_qual_arr = np.zeros(len(cover_digs), dtype=np.float64)
     sec_delta_arr = np.zeros(len(sec_events), dtype=np.float64)
     Xsp_all = np.asarray(tr_sp_l, dtype=np.float64) if n_threats else np.zeros((0, 8), dtype=np.float64)
@@ -594,7 +595,7 @@ def compute_libero_engine(
         else:
             vt_w, vt_b = None, 0.0
 
-        sc_va = qc_va = None
+        sc_va = qc_va = vt_th_arr = None
         if va_m.any():
             # Marginalize prior-touch cols (31:33) on untouched threats via training-fold touched mean.
             if vt_w is not None:
@@ -643,15 +644,17 @@ def compute_libero_engine(
             (si, v_sg_map[se["sg"]] - pkp_map.get((se["prev_kind"], se["phase"]), pk_map.get(se["prev_kind"], g_sec)))
             for si, se in sec_by_fold[fold]
         ]
-        return fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va
+        return fold, va_m, sc_va, qc_va, p_sp_va, vt_th_arr, cd_va_m, cd_q_va, sec_va
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
-        for _, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va in ex.map(_fit_lib_fold, range(5)):
+        for _, va_m, sc_va, qc_va, p_sp_va, vt_th_arr, cd_va_m, cd_q_va, sec_va in ex.map(_fit_lib_fold, range(5)):
             if sc_va is not None and qc_va is not None:
                 save_arr[va_m] = sc_va
                 qual_arr[va_m] = qc_va
                 res_arr[va_m] = sc_va + qc_va
                 p_reach_arr[va_m] = p_sp_va
+                if vt_th_arr is not None:
+                    v_tch_arr[va_m] = vt_th_arr
             if cd_q_va is not None:
                 cd_qual_arr[cd_va_m] = cd_q_va
             for si, dv in sec_va:
@@ -912,9 +915,9 @@ def compute_libero_engine(
         }
 
     threat_p_map = {
-        (int(tr_r_idx_l[i]), int(tr_tcidx_l[i])): float(p_reach_arr[i])
+        (int(tr_r_idx_l[i]), int(tr_tcidx_l[i])): (float(p_reach_arr[i]), float(v_tch_arr[i]))
         for i in np.flatnonzero(has_sp_all).tolist()
-        if np.isfinite(p_reach_arr[i])
+        if np.isfinite(p_reach_arr[i]) and np.isfinite(v_tch_arr[i])
     }
     return {
         "players": players,
