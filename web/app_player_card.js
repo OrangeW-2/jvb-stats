@@ -328,24 +328,20 @@
     });
   }
 
-  function renderSimplePbpPlayer(pbp) {
-    const key = pKey(pbp.name, pbp.id);
-    const skills = getSimpleSkillsByKey(key, -1);
-    const badges = getTop3RoleBadges(key);
-    const vpmRank = pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
-    syncPcSubtabsUi();
-
-    const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
-    const roleLbl = pcRoleSummaryLabel(sp, st, lb);
-    const ptsG = pcPtsPerGame(pbp);
-    const filtEl = document.getElementById("pc-filters");
-    if (filtEl) { filtEl.classList.add("hidden"); filtEl.innerHTML = ""; }
-
-    document.getElementById("pc-hero").innerHTML = `
-      ${VB_WATERMARK_SVG}
-      <div class="pc-banner-left">
+  function pcBannerLeftHtml(pl, pbp, isPbpOnly, headerActionsHtml) {
+    if (isPbpOnly) {
+      const key = pKey(pbp.name, pbp.id);
+      const badges = getTop3RoleBadges(key);
+      const vpmRank = pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
+      const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
+      const roleLbl = pcRoleSummaryLabel(sp, st, lb);
+      const ptsG = pcPtsPerGame(pbp);
+      return `<div class="pc-banner-left">
         <div class="pc-identity">
-          <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+          <div class="pc-banner-top-row">
+            <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+            ${headerActionsHtml || ""}
+          </div>
           <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
         </div>
         <div class="pc-banner-kpis">
@@ -354,8 +350,67 @@
           <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
           <div class="pc-bkpi"><b class="tabnum">${pbp.pbp_s || 1}</b><span>sessions</span></div>
         </div>
+      </div>`;
+    }
+    const key = pKey(pl.name, pl.id);
+    const partialPbp = isPartialPbp(pl, pbp);
+    const badges = partialPbp ? [] : getTop3RoleBadges(key);
+    const rankInfo = decodeOfficialRank(pl.official_rk);
+    const tlReady = pl.timeline !== null;
+    const rankedCount = tlReady ? pl.timeline.filter(g => g.ranked).length : 0;
+    const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
+    const st = ROLE_STORE.setter.byKey.get(key) || ROLE_STORE.setter.byMmr.get(pl.idx);
+    const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
+    const roleLbl = pcRoleSummaryLabel(sp, st, lb);
+    const ptsG = pcPtsPerGame(pbp);
+    const vpmRank = pbp && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
+    const isScoped = !headerActionsHtml && (state.pcOvScope !== "all" || state.pcModeFilter !== "all");
+    let scopedGames = tlReady ? pl.timeline : [];
+    if (tlReady && !headerActionsHtml && state.pcModeFilter !== "all") scopedGames = scopedGames.filter(g => g.mode === state.pcModeFilter);
+    if (tlReady && !headerActionsHtml && state.pcOvScope === "ranked") scopedGames = scopedGames.filter(g => g.ranked);
+    if (tlReady && !headerActionsHtml && state.pcOvScope === "recent") scopedGames = scopedGames.slice(-20);
+    const kpiW = tlReady && isScoped ? scopedGames.filter(g => g.won).length : pl.w;
+    const kpiL = tlReady && isScoped ? (scopedGames.length - kpiW) : pl.l;
+    const kpiGp = tlReady && isScoped ? scopedGames.length : pl.gp;
+    const kpiPct = kpiGp ? (100 * kpiW / kpiGp) : 0;
+    const gamesSub = rankedCount ? `${rankedCount} ranked` : "matches";
+    const metaParts = [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`];
+    if (roleLbl) metaParts.push(esc(roleLbl));
+    return `<div class="pc-banner-left">
+      <div class="pc-identity">
+        <div class="pc-banner-id">
+          ${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
+          <div style="min-width:0;flex:1;">
+            <div class="pc-banner-top-row">
+              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
+              ${headerActionsHtml || ""}
+            </div>
+            <div class="pc-tier-sub tabnum">${metaParts.filter(Boolean).join(" · ")}</div>
+          </div>
+        </div>
       </div>
-      <div id="pc-banner-chart" class="pc-chart-card"></div>`;
+      ${tlReady ? pcFormDotsHtml(pl) : ""}
+      <div class="pc-banner-kpis">
+        <div class="pc-bkpi"><b class="tabnum ${kpiPct >= 50 ? "pos" : "neg"}">${kpiPct.toFixed(1)}%</b><span class="tabnum">${kpiW}W - ${kpiL}L</span></div>
+        ${pbp && pbp.qualified
+          ? `<div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.vpm, 1, true)}</b><span class="tabnum">impact${vpmRank ? ` (#${vpmRank})` : ""}</span></div>`
+          : `<div class="pc-bkpi"><b class="tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</b><span>rating</span></div>`}
+        <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
+        <div class="pc-bkpi"><b class="tabnum">${kpiGp}</b><span class="tabnum">${isScoped ? `of ${pl.gp}` : gamesSub}</span></div>
+      </div>
+    </div>`;
+  }
+
+  function renderSimplePbpPlayer(pbp) {
+    const key = pKey(pbp.name, pbp.id);
+    const skills = getSimpleSkillsByKey(key, -1);
+    syncPcSubtabsUi();
+
+    const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
+    const filtEl = document.getElementById("pc-filters");
+    if (filtEl) { filtEl.classList.add("hidden"); filtEl.innerHTML = ""; }
+
+    document.getElementById("pc-hero").innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(null, pbp, true, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
     const bodyEl = document.getElementById("pc-body");
@@ -457,44 +512,13 @@
       }
     }
 
-    const vpmRank = pbp && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
     const isScoped = state.pcOvScope !== "all" || state.pcModeFilter !== "all";
     let scopedGames = tlReady ? pl.timeline : [];
     if (tlReady && state.pcModeFilter !== "all") scopedGames = scopedGames.filter(g => g.mode === state.pcModeFilter);
     if (tlReady && state.pcOvScope === "ranked") scopedGames = scopedGames.filter(g => g.ranked);
     if (tlReady && state.pcOvScope === "recent") scopedGames = scopedGames.slice(-20);
 
-    const kpiW = tlReady && isScoped ? scopedGames.filter(g => g.won).length : pl.w;
-    const kpiL = tlReady && isScoped ? (scopedGames.length - kpiW) : pl.l;
-    const kpiGp = tlReady && isScoped ? scopedGames.length : pl.gp;
-    const kpiPct = kpiGp ? (100 * kpiW / kpiGp) : 0;
-    const bestSub = rankedCount ? `${rankedCount} rk · ${pl.longest_win}W` : `${pl.longest_win}W best`;
-    const metaParts = [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`];
-    if (roleLbl) metaParts.push(esc(roleLbl));
-
-    document.getElementById("pc-hero").innerHTML = `
-      ${VB_WATERMARK_SVG}
-      <div class="pc-banner-left">
-        <div class="pc-identity">
-          <div class="pc-banner-id">
-            ${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
-            <div style="min-width:0;">
-              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
-              <div class="pc-tier-sub tabnum">${metaParts.filter(Boolean).join(" · ")}</div>
-            </div>
-          </div>
-        </div>
-        ${tlReady ? pcFormDotsHtml(pl) : ""}
-        <div class="pc-banner-kpis">
-          <div class="pc-bkpi"><b class="tabnum ${kpiPct >= 50 ? "pos" : "neg"}">${kpiPct.toFixed(1)}%</b><span class="tabnum">${kpiW}W - ${kpiL}L</span></div>
-          ${pbp && pbp.qualified
-            ? `<div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.vpm, 1, true)}</b><span class="tabnum">impact${vpmRank ? ` (#${vpmRank})` : ""}</span></div>`
-            : `<div class="pc-bkpi"><b class="tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</b><span>rating</span></div>`}
-          <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
-          <div class="pc-bkpi"><b class="tabnum">${kpiGp}</b><span class="tabnum">${isScoped ? `of ${pl.gp}` : bestSub}</span></div>
-        </div>
-      </div>
-      <div id="pc-banner-chart" class="pc-chart-card"></div>`;
+    document.getElementById("pc-hero").innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(pl, pbp, false, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(pl, pbp, false);
     const bodyEl = document.getElementById("pc-body");

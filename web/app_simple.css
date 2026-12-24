@@ -513,6 +513,7 @@
     }
     .pc-banner-left { display: flex; flex-direction: column; gap: 10px; min-width: 0; position: relative; z-index: 1; }
     .pc-banner-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .pc-banner-top-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
     .pc-banner-mmr { color: var(--accent); font-weight: 800; }
     .pc-identity { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .pc-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -556,7 +557,23 @@
     .pc-chart-delta.pos { color: var(--pos); }
     .pc-chart-delta.neg { color: var(--neg); }
     .pc-chart-sub { font-size: 0.72rem; font-weight: 600; color: var(--ink-muted); }
-    .pc-spark-svg { width: 100%; height: 68px; display: block; overflow: visible; }
+    .pc-spark-wrap { position: relative; height: 68px; width: 100%; }
+    .pc-spark-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+    .pc-spark-end-dot {
+      position: absolute; right: -4px; width: 8px; height: 8px; border-radius: 9999px;
+      background: var(--brand-yellow); transform: translateY(-50%); pointer-events: none;
+      box-shadow: 0 0 0 2px var(--surface-subtle);
+    }
+    .pc-spark-end-lbl {
+      position: absolute; right: 2px; font-family: var(--font-display); font-size: 0.72rem; font-weight: 700;
+      color: var(--brand-yellow); line-height: 1; pointer-events: none;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+    }
+    [data-theme="light"] .pc-spark-end-lbl { color: #b45309; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85); }
+    .pc-spark-min-lbl {
+      position: absolute; left: 2px; bottom: 0; font-size: 0.68rem; font-weight: 700;
+      color: var(--ink-muted); line-height: 1; pointer-events: none; opacity: 0.82;
+    }
     .pc-chart-empty { font-size: 0.78rem; padding: 18px 0; text-align: center; }
 
     /* Sub-Navigation & Unified Filter Bar */
@@ -820,34 +837,11 @@
     }
     [data-theme="dark"] .pin-btn.is-pinned { background: rgba(234, 179, 8, 0.18); border-color: rgba(250, 204, 21, 0.5); }
 
-    .s-pin-card { display: flex; flex-direction: column; gap: 12px; border-color: rgba(234, 179, 8, 0.45); }
-    .s-pin-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
-    .s-pin-ident { display: flex; align-items: center; gap: 11px; min-width: 0; }
-    .s-pin-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: var(--font-display); font-size: 1.02rem; }
-    .s-pin-sub { font-size: var(--text-sm); }
-    .s-pin-actions { display: flex; align-items: center; gap: 8px; }
+    .s-pin-card { border-color: rgba(234, 179, 8, 0.45); }
+    .s-pin-card .s-pin-stale, .s-pin-card .s-pin-missing { grid-column: 1 / -1; position: relative; z-index: 1; }
+    .s-pin-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
-    .mv-strip.is-compact { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line-subtle); }
-    .mv-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-    .mv-title { font-family: var(--font-display); font-weight: 700; font-size: 0.92rem; color: var(--ink); }
     .mv-wins .mv-win-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-    .mv-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-    .mv-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-    .mv-chip {
-      display: inline-flex; flex-direction: column; gap: 1px;
-      padding: 6px 10px; border-radius: 10px;
-      background: var(--surface-subtle); border: 1px solid var(--line-subtle);
-      min-width: 78px;
-    }
-    .mv-chip-lbl { font-size: 0.7rem; color: var(--ink-muted); font-weight: 600; }
-    .mv-chip-val { font-family: var(--font-display); font-size: 0.95rem; font-weight: 700; line-height: 1.15; }
-    .mv-chip-sub { font-size: 0.72rem; color: var(--ink-muted); }
-    .mv-chip.is-pos .mv-chip-val { color: var(--pos); }
-    .mv-chip.is-neg .mv-chip-val { color: var(--neg); }
-    .mv-chip.is-flat .mv-chip-val { color: var(--ink-muted); }
-    .mv-chip.is-neutral .mv-chip-val { color: var(--ink); }
-    .mv-note { font-size: var(--text-sm); }
     @media (max-width: 640px) {
       .nav-pin-btn { max-width: 112px; }
-      .mv-chip { min-width: 70px; padding: 5px 8px; }
     }

@@ -188,70 +188,6 @@
     return `${Math.round(diff / 86400)}d ago`;
   }
 
-  function _deltaChipHtml(lbl, valTxt, cls, subTxt) {
-    return `<div class="mv-chip ${cls}"><span class="mv-chip-lbl">${esc(lbl)}</span><span class="mv-chip-val tabnum">${esc(valTxt)}</span>${subTxt ? `<span class="mv-chip-sub tabnum">${esc(subTxt)}</span>` : ""}</div>`;
-  }
-
-  function _buildMoveChips(curRow, baseArr) {
-    // baseArr: [ts, rank, bt, elo, gp, w, l, vpm?, veff?, ral?, rapm?, pr?]
-    const chips = [];
-    const hasMmr = curRow[0] !== null && baseArr[1] !== null && baseArr[1] !== undefined;
-    const hasPbp = curRow.length >= 11 && baseArr.length >= 12 && curRow[6] !== null && baseArr[7] !== null && baseArr[7] !== undefined;
-
-    if (hasMmr) {
-      const dRank = baseArr[1] - curRow[0]; // positive = moved up leaderboard
-      chips.push(_deltaChipHtml(
-        "rank",
-        dRank === 0 ? "0" : (dRank > 0 ? `↑${dRank}` : `↓${Math.abs(dRank)}`),
-        dRank > 0 ? "is-pos" : (dRank < 0 ? "is-neg" : "is-flat"),
-        `#${baseArr[1]} → #${curRow[0]}`
-      ));
-      const dBt = curRow[1] - baseArr[2];
-      chips.push(_deltaChipHtml(
-        "mmr",
-        fmt(dBt, 1, true),
-        dBt > 0.05 ? "is-pos" : (dBt < -0.05 ? "is-neg" : "is-flat"),
-        `${Math.round(baseArr[2])} → ${Math.round(curRow[1])}`
-      ));
-      const dElo = curRow[2] - baseArr[3];
-      chips.push(_deltaChipHtml(
-        "elo",
-        fmt(dElo, 1, true),
-        dElo > 0.05 ? "is-pos" : (dElo < -0.05 ? "is-neg" : "is-flat"),
-        `${Math.round(baseArr[3])} → ${Math.round(curRow[2])}`
-      ));
-    }
-
-    if (hasPbp) {
-      const dVpm = curRow[6] - baseArr[7];
-      chips.push(_deltaChipHtml(
-        "vpm",
-        fmt(dVpm, 2, true),
-        dVpm > 0.005 ? "is-pos" : (dVpm < -0.005 ? "is-neg" : "is-flat"),
-        `${fmt(baseArr[7], 1, true)} → ${fmt(curRow[6], 1, true)}`
-      ));
-      if (!hasMmr && curRow[10] !== null && baseArr[11] !== null && baseArr[11] !== undefined) {
-        const dPr = baseArr[11] - curRow[10];
-        chips.push(_deltaChipHtml(
-          "vpm rank",
-          dPr === 0 ? "0" : (dPr > 0 ? `↑${dPr}` : `↓${Math.abs(dPr)}`),
-          dPr > 0 ? "is-pos" : (dPr < 0 ? "is-neg" : "is-flat"),
-          `#${baseArr[11]} → #${curRow[10]}`
-        ));
-      }
-    }
-
-    const dGp = hasMmr ? (curRow[3] - baseArr[4]) : null;
-    const dRal = hasPbp ? (curRow[8] - baseArr[9]) : null;
-    const volParts = [];
-    if (dGp !== null) volParts.push(`${dGp >= 0 ? "+" : ""}${dGp}g`);
-    if (dRal !== null) volParts.push(`${dRal >= 0 ? "+" : ""}${dRal}r`);
-    const volVal = volParts.length ? volParts.join(" · ") : "—";
-    const volSub = (dGp === 0 && (dRal === null || dRal === 0)) ? "model shift" : "new play";
-    chips.push(_deltaChipHtml("activity", volVal, "is-neutral", volSub));
-    return chips.join("");
-  }
-
   function _pickInitialMoveWin(baselines) {
     if (baselines[_selectedMoveWin]) return _selectedMoveWin;
     if (baselines["24h"]) return "24h";
@@ -259,33 +195,6 @@
       if (baselines[w.id]) return w.id;
     }
     return "prev";
-  }
-
-  function _renderMoveStripHtml(res, onWinIdPrefix, compact) {
-    const { nowTs, curRow, baselines } = res;
-    const activeWin = _pickInitialMoveWin(baselines);
-    _selectedMoveWin = activeWin;
-    const winTabs = MOVE_WINDOWS.map(w => {
-      const avail = !!baselines[w.id];
-      const active = w.id === activeWin;
-      return `<button type="button" class="seg-btn mv-win-btn${active ? " is-active" : ""}" data-mv-win="${w.id}" data-mv-scope="${onWinIdPrefix}" aria-pressed="${active}" ${avail ? "" : "disabled"}>${esc(w.lbl)}</button>`;
-    }).join("");
-    const base = baselines[activeWin] || null;
-    const metaNote = base
-      ? `vs ${_fmtRelAge(nowTs, base[0])}`
-      : "Tracking started — deltas appear after the next data update.";
-    const chipsHtml = base
-      ? _buildMoveChips(curRow, base)
-      : "";
-    return `
-      <div class="mv-head">
-        <span class="mv-title">${compact ? "movement" : "movement tracker"}</span>
-        <div class="seg-control mv-wins" role="group" aria-label="Movement window">${winTabs}</div>
-      </div>
-      <div class="mv-body">
-        ${chipsHtml ? `<div class="mv-chips">${chipsHtml}</div>` : ""}
-        <span class="mv-note muted tabnum">${esc(metaNote)}</span>
-      </div>`;
   }
 
   function _bindMoveWinButtons(container, rerender) {
@@ -354,7 +263,7 @@
     el.classList.remove("hidden");
     if (res.missing) {
       el.innerHTML = `
-        <div class="between" style="flex-wrap:wrap;gap:10px;">
+        <div class="between s-pin-missing" style="flex-wrap:wrap;gap:10px;">
           <span class="muted">Pinned profile <strong>${esc(res.raw)}</strong> was not found in the current dataset (display name may have changed).</span>
           <button type="button" class="btn btn-sm" id="s-pin-clear-missing">unpin</button>
         </div>`;
@@ -365,28 +274,11 @@
     recordLocalPinSnapshot(res);
     const target = res.isPbpOnly ? res.pbp : res.pl;
     const ready = !IS_SPLIT_DATA || (res.isPbpOnly ? _pbpHistLoaded : (res.pl && res.pl.timeline !== null));
-    const headlineSub = res.isPbpOnly
-      ? `${fmt(res.pbp.vpm, 1, true)} VPM · ${res.pbp.rallies.toLocaleString()} rallies`
-      : `#${res.pl.rank} of ${mmrPlayers.length} · ${Math.round(res.pl.bt_mmr).toLocaleString()} mmr · ${res.pl.gp}g`;
     const histRes = ready ? _resolveBaselines(res.pl, res.pbp, res.isPbpOnly) : null;
+    const actionsHtml = `<div class="s-pin-actions"><button type="button" class="btn btn-sm btn-primary" id="s-pin-open">open card</button><button type="button" class="btn btn-sm" id="s-pin-unpin">unpin</button></div>`;
+    const staleHtml = _staleUploadNoteHtml(target);
 
-    el.innerHTML = `
-      <div class="s-pin-top">
-        <div class="s-pin-ident">
-          <div>
-            <div class="s-pin-name-row"><span class="pin-star" aria-hidden="true">★</span><strong>${esc(target.name)}</strong><span class="muted tabnum">${esc(target.id)}</span></div>
-            <div class="muted tabnum s-pin-sub">${esc(headlineSub)}</div>
-          </div>
-        </div>
-        <div class="s-pin-actions">
-          <button type="button" class="btn btn-sm btn-primary" id="s-pin-open">open card</button>
-          <button type="button" class="btn btn-sm" id="s-pin-unpin">unpin</button>
-        </div>
-      </div>
-      <div class="mv-strip is-compact">
-        ${histRes ? _renderMoveStripHtml(histRes, "home", true) : `<span class="muted">Loading movement history...</span>`}
-      </div>
-      ${_staleUploadNoteHtml(target)}`;
+    el.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(res.pl, res.pbp, res.isPbpOnly, actionsHtml)}<div class="pc-chart-card">${histRes ? _renderBannerTrackerHtml(histRes, res.pl, res.pbp, res.isPbpOnly) : `<div class="pc-chart-empty muted">Loading history...</div>`}</div>${staleHtml}`;
 
     const openBtn = document.getElementById("s-pin-open");
     if (openBtn) openBtn.addEventListener("click", () => {
@@ -414,25 +306,26 @@
     const vals = valid.map(p => p.v);
     const minV = Math.min(...vals), maxV = Math.max(...vals);
     const span = Math.max(1, maxV - minV);
-    const W = 300, H = 64, padTop = 14, padBot = 8, innerH = H - padTop - padBot;
-    const xy = valid.map((p, i) => [
-      (i / (valid.length - 1)) * W,
-      padTop + (1 - (p.v - minV) / span) * innerH
-    ]);
+    const W = 300, H = 64, padTop = 8, padBot = 8, innerH = H - padTop - padBot;
+    const toY = v => padTop + (1 - (v - minV) / span) * innerH;
+    const xy = valid.map((p, i) => [(i / (valid.length - 1)) * W, toY(p.v)]);
     const pathD = xy.map((c, i) => `${i === 0 ? "M" : "L"}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(" ");
     const areaD = `${pathD} L${W},${H} L0,${H} Z`;
-    const last = xy[xy.length - 1];
-    const baseY = (padTop + innerH * 0.62).toFixed(1);
+    const lastYpct = Math.max(6, Math.min(92, (xy[xy.length - 1][1] / H) * 100));
+    const baseY = toY(valid[0].v).toFixed(1);
     const gid = lineColor === "var(--neg)" ? "pc-spark-neg" : (lineColor === "var(--accent)" ? "pc-spark-acc" : "pc-spark-pos");
-    return `<svg class="pc-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-      <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${lineColor}" stop-opacity="0.30"/><stop offset="100%" stop-color="${lineColor}" stop-opacity="0"/></linearGradient></defs>
-      <line x1="0" y1="${baseY}" x2="${W}" y2="${baseY}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
-      ${floorLbl ? `<text x="2" y="${Math.max(10, Number(baseY) - 4)}" fill="var(--ink-muted)" font-size="8.5" font-weight="700" opacity="0.75">${esc(floorLbl)}</text>` : ""}
-      <path d="${areaD}" fill="url(#${gid})"/>
-      <path d="${pathD}" fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.4" fill="var(--brand-yellow)"/>
-      ${endLbl ? `<text x="${(W - 2).toFixed(1)}" y="${Math.max(10, last[1] - 5).toFixed(1)}" text-anchor="end" fill="var(--brand-yellow)" font-size="9" font-weight="800">${esc(endLbl)}</text>` : ""}
-    </svg>`;
+    const endAbove = lastYpct > 26;
+    return `<div class="pc-spark-wrap">
+      <svg class="pc-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${lineColor}" stop-opacity="0.30"/><stop offset="100%" stop-color="${lineColor}" stop-opacity="0"/></linearGradient></defs>
+        <line x1="0" y1="${baseY}" x2="${W}" y2="${baseY}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+        <path d="${areaD}" fill="url(#${gid})"/>
+        <path d="${pathD}" fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <span class="pc-spark-end-dot" style="top:${lastYpct.toFixed(1)}%;" aria-hidden="true"></span>
+      ${endLbl ? `<span class="pc-spark-end-lbl tabnum" style="top:${lastYpct.toFixed(1)}%;transform:translateY(${endAbove ? "-135%" : "45%"});">${esc(endLbl)}</span>` : ""}
+      ${floorLbl ? `<span class="pc-spark-min-lbl tabnum">low ${esc(floorLbl)}</span>` : ""}
+    </div>`;
   }
 
   function _pickTrackerSeries(histRes, activeWin, pl, pbp, isPbpOnly) {
@@ -480,9 +373,10 @@
     const hasPbp = curRow.length >= 11 && base && base.length >= 12 && curRow[6] !== null && base[7] !== null && base[7] !== undefined;
     const ser = _pickTrackerSeries(histRes, activeWin, pl, pbp, isPbpOnly);
 
-    let deltaTxt = "", deltaCls = "muted", subTxt = "vs previous update";
+    let deltaTxt = "", deltaCls = "muted", subTxt = "vs previous update", subTip = "";
     if (base) {
       const age = _fmtRelAge(nowTs, base[0]);
+      subTip = `Compared against snapshot from ${age}`;
       if (hasMmr) {
         const dBt = curRow[1] - base[2];
         const dRk = base[1] - curRow[0];
@@ -490,13 +384,13 @@
         deltaTxt = fmt(dBt, 1, true);
         deltaCls = dBt > 0.05 ? "pos" : (dBt < -0.05 ? "neg" : "muted");
         const rkTxt = dRk === 0 ? "Rank 0" : (dRk > 0 ? `Rank ↑${dRk}` : `Rank ↓${Math.abs(dRk)}`);
-        subTxt = `${rkTxt} · ${dGp >= 0 ? "+" : ""}${dGp}g vs ${age}`;
+        subTxt = `${rkTxt} · ${plur(dGp, "game")}`;
       } else if (hasPbp) {
         const dVpm = curRow[6] - base[7];
         deltaTxt = fmt(dVpm, 1, true);
         deltaCls = dVpm > 0.05 ? "pos" : (dVpm < -0.05 ? "neg" : "muted");
         const dRal = curRow[8] - base[9];
-        subTxt = `${dRal >= 0 ? "+" : ""}${dRal}R vs ${age}`;
+        subTxt = `${dRal >= 0 ? "+" : ""}${dRal}R`;
       }
     } else if (ser.pts.length >= 2) {
       const d = ser.pts[ser.pts.length - 1].v - ser.pts[0].v;
@@ -519,7 +413,7 @@
       <div class="pc-chart-top">
         <div class="pc-chart-meta">
           <div class="pc-chart-headline"><span class="pc-chart-lbl">${esc(headTitle)}</span>${deltaTxt ? `<span class="pc-chart-delta tabnum ${deltaCls}">${esc(deltaTxt)}</span>` : ""}</div>
-          <span class="pc-chart-sub tabnum">${esc(subTxt)}</span>
+          <span class="pc-chart-sub tabnum"${subTip ? ` title="${esc(subTip)}"` : ""}>${esc(subTxt)}</span>
         </div>
         <div class="seg-control mv-wins" role="group" aria-label="Rating window">${winBtns}</div>
       </div>

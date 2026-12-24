@@ -2,7 +2,7 @@
 
 ## 2026-12-24 — Cleaner Player Card & Role Icons
 
-- **Redesigned Player Card banner:** Rating movement, a 24h to 30d trend graph, your last 10 results, win rate, overall impact, points per game, and match count now sit together in one header instead of a separate movement bar. Short player ID codes only appear when two players share the same name.
+- **Redesigned Player Card & Home pinned banner:** Rating movement, a 24h to 30d trend graph, your last 10 results, win rate, overall impact, points per game, and match count now sit together in one header on both your Player Card and your pinned Home banner instead of separate movement bars. Short player ID codes only appear when two players share the same name.
 - **Unified match filters:** Switching between All, Ranked, Last 20, 4v4, and 5v5 now updates the banner record and match history together from one control bar.
 - **Scannable match history:** Each match row now shows your role icon, `WIN`/`LOSS` with the score, a centered impact bar with the game score underneath, and your rating change with a short date. Stage names, full touch counts, and teammate rosters stay one click away inside each expanded row and full match recap.
 - **Visual role cards beside the pentagon:** Replaced the four dense stat boxes with clean visual cards for **Offense** (kill/live/error bar, Kill-Err, and Block EPA), **Setting** (assist conversion, clean sets, and pure set vs 2T attack split), and **Libero** (Receives and Digs compared to an average defender), while keeping the 5-role pentagon radar above them with a dashed average ring.
