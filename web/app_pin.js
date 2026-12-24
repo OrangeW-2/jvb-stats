@@ -408,6 +408,124 @@
     }
   }
 
+  function _buildTrackerSparkSvg(points, lineColor, endLbl, floorLbl) {
+    const valid = points.filter(p => Number.isFinite(p.v));
+    if (valid.length < 2) return "";
+    const vals = valid.map(p => p.v);
+    const minV = Math.min(...vals), maxV = Math.max(...vals);
+    const span = Math.max(1, maxV - minV);
+    const W = 300, H = 64, padTop = 14, padBot = 8, innerH = H - padTop - padBot;
+    const xy = valid.map((p, i) => [
+      (i / (valid.length - 1)) * W,
+      padTop + (1 - (p.v - minV) / span) * innerH
+    ]);
+    const pathD = xy.map((c, i) => `${i === 0 ? "M" : "L"}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(" ");
+    const areaD = `${pathD} L${W},${H} L0,${H} Z`;
+    const last = xy[xy.length - 1];
+    const baseY = (padTop + innerH * 0.62).toFixed(1);
+    const gid = lineColor === "var(--neg)" ? "pc-spark-neg" : (lineColor === "var(--accent)" ? "pc-spark-acc" : "pc-spark-pos");
+    return `<svg class="pc-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${lineColor}" stop-opacity="0.30"/><stop offset="100%" stop-color="${lineColor}" stop-opacity="0"/></linearGradient></defs>
+      <line x1="0" y1="${baseY}" x2="${W}" y2="${baseY}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
+      ${floorLbl ? `<text x="2" y="${Math.max(10, Number(baseY) - 4)}" fill="var(--ink-muted)" font-size="8.5" font-weight="700" opacity="0.75">${esc(floorLbl)}</text>` : ""}
+      <path d="${areaD}" fill="url(#${gid})"/>
+      <path d="${pathD}" fill="none" stroke="${lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.4" fill="var(--brand-yellow)"/>
+      ${endLbl ? `<text x="${(W - 2).toFixed(1)}" y="${Math.max(10, last[1] - 5).toFixed(1)}" text-anchor="end" fill="var(--brand-yellow)" font-size="9" font-weight="800">${esc(endLbl)}</text>` : ""}
+    </svg>`;
+  }
+
+  function _pickTrackerSeries(histRes, activeWin, pl, pbp, isPbpOnly) {
+    const serverHist = isPbpOnly ? (pbp ? pbp._hist : null) : (pl ? pl._hist : null);
+    const rawS = serverHist && Array.isArray(serverHist.s) ? serverHist.s : [];
+    const nowTs = histRes.nowTs;
+    const winDef = MOVE_WINDOWS.find(w => w.id === activeWin) || MOVE_WINDOWS[1];
+    const cutoff = (activeWin !== "prev" && winDef.targetS > 0) ? (nowTs - winDef.targetS * 1.15) : 0;
+    const isVpm = isPbpOnly || !pl;
+    const full = rawS.reduce((acc, r) => {
+      const rawV = isVpm ? r[3] : r[2];
+      const ts = Number(r[0]);
+      if (rawV !== null && rawV !== undefined && Number.isFinite(ts) && Number.isFinite(Number(rawV))) {
+        acc.push({ ts, v: Number(rawV) });
+      }
+      return acc;
+    }, []);
+    if (full.length >= 2) {
+      const sliced = cutoff > 0 ? full.filter(p => p.ts >= cutoff) : full;
+      const pts = sliced.length >= 2 ? sliced : full;
+      const curVal = isVpm ? (pbp ? pbp.vpm : null) : (pl ? pl.bt_mmr : null);
+      if (Number.isFinite(curVal) && pts[pts.length - 1].ts < nowTs - 60) pts.push({ ts: nowTs, v: curVal });
+      return { pts, label: isVpm ? "vpm" : "rating", fmtVal: v => isVpm ? fmt(v, 1, true) : Math.round(v).toLocaleString(), isFallback: false };
+    }
+    if (pl && Array.isArray(pl.timeline) && pl.timeline.length >= 2) {
+      const slice = activeWin === "24h" ? pl.timeline.slice(-15) : (activeWin === "7d" ? pl.timeline.slice(-25) : pl.timeline.slice(-40));
+      const pts = slice.map(g => ({ ts: Number(g.ts || 0), v: Number(g.elo) })).filter(p => Number.isFinite(p.v));
+      if (pts.length >= 2) return { pts, label: "elo (recent)", fmtVal: v => Math.round(v).toLocaleString(), isFallback: true };
+    }
+    return { pts: [], label: isVpm ? "vpm" : "rating", fmtVal: v => String(Math.round(v)), isFallback: false };
+  }
+
+  function _renderBannerTrackerHtml(histRes, pl, pbp, isPbpOnly) {
+    const { nowTs, curRow, baselines } = histRes;
+    const activeWin = _pickInitialMoveWin(baselines);
+    _selectedMoveWin = activeWin;
+    const timedWins = MOVE_WINDOWS.filter(w => w.id !== "prev");
+    const winBtns = timedWins.map(w => {
+      const avail = !!baselines[w.id];
+      const active = w.id === activeWin;
+      return `<button type="button" class="seg-btn mv-win-btn${active ? " is-active" : ""}" data-mv-win="${w.id}" data-mv-scope="card" aria-pressed="${active}" ${avail ? "" : "disabled"}>${esc(w.lbl)}</button>`;
+    }).join("");
+    const base = baselines[activeWin] || null;
+    const hasMmr = curRow[0] !== null && base && base[1] !== null && base[1] !== undefined;
+    const hasPbp = curRow.length >= 11 && base && base.length >= 12 && curRow[6] !== null && base[7] !== null && base[7] !== undefined;
+    const ser = _pickTrackerSeries(histRes, activeWin, pl, pbp, isPbpOnly);
+
+    let deltaTxt = "", deltaCls = "muted", subTxt = "vs previous update";
+    if (base) {
+      const age = _fmtRelAge(nowTs, base[0]);
+      if (hasMmr) {
+        const dBt = curRow[1] - base[2];
+        const dRk = base[1] - curRow[0];
+        const dGp = curRow[3] - base[4];
+        deltaTxt = fmt(dBt, 1, true);
+        deltaCls = dBt > 0.05 ? "pos" : (dBt < -0.05 ? "neg" : "muted");
+        const rkTxt = dRk === 0 ? "Rank 0" : (dRk > 0 ? `Rank ↑${dRk}` : `Rank ↓${Math.abs(dRk)}`);
+        subTxt = `${rkTxt} · ${dGp >= 0 ? "+" : ""}${dGp}g vs ${age}`;
+      } else if (hasPbp) {
+        const dVpm = curRow[6] - base[7];
+        deltaTxt = fmt(dVpm, 1, true);
+        deltaCls = dVpm > 0.05 ? "pos" : (dVpm < -0.05 ? "neg" : "muted");
+        const dRal = curRow[8] - base[9];
+        subTxt = `${dRal >= 0 ? "+" : ""}${dRal}R vs ${age}`;
+      }
+    } else if (ser.pts.length >= 2) {
+      const d = ser.pts[ser.pts.length - 1].v - ser.pts[0].v;
+      deltaTxt = fmt(d, ser.label === "vpm" ? 1 : 0, true);
+      deltaCls = d > 0.05 ? "pos" : (d < -0.05 ? "neg" : "muted");
+      subTxt = `${ser.pts.length} games`;
+    } else {
+      subTxt = "Tracking started";
+    }
+
+    const lineColor = deltaCls === "neg" ? "var(--neg)" : (deltaCls === "muted" ? "var(--accent)" : "var(--pos)");
+    const endVal = ser.pts.length >= 2 ? ser.fmtVal(ser.pts[ser.pts.length - 1].v) : "";
+    const minVal = ser.pts.length >= 2 ? ser.fmtVal(Math.min(...ser.pts.map(p => p.v))) : "";
+    const svgHtml = ser.pts.length >= 2
+      ? _buildTrackerSparkSvg(ser.pts, lineColor, endVal, minVal)
+      : `<div class="pc-chart-empty muted">Deltas appear after the next update.</div>`;
+    const headTitle = (base || !ser.isFallback) ? ser.label : "recent elo";
+
+    return `
+      <div class="pc-chart-top">
+        <div class="pc-chart-meta">
+          <div class="pc-chart-headline"><span class="pc-chart-lbl">${esc(headTitle)}</span>${deltaTxt ? `<span class="pc-chart-delta tabnum ${deltaCls}">${esc(deltaTxt)}</span>` : ""}</div>
+          <span class="pc-chart-sub tabnum">${esc(subTxt)}</span>
+        </div>
+        <div class="seg-control mv-wins" role="group" aria-label="Rating window">${winBtns}</div>
+      </div>
+      ${svgHtml}`;
+  }
+
   function renderPlayerPinAndMovement(pl, pbp, isPbpOnly) {
     const target = isPbpOnly ? pbp : pl;
     const pinBtn = document.getElementById("pc-pin-btn");
@@ -430,15 +548,14 @@
       };
     }
 
-    const mvEl = document.getElementById("pc-movement");
-    if (!mvEl || !target) return;
+    const chartEl = document.getElementById("pc-banner-chart");
+    if (!chartEl || !target) return;
     if (isPlayerPinned(target)) {
       recordLocalPinSnapshot({ raw: getPinnedParam(), mmrIdx: pl ? pl.idx : -1, pbpIdx: pbp ? pbp.idx : -1, pl, pbp, isPbpOnly });
     }
     const ready = !IS_SPLIT_DATA || (isPbpOnly ? _pbpHistLoaded : (pl && pl.timeline !== null));
     if (!ready) {
-      mvEl.classList.remove("hidden");
-      mvEl.innerHTML = `<span class="muted">Loading movement history...</span>`;
+      chartEl.innerHTML = `<div class="pc-chart-empty muted">Loading history...</div>`;
       if (isPbpOnly) {
         ensurePbpHistory().then(() => {
           if (state.viewMode === "simple" && state.simpleTab === "player" && state.simplePbpOnlyIdx === pbp.idx) {
@@ -450,16 +567,8 @@
     }
 
     const histRes = _resolveBaselines(pl, pbp, isPbpOnly);
-    const hasAnyWindow = MOVE_WINDOWS.some(w => !!histRes.baselines[w.id]);
-    const pinned = isPlayerPinned(target);
-    if (!hasAnyWindow && !pinned && !histRes.hasServerHist) {
-      mvEl.classList.add("hidden");
-      mvEl.innerHTML = "";
-      return;
-    }
-    mvEl.classList.remove("hidden");
-    mvEl.innerHTML = _renderMoveStripHtml(histRes, "card", false);
-    _bindMoveWinButtons(mvEl, () => renderPlayerPinAndMovement(pl, pbp, isPbpOnly));
+    chartEl.innerHTML = _renderBannerTrackerHtml(histRes, pl, pbp, isPbpOnly);
+    _bindMoveWinButtons(chartEl, () => renderPlayerPinAndMovement(pl, pbp, isPbpOnly));
   }
 
   renderPinNavButton();

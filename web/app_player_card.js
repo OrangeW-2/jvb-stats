@@ -1,7 +1,72 @@
   // STATLOCKER-INSPIRED GAME-STYLED PLAYER CARD MODULE
 
-  const PC_PAGE_SIZE = 10;
+  const PC_PAGE_SIZE = 8;
+  const PC_IMPACT_SCALE = 3.5;
+  const PC_BLK_EPA_SCALE = 1.5;
+  const PC_SR_EFF_SCALE = 4.0;
+  const PC_DIG_EFF_SCALE = 4.5;
+  const PC_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const _matchGradeErr = new Map();
+  const _pcMmrDups = dupNameSet(mmrPlayers);
+  const _pcPbpDups = dupNameSet(players);
+
+  function pcFmtDate(ts) {
+    if (!ts || ts.length < 10) return "";
+    const m = Number(ts.slice(5, 7)), d = Number(ts.slice(8, 10));
+    return (m >= 1 && m <= 12 && d >= 1 && d <= 31) ? `${PC_MONTHS[m - 1]} ${d}` : ts.slice(5, 10);
+  }
+
+  function pcPtsPerGame(pbp) {
+    if (!pbp || !pbp.box_r || pbp.box_m < 3 || !pbp.pbp_s || !pbp.rallies) return null;
+    const rpg = pbp.rallies / pbp.pbp_s;
+    const val = (pbp.box_r.pts * rpg) / 100;
+    return Number.isFinite(val) ? val : null;
+  }
+
+  function pcRoleSummaryLabel(sp, st, lb) {
+    const out = [];
+    if (lb && lb.is_primary) out.push("Libero");
+    if (st && st.is_primary) out.push("Setter");
+    if (sp && sp.is_primary) out.push("Spiker");
+    if (!out.length) {
+      const qual = [lb && lb.qualified ? ["Libero", lb.fc_share] : null, st && st.qualified ? ["Setter", st.set_share] : null, sp && sp.qualified ? ["Spiker", sp.att_share] : null].filter(Boolean);
+      qual.sort((a, b) => b[1] - a[1]);
+      qual.slice(0, 2).forEach(x => out.push(x[0]));
+    }
+    return out.slice(0, 2).join(" / ");
+  }
+
+  function pcFormDotsHtml(pl) {
+    if (!pl || !pl.timeline || !pl.timeline.length) return "";
+    const last10 = pl.timeline.slice(-10);
+    const netDelta = Math.round(last10.reduce((s, g) => s + g.delta, 0));
+    const dots = last10.map(g => `<span class="pc-fdot ${g.won ? "is-w" : "is-l"}" title="${esc(`${g.won ? "Win" : "Loss"} ${g.setsStr} (${Math.round(g.delta) >= 0 ? "+" : ""}${Math.round(g.delta)})`)}">${g.won ? "W" : "L"}</span>`).join("");
+    return `<div class="pc-form-row"><span class="pc-form-lbl">Last ${last10.length}</span><div class="pc-form-dots">${dots}</div><span class="pc-form-delta tabnum ${netDelta >= 0 ? "pos" : "neg"}">${netDelta >= 0 ? "+" : ""}${netDelta}</span></div>`;
+  }
+
+  function pcDivBarRowHtml(lbl, val, scale, fillColor, tip, fmtVal) {
+    const has = val !== null && val !== undefined && Number.isFinite(val);
+    const pct = has ? Math.min(48, (Math.abs(val) / scale) * 48) : 0;
+    const left = has ? (val >= 0 ? 50 : 50 - pct) : 50;
+    const barClr = has ? (val >= 0 ? fillColor : "var(--neg)") : "transparent";
+    const valTxt = has ? fmtVal(val) : "-";
+    const valCls = has ? (val > 0.005 ? "pos" : (val < -0.005 ? "neg" : "muted")) : "muted";
+    return `<div class="pc-vrow"${tip ? ` title="${esc(tip)}"` : ""}>
+      <span class="pc-vrow-lbl">${esc(lbl)}</span>
+      <div class="pc-div-track"><div class="pc-div-zero"></div>${has ? `<div class="pc-div-fill" style="left:${left.toFixed(1)}%;width:${pct.toFixed(1)}%;background:${barClr};"></div>` : ""}</div>
+      <span class="pc-vrow-val tabnum ${valCls}">${esc(valTxt)}</span>
+    </div>`;
+  }
+
+  function pcPctBarRowHtml(lbl, valTxt, pct, fillColor, valColor, tip) {
+    const has = pct !== null && Number.isFinite(pct);
+    const w = has ? Math.max(4, Math.min(100, Math.round(pct))) : 0;
+    return `<div class="pc-vrow"${tip ? ` title="${esc(tip)}"` : ""}>
+      <span class="pc-vrow-lbl">${esc(lbl)}</span>
+      <div class="pc-pct-track">${has ? `<div class="pc-pct-fill" style="width:${w}%;background:${fillColor};"></div>` : ""}<div class="pc-pct-avg"></div></div>
+      <span class="pc-vrow-val tabnum" style="${valColor ? `color:${valColor};` : ""}">${esc(valTxt)}</span>
+    </div>`;
+  }
 
   function populateSimplePlayerSelect() {
     const sel = document.getElementById("s-player-select");
@@ -96,48 +161,6 @@
     }).join("")}</div>`;
   }
 
-  function pcTrendBarsSvg(pl, perfByMatch) {
-    const recent = pl.timeline.slice(-20);
-    if (!recent.length) return `<span class="muted">no games</span>`;
-    const pbpVals = recent.map(g => perfByMatch.get(g.matchIdx)).filter(Boolean);
-    const useEpa = pbpVals.length >= Math.max(3, Math.floor(recent.length * 0.4));
-    const vals = recent.map(g => {
-      const pf = perfByMatch.get(g.matchIdx);
-      const v = useEpa && pf ? pf.epa : g.delta;
-      return { v, won: g.won, lbl: useEpa && pf ? `${fmt(pf.epa, 1, true)} epa (${g.setsStr})` : `${Math.round(g.delta) >= 0 ? "+" : ""}${Math.round(g.delta)} mmr (${g.setsStr})` };
-    });
-    const maxAbs = Math.max(1.5, ...vals.map(x => Math.abs(x.v)));
-    const W = 176, H = 44, mid = 26, bw = 5.5, gap = 3;
-    const x0 = Math.max(2, (W - (vals.length * (bw + gap) - gap)) / 2);
-    const bars = vals.map((x, i) => {
-      const h = Math.max(4, Math.min(mid - 3, (Math.abs(x.v) / maxAbs) * (mid - 4)));
-      const up = x.v >= 0;
-      const y = up ? (mid - h) : mid;
-      return `<rect x="${(x0 + i * (bw + gap)).toFixed(1)}" y="${y.toFixed(1)}" width="${bw}" height="${h.toFixed(1)}" rx="2.5" fill="${up ? "var(--role-libero)" : "var(--neg)"}" fill-opacity="${up ? 0.92 : 0.85}"><title>${esc(x.lbl)}</title></rect>`;
-    }).join("");
-    const avgVal = vals.reduce((s, x) => s + x.v, 0) / vals.length;
-    const sub = useEpa ? `avg <b>${fmt(avgVal, 2, true)}</b> epa/g` : `<b>${recent.filter(g => g.won).length}W - ${recent.filter(g => !g.won).length}L</b>`;
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;overflow:visible;">
-      <line x1="2" y1="${mid}" x2="${W - 2}" y2="${mid}" stroke="var(--line)" stroke-width="1" stroke-dasharray="2,2"/>
-      ${bars}
-    </svg><div class="pc-stat-sub tabnum">${sub}</div>`;
-  }
-
-  function pcPerfTrend(pl) {
-    const last10 = pl.timeline.slice(-10);
-    const l10W = last10.filter(g => g.won).length;
-    const l10L = last10.length - l10W;
-    const l10Pct = last10.length ? (100 * l10W / last10.length) : pl.win_pct;
-    const netDelta = last10.reduce((s, g) => s + g.delta, 0);
-    if (last10.length >= 3 && (netDelta >= 15 || l10Pct >= pl.win_pct + 6)) {
-      return { lbl: "climbing", cls: "is-up", arrow: "↑", sub: `${l10W}-${l10L} last ${last10.length}`, deltaTxt: `${netDelta >= 0 ? "+" : ""}${Math.round(netDelta)} mmr` };
-    }
-    if (last10.length >= 3 && (netDelta <= -15 || l10Pct <= pl.win_pct - 6)) {
-      return { lbl: "cooling", cls: "is-dn", arrow: "↓", sub: `${l10W}-${l10L} last ${last10.length}`, deltaTxt: `${Math.round(netDelta)} mmr` };
-    }
-    return { lbl: "steady", cls: "is-flat", arrow: "→", sub: `${l10W}-${l10L} last ${last10.length}`, deltaTxt: `${netDelta >= 0 ? "+" : ""}${Math.round(netDelta)} mmr` };
-  }
-
   function pcRadarSvg(pl, pbp, skills) {
     const skMap = new Map(skills.map(s => [s.key, s]));
     let axes;
@@ -166,12 +189,15 @@
       axes = ROLE_ORDER.map(k => ({ lbl: ROLE_CFG[k].label.toLowerCase(), pct: 12, has: false, color: ROLE_CFG[k].color }));
     }
 
-    const W = 280, H = 224, cx = 140, cy = 114, R = 74, n = axes.length;
+    const W = 280, H = 206, cx = 140, cy = 106, R = 70, n = axes.length;
     const pt = (i, frac) => {
       const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
       return [cx + R * frac * Math.cos(a), cy + R * frac * Math.sin(a)];
     };
-    const rings = [0.25, 0.5, 0.75, 1.0].map(f => `<polygon points="${axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="var(--line)" stroke-width="1" stroke-opacity="0.75"/>`).join("");
+    const rings = [0.25, 0.5, 0.75, 1.0].map(f => {
+      const isAvg = f === 0.5;
+      return `<polygon points="${axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${isAvg ? "var(--ink-muted)" : "var(--line)"}" stroke-width="${isAvg ? "1.2" : "1"}" stroke-opacity="${isAvg ? "0.65" : "0.75"}"${isAvg ? ' stroke-dasharray="3 3"' : ""}/>`;
+    }).join("");
     const spokes = axes.map((_, i) => {
       const [x, y] = pt(i, 1);
       return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-opacity="0.75"/>`;
@@ -179,17 +205,18 @@
     const polyPts = axes.map((ax, i) => pt(i, Math.max(0.12, ax.pct / 100)).map(v => v.toFixed(1)).join(",")).join(" ");
     const dots = axes.map((ax, i) => {
       const [x, y] = pt(i, Math.max(0.12, ax.pct / 100));
-      return ax.has ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="${ax.color}" stroke="var(--surface)" stroke-width="1.5"><title>${esc(ax.lbl)}: ${sOrd(ax.pct)} pct</title></circle>` : "";
+      return ax.has ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${ax.color}" stroke="var(--surface-subtle)" stroke-width="1.5"><title>${esc(ax.lbl)}: ${sOrd(ax.pct)} pct</title></circle>` : "";
     }).join("");
     const labels = axes.map((ax, i) => {
       const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
       const anchor = Math.abs(Math.cos(a)) < 0.2 ? "middle" : (Math.cos(a) > 0 ? "start" : "end");
-      return `<text x="${(cx + (R + 22) * Math.cos(a)).toFixed(1)}" y="${(cy + (R + 18) * Math.sin(a) + 4).toFixed(1)}" text-anchor="${anchor}" fill="${ax.has ? "var(--ink)" : "var(--ink-muted)"}" font-family="Fredoka,sans-serif" font-size="11" font-weight="700">${esc(ax.lbl)}</text>`;
+      const scoreTxt = ax.has ? ` <tspan fill="${ax.color}">${Math.round(ax.pct)}</tspan>` : "";
+      return `<text x="${(cx + (R + 20) * Math.cos(a)).toFixed(1)}" y="${(cy + (R + 17) * Math.sin(a) + 4).toFixed(1)}" text-anchor="${anchor}" fill="${ax.has ? "var(--ink)" : "var(--ink-muted)"}" font-family="Fredoka,sans-serif" font-size="11" font-weight="700">${esc(ax.lbl)}${scoreTxt}</text>`;
     }).join("");
 
     return `<svg viewBox="0 0 ${W} ${H}" class="pc-radar-svg" role="img" aria-label="Role percentile radar">
       ${rings}${spokes}
-      <polygon points="${polyPts}" fill="var(--role-libero)" fill-opacity="0.24" stroke="var(--role-libero)" stroke-width="2.2" stroke-linejoin="round"/>
+      <polygon points="${polyPts}" fill="var(--role-libero)" fill-opacity="0.22" stroke="var(--role-libero)" stroke-width="2.2" stroke-linejoin="round"/>
       ${dots}${labels}
     </svg>`;
   }
@@ -232,16 +259,56 @@
     }).join("");
   }
 
-  function pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, scopeLabel) {
-    const kvRows = items => items.map(([k, v, cls, tip]) => `<div class="pc-kv"${tip ? ` title="${esc(tip)}"` : ""}><span>${esc(k)}</span><b class="tabnum ${cls || ""}">${esc(v)}</b></div>`).join("");
-    const matchesBlock = matchCardRows ? `<div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">${esc(scopeLabel || "matches")}</div>${kvRows(matchCardRows.rows)}</div>` : "";
-    const defSpan = matchCardRows ? "" : ' style="grid-column:1 / -1;"';
-    return `<div class="pc-stat-grid">
-      ${matchesBlock}
-      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-spiker);">offense</div>${kvRows([["kill %", sp ? `${fmt(sp.kill_pct, 1)}%` : "-"], ["error %", sp ? `${fmt(sp.err_pct, 1)}%` : "-"], ["pts / 100r", br ? fmt(br.pts, 1) : "-"], ["spikes / 100r", br ? fmt(br.spk, 1) : "-"]])}</div>
-      <div class="pc-stat-card"><div class="pc-stat-card-hdr" style="color:var(--role-setter);">setting &amp; net</div>${kvRows([["attackable %", st ? `${fmt(st.att_pct, 1)}%` : "-"], ["set % of touches", st ? `${fmt(st.set_share, 1)}%` : "-"], ["blocks / 100r", br ? fmt(br.blk, 1) : "-"], ["aces / 100r", br ? fmt(br.ace, 1) : "-"]])}</div>
-      <div class="pc-stat-card"${defSpan}><div class="pc-stat-card-hdr" style="color:var(--role-libero-ink);">defense</div>${kvRows([["pass-to-attack %", lb ? `${fmt(lb.in_sys, 1)}%` : "-"], ["pass % of touches", lb ? `${fmt(lb.fc_share, 1)}%` : "-"], ["digs / 100r", br ? fmt(br.dig, 1) : "-"], ["receives / 100r", br ? fmt(br.rcv, 1) : "-"]])}</div>
-    </div>`;
+  const _spkTrueHitRef = sortedNums(roleSpikers.filter(r => r.qualified && r.true_hit !== null).map(r => r.true_hit));
+  const _setAstRef = sortedNums(roleSetters.filter(r => r.qualified && r.box_ast_pct !== null).map(r => r.box_ast_pct));
+  const _setAttRef = sortedNums(roleSetters.filter(r => r.qualified && r.att_pct !== null).map(r => r.att_pct));
+
+  function pcRoleCardsHtml(sp, st, lb) {
+    const cards = [];
+    if (sp && sp.att > 0) {
+      const kill = Math.max(0, sp.kill_pct ?? 0);
+      const err = Math.max(0, sp.err_pct ?? 0);
+      const live = Math.max(0, 100 - kill - err);
+      const thPct = sp.true_hit !== null ? sPct(sp.true_hit, _spkTrueHitRef) : null;
+      cards.push(`<div class="pc-rcard">
+        <div class="pc-rcard-title" style="color:var(--role-spiker);">${roleBadgeHtml("spiker", ROLE_CFG.spiker, "role-badge-xs")}offense</div>
+        <div class="pc-stack-bar" title="${esc(`${fmt(kill, 1)}% kill · ${fmt(live, 1)}% live · ${fmt(err, 1)}% error`)}">
+          <div style="width:${kill.toFixed(1)}%;background:var(--role-spiker);border-radius:99px 0 0 99px;"></div>
+          <div style="width:${live.toFixed(1)}%;background:var(--line);"></div>
+          <div style="width:${err.toFixed(1)}%;background:var(--neg);border-radius:0 99px 99px 0;"></div>
+        </div>
+        <div class="pc-stack-leg tabnum"><span><b style="color:var(--role-spiker);">${Math.round(kill)}%</b> kill</span><span>${Math.round(live)}% live</span><span><b style="color:var(--neg);">${Math.round(err)}%</b> err</span></div>
+        ${pcPctBarRowHtml("Kill − Err", sp.true_hit !== null ? fmtPct(sp.true_hit, 1, true) : "-", thPct, "var(--role-spiker)", "var(--role-spiker)", "Kills minus errors per swing")}
+        ${pcDivBarRowHtml("Block EPA", sp.blk_epa, PC_BLK_EPA_SCALE, "var(--role-blocker)", "Blocking impact per 100 rallies", v => fmt(v, 2, true))}
+      </div>`);
+    }
+    if (st && st.act > 0) {
+      const astPct = st.box_ast_pct !== null ? sPct(st.box_ast_pct, _setAstRef) : null;
+      const attPct = st.att_pct !== null ? sPct(st.att_pct, _setAttRef) : null;
+      const dumpShare = Math.max(0, Math.min(100, (100 * (st.dumps || 0)) / st.act));
+      const pureShare = 100 - dumpShare;
+      const dumpMeta = st.dump_win_pct !== null && st.dump_win_pct !== undefined
+        ? `${st.dumps} att · ${fmt(st.dump_win_pct, 0)}% win`
+        : `${st.dumps} att`;
+      cards.push(`<div class="pc-rcard">
+        <div class="pc-rcard-title" style="color:var(--role-setter);">${roleBadgeHtml("setter", ROLE_CFG.setter, "role-badge-xs")}setting</div>
+        ${pcPctBarRowHtml("Assist / set", st.box_ast_pct !== null ? `${fmt(st.box_ast_pct, 1)}%` : "-", astPct, "var(--role-setter)", "var(--role-setter)", st.box_sets ? `${st.box_ast}/${st.box_sets} box-score assists` : "Assist conversion per set")}
+        ${pcPctBarRowHtml("Clean sets", st.att_pct !== null ? `${fmt(st.att_pct, 1)}%` : "-", attPct, "var(--role-setter)", "", "Sets that lead to a clean swing or 2nd-touch attack")}
+        <div class="pc-stack-bar" title="${esc(`${fmt(pureShare, 0)}% pure sets · ${fmt(dumpShare, 0)}% 2T (${dumpMeta})`)}">
+          <div style="width:${pureShare.toFixed(1)}%;background:var(--role-setter);border-radius:99px 0 0 99px;"></div>
+          <div style="width:${dumpShare.toFixed(1)}%;background:var(--brand-yellow);border-radius:0 99px 99px 0;"></div>
+        </div>
+        <div class="pc-stack-leg tabnum"><span><b style="color:var(--role-setter);">${Math.round(pureShare)}%</b> pure sets</span><span><b style="color:var(--brand-yellow);">${Math.round(dumpShare)}%</b> 2T · ${esc(dumpMeta)}</span></div>
+      </div>`);
+    }
+    if (lb && lb.fc_n > 0) {
+      cards.push(`<div class="pc-rcard">
+        <div class="pc-rcard-title" style="color:var(--role-libero-ink);">${roleBadgeHtml("libero", ROLE_CFG.libero, "role-badge-xs")}libero</div>
+        ${pcDivBarRowHtml("Receives", lb.sr_eff, PC_SR_EFF_SCALE, "var(--role-libero)", "Serve receiving vs average defender (0.0 = average)", v => fmt(v, 2, true))}
+        ${pcDivBarRowHtml("Digs", lb.dig_eff, PC_DIG_EFF_SCALE, "var(--role-libero)", "Digging attacks and tips vs average defender (0.0 = average)", v => fmt(v, 2, true))}
+      </div>`);
+    }
+    return cards.length ? `<div class="pc-rcards">${cards.join("")}</div>` : "";
   }
 
   function syncPcSubtabsUi() {
@@ -268,42 +335,43 @@
     const vpmRank = pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
     syncPcSubtabsUi();
 
+    const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
+    const roleLbl = pcRoleSummaryLabel(sp, st, lb);
+    const ptsG = pcPtsPerGame(pbp);
+    const filtEl = document.getElementById("pc-filters");
+    if (filtEl) { filtEl.classList.add("hidden"); filtEl.innerHTML = ""; }
+
     document.getElementById("pc-hero").innerHTML = `
       ${VB_WATERMARK_SVG}
-      <div class="pc-hero-left">
+      <div class="pc-banner-left">
         <div class="pc-identity">
-          <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2><span class="muted tabnum" style="font-weight:600;">${esc(pbp.id)}</span>${roleTagsHtml(badges)}</div>
-          <div class="pc-tier-row"><div><div class="pc-tier-name">Play-by-Play Profile</div><div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} of ${qualPlayers.length} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies · ${pbp.touches.toLocaleString()} touches</div></div></div>
+          <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+          <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
+        </div>
+        <div class="pc-banner-kpis">
+          <div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.vpm, 1, true))}</b><span>impact</span></div>
+          <div class="pc-bkpi"><b class="tabnum"><span class="${pbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.o_vpm, 1, true)}</span> / <span class="${pbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.d_vpm, 1, true)}</span></b><span>off / def</span></div>
+          <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
+          <div class="pc-bkpi"><b class="tabnum">${pbp.pbp_s || 1}</b><span>sessions</span></div>
         </div>
       </div>
-      <div class="pc-hero-right">
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">vpm impact</span><span class="pc-stat-big tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.vpm, 1, true))}</span><span class="pc-stat-sub tabnum">O ${fmt(pbp.o_vpm, 1, true)} / D ${fmt(pbp.d_vpm, 1, true)}</span></div>
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">rally rapm</span><span class="pc-stat-big tabnum ${pbp.rapm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.rapm, 1, true))}</span><span class="pc-stat-sub tabnum">±${fmt(pbp.vpm_se ?? 0, 1)} SE</span></div>
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">epa / 100r</span><span class="pc-stat-big tabnum ${pbp.epa_100r >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.epa_100r, 2, true))}</span><span class="pc-stat-sub tabnum">V-Eff ${fmt(pbp.v_eff, 1, true)}</span></div>
-      </div>`;
+      <div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
     const bodyEl = document.getElementById("pc-body");
-    const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
-    const br = pbp.box_r && pbp.box_m >= 3 ? pbp.box_r : null;
     const roleHtml = pcSkillBarsHtml(skills, false, null, pbp);
 
     if (state.pcTab === "matches") {
       bodyEl.innerHTML = `${pcUploadNudgeHtml(null, pbp)}<div class="pc-split">
         <div class="panel pc-matches-panel">
-          <h3>match history</h3>
-          <div class="band"><p class="prose">Match-level MMR history is not recorded for <b>${esc(pbp.name)}</b> yet. Their stats come from recorded play-by-play court telemetry (${pbp.rallies.toLocaleString()} rallies across ${pbp.pbp_s || 1} session${(pbp.pbp_s || 1) === 1 ? "" : "s"}).</p></div>
+          <div class="between"><h3>match history</h3><span class="muted tabnum">${pbp.pbp_s || 1} sessions</span></div>
+          <div class="band"><p class="prose">Match-level MMR history is not recorded for <b>${esc(pbp.name)}</b> yet. Showing recorded court telemetry (${pbp.rallies.toLocaleString()} rallies).</p></div>
           <div class="s-skill-list" style="margin-top:4px;">${roleHtml || `<p class="muted">No role-qualified telemetry logged yet.</p>`}</div>
         </div>
         <aside class="panel pc-side">
           <h3>overview</h3>
-          <div class="pc-ov-kpis">
-            <div class="pc-ov-tile"><span class="pc-stat-lbl">rallies</span><span class="pc-ov-val tabnum">${pbp.rallies.toLocaleString()}</span><span class="pc-stat-sub tabnum">${pbp.touches.toLocaleString()} touches</span></div>
-            <div class="pc-ov-tile"><span class="pc-stat-lbl">o / d vpm</span><span class="pc-ov-val tabnum" style="font-size:0.98rem;"><span class="${pbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.o_vpm, 1, true)}</span> / <span class="${pbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.d_vpm, 1, true)}</span></span><span class="pc-stat-sub tabnum">off / def</span></div>
-            <div class="pc-ov-tile"><span class="pc-stat-lbl">usage</span><span class="pc-ov-val tabnum">${fmt(pbp.usage, 2)}</span><span class="pc-stat-sub tabnum">touches / R</span></div>
-          </div>
-          <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Click to inspect full role breakdown" data-pc-jump="roles">${pcRadarSvg(null, pbp, skills)}</div>
-          ${pcSideStatCardsHtml(sp, st, lb, br, null, "")}
+          <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Open full role breakdown" data-pc-jump="roles">${pcRadarSvg(null, pbp, skills)}</div>
+          ${pcRoleCardsHtml(sp, st, lb)}
         </aside>
       </div>`;
       bindPcRadarJump(bodyEl);
@@ -351,8 +419,12 @@
     const badges = partialPbp ? [] : getTop3RoleBadges(key);
     const rankInfo = decodeOfficialRank(pl.official_rk);
     const tlReady = pl.timeline !== null;
-    const trend = tlReady ? pcPerfTrend(pl) : null;
     const rankedCount = tlReady ? pl.timeline.filter(g => g.ranked).length : 0;
+    const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
+    const st = ROLE_STORE.setter.byKey.get(key) || ROLE_STORE.setter.byMmr.get(pl.idx);
+    const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
+    const roleLbl = pcRoleSummaryLabel(sp, st, lb);
+    const ptsG = pcPtsPerGame(pbp);
 
     const perfByMatch = new Map();
     if (tlReady) {
@@ -363,27 +435,66 @@
     }
     syncPcSubtabsUi();
 
+    if (state.pcOvScope === "ranked" && !rankedCount) state.pcOvScope = "all";
+    if (state.pcModeFilter === "ranked") state.pcModeFilter = "all";
+    const filtEl = document.getElementById("pc-filters");
+    if (filtEl) {
+      if (state.pcTab === "matches" && tlReady) {
+        const scopeOpts = rankedCount > 0 ? [["all", "all"], ["ranked", "ranked"], ["recent", "last 20"]] : [["all", "all"], ["recent", "last 20"]];
+        const modeOpts = ["all", "4v4", "5v5"];
+        filtEl.classList.remove("hidden");
+        filtEl.innerHTML = `<div class="seg-control" role="group" aria-label="Scope">${scopeOpts.map(([v, l]) => `<button type="button" class="seg-btn ${state.pcOvScope === v ? "is-active" : ""}" aria-pressed="${state.pcOvScope === v}" data-pc-scope="${v}">${l}</button>`).join("")}</div>
+          <div class="seg-control" role="group" aria-label="Mode">${modeOpts.map(m => `<button type="button" class="seg-btn ${state.pcModeFilter === m ? "is-active" : ""}" aria-pressed="${state.pcModeFilter === m}" data-pc-mode="${m}">${m === "all" ? "all" : m}</button>`).join("")}</div>`;
+        filtEl.querySelectorAll("[data-pc-scope]").forEach(b => b.addEventListener("click", () => {
+          state.pcOvScope = b.dataset.pcScope; state.pcPage = 1; renderSimplePlayer();
+        }));
+        filtEl.querySelectorAll("[data-pc-mode]").forEach(b => b.addEventListener("click", () => {
+          state.pcModeFilter = b.dataset.pcMode; state.pcPage = 1; renderSimplePlayer();
+        }));
+      } else {
+        filtEl.classList.add("hidden");
+        filtEl.innerHTML = "";
+      }
+    }
+
     const vpmRank = pbp && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
-    const heroPrimary = pbp && pbp.qualified
-      ? { lbl: "vpm impact", val: fmt(pbp.vpm, 1, true), cls: pbp.vpm >= 0 ? "pos" : "neg", sub: `O ${fmt(pbp.o_vpm, 1, true)} / D ${fmt(pbp.d_vpm, 1, true)}` }
-      : { lbl: "win rate", val: `${Math.round(pl.win_pct)}%`, cls: pl.win_pct >= 50 ? "pos" : "neg", sub: `${pl.w}W - ${pl.l}L (${pl.gp}g)` };
-    const heroRankBlock = rankInfo
-      ? `<div class="pc-tier-row">${pcRankEmblemImg(rankInfo, 44)}<div><div class="pc-tier-name">${esc(rankInfo.label)} <span class="pc-tier-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()} mmr</span></div><div class="pc-tier-sub tabnum">official rank · #${pl.rank} of ${mmrPlayers.length}${vpmRank ? ` · #${vpmRank} vpm` : ""} · ${pl.gp} games</div></div></div>`
-      : `<div class="pc-tier-row"><div><div class="pc-tier-name tabnum">${Math.round(pl.bt_mmr).toLocaleString()} mmr</div><div class="pc-tier-sub tabnum">#${pl.rank} of ${mmrPlayers.length}${vpmRank ? ` · #${vpmRank} vpm` : ""} · ${pl.gp} games</div></div></div>`;
+    const isScoped = state.pcOvScope !== "all" || state.pcModeFilter !== "all";
+    let scopedGames = tlReady ? pl.timeline : [];
+    if (tlReady && state.pcModeFilter !== "all") scopedGames = scopedGames.filter(g => g.mode === state.pcModeFilter);
+    if (tlReady && state.pcOvScope === "ranked") scopedGames = scopedGames.filter(g => g.ranked);
+    if (tlReady && state.pcOvScope === "recent") scopedGames = scopedGames.slice(-20);
+
+    const kpiW = tlReady && isScoped ? scopedGames.filter(g => g.won).length : pl.w;
+    const kpiL = tlReady && isScoped ? (scopedGames.length - kpiW) : pl.l;
+    const kpiGp = tlReady && isScoped ? scopedGames.length : pl.gp;
+    const kpiPct = kpiGp ? (100 * kpiW / kpiGp) : 0;
+    const bestSub = rankedCount ? `${rankedCount} rk · ${pl.longest_win}W` : `${pl.longest_win}W best`;
+    const metaParts = [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`];
+    if (roleLbl) metaParts.push(esc(roleLbl));
 
     document.getElementById("pc-hero").innerHTML = `
       ${VB_WATERMARK_SVG}
-      <div class="pc-hero-left">
+      <div class="pc-banner-left">
         <div class="pc-identity">
-          <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2><span class="muted tabnum" style="font-weight:600;">${esc(pl.id)}</span>${roleTagsHtml(badges)}</div>
-          ${heroRankBlock}
+          <div class="pc-banner-id">
+            ${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
+            <div style="min-width:0;">
+              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
+              <div class="pc-tier-sub tabnum">${metaParts.filter(Boolean).join(" · ")}</div>
+            </div>
+          </div>
+        </div>
+        ${tlReady ? pcFormDotsHtml(pl) : ""}
+        <div class="pc-banner-kpis">
+          <div class="pc-bkpi"><b class="tabnum ${kpiPct >= 50 ? "pos" : "neg"}">${kpiPct.toFixed(1)}%</b><span class="tabnum">${kpiW}W - ${kpiL}L</span></div>
+          ${pbp && pbp.qualified
+            ? `<div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.vpm, 1, true)}</b><span class="tabnum">impact${vpmRank ? ` (#${vpmRank})` : ""}</span></div>`
+            : `<div class="pc-bkpi"><b class="tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</b><span>rating</span></div>`}
+          <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
+          <div class="pc-bkpi"><b class="tabnum">${kpiGp}</b><span class="tabnum">${isScoped ? `of ${pl.gp}` : bestSub}</span></div>
         </div>
       </div>
-      <div class="pc-hero-right">
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">${esc(heroPrimary.lbl)}</span><span class="pc-stat-big tabnum ${heroPrimary.cls}">${esc(heroPrimary.val)}</span><span class="pc-stat-sub tabnum">${esc(heroPrimary.sub)}</span></div>
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">${tlReady ? `impact trend (last ${Math.min(20, pl.timeline.length)})` : "impact trend"}</span>${tlReady ? pcTrendBarsSvg(pl, perfByMatch) : `<span class="muted">loading...</span>`}</div>
-        <div class="pc-hero-stat"><span class="pc-stat-lbl">performance trend</span>${tlReady ? `<div class="pc-trend-pill ${trend.cls}"><span class="pc-trend-circle">${trend.arrow}</span><div><div class="pc-trend-lbl">${esc(trend.lbl)}</div><div class="pc-stat-sub tabnum">${esc(trend.sub)} · ${esc(trend.deltaTxt)}</div></div></div>` : `<span class="muted">loading...</span>`}</div>
-      </div>`;
+      <div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(pl, pbp, false);
     const bodyEl = document.getElementById("pc-body");
@@ -407,35 +518,11 @@
     }
 
     if (state.pcTab === "matches") {
-      if (state.pcModeFilter === "ranked" && !rankedCount) state.pcModeFilter = "all";
-      const revAll = [...pl.timeline].reverse();
-      const filtered = state.pcModeFilter === "all"
-        ? revAll
-        : (state.pcModeFilter === "ranked" ? revAll.filter(g => g.ranked) : revAll.filter(g => g.mode === state.pcModeFilter));
+      const filtered = [...scopedGames].reverse();
       const totalPages = Math.max(1, Math.ceil(filtered.length / PC_PAGE_SIZE));
       if (state.pcPage > totalPages) state.pcPage = totalPages;
       if (state.pcPage < 1) state.pcPage = 1;
       const pageItems = filtered.slice((state.pcPage - 1) * PC_PAGE_SIZE, state.pcPage * PC_PAGE_SIZE);
-
-      if (state.pcOvScope === "ranked" && !rankedCount) state.pcOvScope = "all";
-      const isRecent = state.pcOvScope === "recent";
-      const isRankedScope = state.pcOvScope === "ranked";
-      const isScoped = isRecent || isRankedScope;
-      const ovGames = isRecent ? pl.timeline.slice(-20) : (isRankedScope ? pl.timeline.filter(g => g.ranked) : pl.timeline);
-      const ovW = ovGames.filter(g => g.won).length;
-      const ovL = ovGames.length - ovW;
-      const ovPct = ovGames.length ? (100 * ovW / ovGames.length) : 0;
-      const ovDelta = ovGames.reduce((s, g) => s + g.delta, 0);
-      const ovRanked = ovGames.filter(g => g.ranked).length;
-      let ovBestStreak = 0, curW = 0;
-      ovGames.forEach(g => { curW = g.won ? curW + 1 : 0; if (curW > ovBestStreak) ovBestStreak = curW; });
-      const ovEpas = ovGames.map(g => perfByMatch.get(g.matchIdx)).filter(Boolean);
-      const avgOvEpa = ovEpas.length ? ovEpas.reduce((s, pf) => s + pf.epa, 0) / ovEpas.length : null;
-
-      const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
-      const st = ROLE_STORE.setter.byKey.get(key) || ROLE_STORE.setter.byMmr.get(pl.idx);
-      const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
-      const br = pbp && pbp.box_r && pbp.box_m >= 3 ? pbp.box_r : null;
 
       const linkList = idxs => idxs.map(x => x < 0 ? `<span class="muted">[CPU]</span>` : `<button type="button" class="quick-link" data-open-mmr="${x}">${esc(mmrPlayers[x].name)}</button>`).join(", ") || "-";
       const matchRowsHtml = !pageItems.length
@@ -445,11 +532,17 @@
             const pf = perfByMatch.get(g.matchIdx);
             const roleCfg = pf && pf.roleKey ? ROLE_CFG[pf.roleKey] : null;
             const badgeHtml = roleCfg
-              ? `<span class="role-badge" style="background:${roleCfg.color};" title="Primary match role: ${esc(roleCfg.label)}">${esc(roleCfg.short)}</span>`
-              : `<span class="role-badge" style="background:${g.won ? "var(--home-bg)" : "var(--away-bg)"};color:${g.won ? "var(--home-ink)" : "var(--away-ink)"};font-size:0.78rem;">${g.won ? "W" : "L"}</span>`;
-            const statLine = pf
-              ? `${pf.spkN} spk · ${pf.setN} set · ${pf.libN} pass · <span class="pc-match-epa ${pf.epa >= 0 ? "pos" : "neg"}" title="Expected team points added in this match">${fmt(pf.epa, 1, true)} epa</span>`
-              : `with ${esc(teamPillLabel(g.mates, -1))}`;
+              ? roleBadgeHtml(pf.roleKey, roleCfg, "role-badge-sm")
+              : `<span class="role-badge role-badge-sm" style="background:${g.won ? "var(--home-bg)" : "var(--away-bg)"};color:${g.won ? "var(--home-ink)" : "var(--away-ink)"};font-size:0.7rem;">${g.won ? "W" : "L"}</span>`;
+            const barHtml = pf && Number.isFinite(pf.epa)
+              ? (() => {
+                  const pct = Math.min(48, (Math.abs(pf.epa) / PC_IMPACT_SCALE) * 48);
+                  const left = pf.epa >= 0 ? 50 : 50 - pct;
+                  const cls = pf.epa >= 0.4 ? "pos" : (pf.epa <= -0.4 ? "neg" : "muted");
+                  const bg = pf.epa >= 0 ? "var(--role-libero)" : "var(--neg)";
+                  return `<div class="pc-imp-cell" title="Expected points added vs average player"><div class="pc-imp-track"><div class="pc-imp-mid"></div><div class="pc-imp-fill" style="left:${left.toFixed(1)}%;width:${Math.max(2.5, pct).toFixed(1)}%;background:${bg};"></div></div><span class="pc-imp-num tabnum ${cls}">${fmt(pf.epa, 1, true)}</span></div>`;
+                })()
+              : `<div class="pc-imp-cell"><span class="muted" style="font-size:0.72rem;">${esc(g.mode)}</span></div>`;
             let recapDetails = "";
             if (isSel) {
               const gradeErr = _matchGradeErr.get(g.matchIdx);
@@ -461,58 +554,23 @@
                 recapDetails = renderMatchStandoutsHtml(g.matchIdx);
               }
             }
+            const expMeta = `${esc(g.stage)} · ${esc(g.mode)}${g.ranked ? " · ranked" : ""}${pf ? ` · ${pf.spkN} spk · ${pf.setN} set · ${pf.libN} pass` : ""}`;
             return `<div class="pc-match-item ${g.won ? "is-win" : "is-loss"} ${isSel ? "is-selected" : ""}" data-sgi="${gi}" role="button" tabindex="0" aria-expanded="${isSel ? "true" : "false"}">
-              <div class="pc-match-main">
-                <div class="pc-match-left">
-                  ${badgeHtml}
-                  <div class="pc-match-info">
-                    <div class="pc-match-top-line"><span class="s-pill-score">${esc(g.setsStr)}</span><span class="pc-match-stage">${esc(g.stage)}</span><span class="muted">${esc(g.mode)}</span>${g.ranked ? `<span class="ranked-tag">ranked</span>` : ""}</div>
-                    <div class="pc-match-stat tabnum">${statLine}</div>
-                  </div>
-                </div>
-                <div class="pc-match-mid"><span class="${g.won ? "s-pill-home" : "s-pill-away"}">${g.won ? "win" : "loss"}</span></div>
-                <div class="pc-match-right tabnum"><span class="pc-delta ${dNum >= 0 ? "pos" : "neg"}">${dNum >= 0 ? "+" : ""}${dNum} mmr</span><span class="pc-date">${esc(g.ts.slice(5))}</span></div>
+              <div class="pc-mrow">
+                ${badgeHtml}
+                <div class="pc-res-stack"><strong class="${g.won ? "pos" : "neg"}">${g.won ? "WIN" : "LOSS"}</strong><span class="tabnum">${esc(g.setsStr)}</span></div>
+                ${barHtml}
+                <div class="pc-match-right tabnum"><span class="pc-delta ${dNum >= 0 ? "pos" : "neg"}">${dNum >= 0 ? "+" : ""}${dNum}</span><span class="pc-date">${esc(pcFmtDate(g.ts))}</span></div>
               </div>
-              ${isSel ? `<div class="s-match-recap"><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${recapDetails}<div style="padding-top:4px;"><button type="button" class="btn btn-sm" data-open-match-modal="${g.matchIdx}">full match recap</button></div></div>` : ""}
+              ${isSel ? `<div class="s-match-recap"><div class="muted" style="font-size:0.75rem;">${expMeta}</div><div><span class="muted">With:</span> ${linkList(g.mates)}</div><div><span class="muted">Against:</span> ${linkList(g.opps)}</div>${recapDetails}<div style="padding-top:4px;"><button type="button" class="btn btn-sm" data-open-match-modal="${g.matchIdx}">full match recap</button></div></div>` : ""}
             </div>`;
           }).join("");
-
-      const modeOpts = rankedCount > 0 ? ["all", "ranked", "4v4", "5v5"] : ["all", "4v4", "5v5"];
-      const peakEloTip = "Highest chronological match Elo reached (distinct from global Bradley-Terry MMR)";
-      const tile2Html = avgOvEpa !== null
-        ? `<div class="pc-ov-tile" title="Average Expected Points Added per recorded match in selected scope"><span class="pc-stat-lbl">match epa</span><span class="pc-ov-val tabnum ${avgOvEpa >= 0 ? "pos" : "neg"}">${fmt(avgOvEpa, 2, true)}</span><span class="pc-stat-sub tabnum">${ovEpas.length}g PBP avg</span></div>`
-        : `<div class="pc-ov-tile" title="Net chronological Elo change over selected matches"><span class="pc-stat-lbl">elo delta</span><span class="pc-ov-val tabnum ${ovDelta >= 0 ? "pos" : "neg"}">${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}</span><span class="pc-stat-sub tabnum">${isRecent ? `last ${ovGames.length}g` : (isRankedScope ? "ranked net" : "career net")}</span></div>`;
-      const rkPbp = isRankedScope ? (rankedPbpByMmrIdx.get(pl.idx) || null) : null;
-      const tilePbp = rkPbp || (pbp && pbp.qualified ? pbp : null);
-      const tile3Lbl = rkPbp ? "ranked o/d vpm" : "o / d vpm";
-      const tile3Sub = tilePbp ? `${tilePbp.rallies.toLocaleString()}R · ±${fmt(tilePbp.vpm_se ?? 0, 1)}${isRankedScope && !rkPbp ? " (career)" : ""}` : "";
-      const tile3Html = tilePbp
-        ? `<div class="pc-ov-tile" title="Offensive and Defensive Volleyball Plus-Minus per 100 rallies"><span class="pc-stat-lbl">${tile3Lbl}</span><span class="pc-ov-val tabnum" style="font-size:0.98rem;"><span class="${tilePbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(tilePbp.o_vpm, 1, true)}</span> / <span class="${tilePbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(tilePbp.d_vpm, 1, true)}</span></span><span class="pc-stat-sub tabnum">${tile3Sub}</span></div>`
-        : `<div class="pc-ov-tile" title="${esc(peakEloTip)}"><span class="pc-stat-lbl">peak elo</span><span class="pc-ov-val tabnum">${Math.round(pl.peak_elo).toLocaleString()}</span><span class="pc-stat-sub tabnum">low ${Math.round(pl.low_elo).toLocaleString()}</span></div>`;
-      const ovScopeLabel = isRecent ? `matches (last ${ovGames.length})` : (isRankedScope ? "matches (ranked)" : "matches");
-      const matchCardRows = isScoped ? {
-        n: ovGames.length,
-        rows: [
-          ["matches", String(ovGames.length)],
-          isRankedScope ? ["of total", String(pl.gp)] : ["ranked", ovRanked ? String(ovRanked) : "-"],
-          ["net elo", `${ovDelta >= 0 ? "+" : ""}${Math.round(ovDelta)}`, ovDelta >= 0 ? "pos" : "neg"],
-          ["best streak", `${ovBestStreak}W`, ovBestStreak >= 5 ? "pos" : ""],
-        ]
-      } : {
-        n: pl.gp,
-        rows: [["total matches", String(pl.gp)], ["ranked games", rankedCount ? String(rankedCount) : "-"], ["peak elo", Math.round(pl.peak_elo).toLocaleString(), "", peakEloTip], ["best streak", `${pl.longest_win}W`, pl.longest_win >= 5 ? "pos" : ""]]
-      };
-      const ovScopeOpts = rankedCount > 0
-        ? [["all", "all"], ["ranked", "ranked"], ["recent", "last 20"]]
-        : [["all", "all"], ["recent", "last 20"]];
 
       bodyEl.innerHTML = `${pcUploadNudgeHtml(pl, pbp)}<div class="pc-split">
         <div class="panel pc-matches-panel">
           <div class="between">
-            <div class="row" style="gap:10px;"><h3>match history</h3><span class="muted tabnum">${filtered.length} games · click any match for rosters</span></div>
-            <div class="seg-control" role="group" aria-label="Filter match mode">
-              ${modeOpts.map(m => `<button type="button" class="seg-btn ${state.pcModeFilter === m ? "is-active" : ""}" aria-pressed="${state.pcModeFilter === m ? "true" : "false"}" data-pc-mode="${m}">${m}</button>`).join("")}
-            </div>
+            <h3>match history</h3>
+            <span class="muted tabnum" style="font-weight:700;font-size:0.8rem;">${filtered.length} games</span>
           </div>
           <div class="pc-match-list">${matchRowsHtml}</div>
           ${pcPaginationHtml(state.pcPage, totalPages)}
@@ -520,26 +578,13 @@
         <aside class="panel pc-side">
           <div class="between">
             <h3>overview</h3>
-            <div class="seg-control" role="group" aria-label="Overview scope">
-              ${ovScopeOpts.map(([val, lbl]) => `<button type="button" class="seg-btn ${state.pcOvScope === val ? "is-active" : ""}" aria-pressed="${state.pcOvScope === val ? "true" : "false"}" data-pc-scope="${val}">${lbl}</button>`).join("")}
-            </div>
+            ${isScoped ? `<span class="muted" style="font-size:0.74rem;font-weight:600;">career</span>` : ""}
           </div>
-          <div class="pc-ov-kpis">
-            <div class="pc-ov-tile"><span class="pc-stat-lbl">win rate</span><span class="pc-ov-val tabnum ${ovPct >= 50 ? "pos" : "neg"}">${ovPct.toFixed(1)}%</span><span class="pc-stat-sub tabnum">${ovW}W - ${ovL}L</span></div>
-            ${tile2Html}${tile3Html}
-          </div>
-          <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Click to inspect full role breakdown" data-pc-jump="roles">${pcRadarSvg(pl, pbp, skills)}</div>
-          ${isScoped ? `<span class="muted" style="font-size:0.74rem;">Offense, setting, and defense below reflect career averages (all matches).</span>` : ""}
-          ${pcSideStatCardsHtml(sp, st, lb, br, matchCardRows, ovScopeLabel)}
+          <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Open full role breakdown" data-pc-jump="roles">${pcRadarSvg(pl, pbp, skills)}</div>
+          ${pcRoleCardsHtml(sp, st, lb)}
         </aside>
       </div>`;
 
-      bodyEl.querySelectorAll("[data-pc-mode]").forEach(b => b.addEventListener("click", () => {
-        state.pcModeFilter = b.dataset.pcMode; state.pcPage = 1; renderSimplePlayer();
-      }));
-      bodyEl.querySelectorAll("[data-pc-scope]").forEach(b => b.addEventListener("click", () => {
-        state.pcOvScope = b.dataset.pcScope; renderSimplePlayer();
-      }));
       bodyEl.querySelectorAll("[data-pc-page]").forEach(b => b.addEventListener("click", () => {
         if (!b.disabled) { state.pcPage = Number(b.dataset.pcPage); renderSimplePlayer(); }
       }));

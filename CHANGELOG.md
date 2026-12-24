@@ -1,5 +1,13 @@
 # What's New
 
+## 2026-12-24 — Cleaner Player Card & Role Icons
+
+- **Redesigned Player Card banner:** Rating movement, a 24h to 30d trend graph, your last 10 results, win rate, overall impact, points per game, and match count now sit together in one header instead of a separate movement bar. Short player ID codes only appear when two players share the same name.
+- **Unified match filters:** Switching between All, Ranked, Last 20, 4v4, and 5v5 now updates the banner record and match history together from one control bar.
+- **Scannable match history:** Each match row now shows your role icon, `WIN`/`LOSS` with the score, a centered impact bar with the game score underneath, and your rating change with a short date. Stage names, full touch counts, and teammate rosters stay one click away inside each expanded row and full match recap.
+- **Visual role cards beside the pentagon:** Replaced the four dense stat boxes with clean visual cards for **Offense** (kill/live/error bar, Kill-Err, and Block EPA), **Setting** (assist conversion, clean sets, and pure set vs 2T attack split), and **Libero** (Receives and Digs compared to an average defender), while keeping the 5-role pentagon radar above them with a dashed average ring.
+- **Consistent role icons:** Spiker, Setter, Libero, Server, and Blocker badges across the Home podium, Top 3 sidebar, and Player Card now reuse the same icons already used in Match Recaps.
+
 ## 2026-12-24 — True Box Score Match Recaps
 
 - **Familiar Simple box score, minus the misleading counts:** Simple Match Recaps now mirror the in-game scoreboard (`EPA · pts · attack · blk · set · ast · def`) with green/red team bars showing `X / Y on plays` (points scored directly from hits, blocks, and aces vs opponent errors). Serves and setter second-touch hits are separated from wing attacks, blocks show stuffs over touches, and hovering any stat reveals the full breakdown (aces, errors, stuffed swings, receives, digs, and missed zone balls).

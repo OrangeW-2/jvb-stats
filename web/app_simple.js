@@ -11,6 +11,16 @@
   }
   const dupTagHtml = (dups, item) => (dups.has(item.name) && item.id) ? ` <span class="muted tabnum" style="font-size:0.75rem;">${esc(item.id)}</span>` : "";
 
+  const ROLE_ICON_PATHS = {
+    spiker: '<path d="M5 5l14 14"/><path d="M19 9v10H9"/>',
+    setter: '<path d="M4 17c3-9 13-9 16 0"/><path d="M12 4v4"/><path d="M9.5 6.5 12 4l2.5 2.5"/>',
+    libero: '<path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z"/>',
+    srv: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+    blk: '<rect x="4" y="4" width="6" height="16" rx="2"/><rect x="14" y="4" width="6" height="16" rx="2"/>'
+  };
+  const roleIconSvg = (k, sz = 16) => ROLE_ICON_PATHS[k] ? `<svg class="role-ic" width="${sz}" height="${sz}" viewBox="0 0 24 24" aria-hidden="true">${ROLE_ICON_PATHS[k]}</svg>` : "";
+  const roleBadgeHtml = (k, cfg, cls = "") => `<span class="role-badge${cls ? " " + cls : ""}" style="background:${cfg.color};" title="${esc(cfg.label)}">${roleIconSvg(k, cls.includes("sm") ? 13 : 16)}</span>`;
+
   const ROLE_ORDER = ["spiker", "setter", "libero", "srv", "blk"];
   const ROLE_CFG = {
     spiker: {
@@ -347,21 +357,21 @@
         mmr_idx: topPlayer.mmr_idx, advTab: "scatter"
       } : null,
       bSpk ? {
-        badge: ROLE_CFG.spiker.short, lbl: "#1 spiker", color: ROLE_CFG.spiker.color, ink: ROLE_CFG.spiker.ink,
+        roleKey: "spiker", badge: ROLE_CFG.spiker.short, lbl: "#1 spiker", color: ROLE_CFG.spiker.color, ink: ROLE_CFG.spiker.ink,
         val: bSpk.name, name: bSpk.name, id: bSpk.id,
         sub: `${fmt(bSpk.kill_pct, 1)}% kills · ${fmt(bSpk.err_pct, 1)}% err · ${bSpk.att.toLocaleString()} swings`,
         tip: "Top qualified Spiker by attacking impact",
         mmr_idx: bSpk.mmr_idx, advTab: "spiker"
       } : null,
       bSet ? {
-        badge: ROLE_CFG.setter.short, lbl: "#1 setter", color: ROLE_CFG.setter.color, ink: ROLE_CFG.setter.ink,
+        roleKey: "setter", badge: ROLE_CFG.setter.short, lbl: "#1 setter", color: ROLE_CFG.setter.color, ink: ROLE_CFG.setter.ink,
         val: bSet.name, name: bSet.name, id: bSet.id,
         sub: `${fmt(bSet.att_pct, 1)}% attackable · ${fmt(bSet.set_share, 1)}% of their touches`,
         tip: "Top qualified Setter by setting impact",
         mmr_idx: bSet.mmr_idx, advTab: "setter"
       } : null,
       bLib ? {
-        badge: ROLE_CFG.libero.short, lbl: "#1 libero", color: ROLE_CFG.libero.color, ink: ROLE_CFG.libero.ink,
+        roleKey: "libero", badge: ROLE_CFG.libero.short, lbl: "#1 libero", color: ROLE_CFG.libero.color, ink: ROLE_CFG.libero.ink,
         val: bLib.name, name: bLib.name, id: bLib.id,
         sub: `${fmt(bLib.in_sys, 1)}% pass-to-attack · ${fmt(bLib.err_pct, 1)}% errors`,
         tip: "Top qualified Libero by passing and digging impact",
@@ -374,7 +384,7 @@
       <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}" data-hkpi="${i}" role="button" tabindex="0" title="${esc(c.tip)}">
         ${c.hero ? VB_WATERMARK_SVG : ""}
         <div class="s-kpi-head">
-          <span class="role-badge ${c.hero ? "is-hero" : ""}" style="${c.hero ? "" : `background:${c.color};`}">${esc(c.badge)}</span>
+          ${c.hero ? `<span class="role-badge is-hero">${esc(c.badge)}</span>` : roleBadgeHtml(c.roleKey, ROLE_CFG[c.roleKey], "role-badge-sm")}
           <span class="s-kpi-lbl" style="${c.ink ? `color:${c.ink};` : ""}">${esc(c.lbl)}</span>
         </div>
         <div class="s-kpi-val">${esc(c.val)}</div>
@@ -517,7 +527,7 @@
       const rows = ROLE_STORE[k].sorted.slice(0, 3);
       return `<div class="s-podium-group">
         <div class="s-podium-hdr">
-          <span class="s-podium-role-wrap"><span class="role-badge role-badge-sm" style="background:${cfg.color};">${esc(cfg.short)}</span><span class="s-podium-role" style="color:${cfg.ink};">${esc(cfg.label)}</span></span>
+          <span class="s-podium-role-wrap">${roleBadgeHtml(k, cfg, "role-badge-sm")}<span class="s-podium-role" style="color:${cfg.ink};">${esc(cfg.label)}</span></span>
           <button type="button" class="quick-link" data-role-jump="${k}">all ${cfg.label.toLowerCase()}s</button>
         </div>
         ${rows.map((r, i) => `
@@ -533,7 +543,7 @@
       const c = ROLE_CFG[x.key];
       return `<button type="button" class="s-podium-row" data-role-jump="${x.key}">
         <span class="s-row-left" style="gap:8px;">
-          <span class="role-badge role-badge-sm" style="background:${c.color};">${esc(c.short)}</span>
+          ${roleBadgeHtml(x.key, c, "role-badge-sm")}
           <span class="s-row-title" style="font-size:var(--text-sm);color:${c.ink};">#1 ${esc(c.label.toLowerCase())}</span>
         </span>
         <span class="muted tabnum">${esc(x.top.name)} · ${esc(c.podiumStat(x.top))}</span>
