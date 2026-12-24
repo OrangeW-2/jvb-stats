@@ -674,20 +674,25 @@ const __jvbVbrParser = (() => {
               if (b[bi].k === "burst" && Math.abs(numVal(b[bi].t) - ownT) <= 0.005) { ownBi = bi; break; }
             }
           }
+          const seenBbSfx = new Set();
           for (let bi = 0; bi < b.length; bi++) {
             const ev = b[bi];
             if (ev.k !== "burst" || bi === ownBi || !ev.d || typeof ev.d !== "object") continue;
             if (typeof ev.d.slot === "number" && ev.d.slot >= 0) continue;
-            const bt = numVal(ev.t), sfxs = new Set();
+            const bt = numVal(ev.t), sfxs = new Set(), bbIdxs = [];
             let hasBbFloat = false;
             for (let j = 0; j < b.length; j++) {
               const x = b[j];
               if (Math.abs(numVal(x.t) - bt) > 0.01 || !x.d || typeof x.d !== "object") continue;
-              if (x.k === "sfx" && typeof x.d.n === "string") sfxs.add(x.d.n);
-              else if (x.k === "float" && x.d.t === "block broken!" && numVal(x.d.s, -1) >= 0) hasBbFloat = true;
+              if (x.k === "sfx" && typeof x.d.n === "string") {
+                sfxs.add(x.d.n);
+                if (x.d.n === "block_break") bbIdxs.push(j);
+              } else if (x.k === "float" && x.d.t === "block broken!" && numVal(x.d.s, -1) >= 0) hasBbFloat = true;
             }
             const oppSide = lastSide === 1 || lastSide === -1 ? -lastSide : 0;
             if (sfxs.has("block_break")) {
+              if (bbIdxs.length && bbIdxs.every(idx => seenBbSfx.has(idx))) continue;
+              bbIdxs.forEach(idx => seenBbSfx.add(idx));
               if (!hasBbFloat) targets.push([ev, "block", oppSide]);
             } else if (sfxs.has("block_hard")) {
               targets.push([ev, "block", oppSide]);

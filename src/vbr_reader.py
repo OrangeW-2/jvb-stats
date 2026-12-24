@@ -564,6 +564,7 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
                     if ev.get("k") == "burst" and abs(_safe_float(ev.get("t")) - own_t) <= OWN_BURST_WINDOW_S:
                         own_bi = bi
                         break
+            seen_bb_sfx: set[int] = set()
             for bi, ev in enumerate(b):
                 if ev.get("k") != "burst" or bi == own_bi:
                     continue
@@ -574,8 +575,9 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
                     continue
                 bt = _safe_float(ev.get("t"))
                 sfxs: set[str] = set()
+                bb_idxs: list[int] = []
                 has_bb_float = False
-                for x in b:
+                for xi, x in enumerate(b):
                     if abs(_safe_float(x.get("t")) - bt) > STANDALONE_WINDOW_S:
                         continue
                     xd = x.get("d")
@@ -583,10 +585,15 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
                         continue
                     if x.get("k") == "sfx" and isinstance(xd.get("n"), str):
                         sfxs.add(xd["n"])
+                        if xd["n"] == "block_break":
+                            bb_idxs.append(xi)
                     elif x.get("k") == "float" and xd.get("t") == "block broken!" and int(_safe_float(xd.get("s"), -1)) >= 0:
                         has_bb_float = True
                 opp_side = -last_side if last_side in (1, -1) else 0
                 if "block_break" in sfxs:
+                    if bb_idxs and all(xi in seen_bb_sfx for xi in bb_idxs):
+                        continue
+                    seen_bb_sfx.update(bb_idxs)
                     if not has_bb_float:
                         targets.append((ev, "block", opp_side))
                 elif "block_hard" in sfxs:

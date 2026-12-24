@@ -1,5 +1,9 @@
 # What's New
 
+## 2026-12-24 — Broken Block Double-Count Fix
+
+- **Stopped double-counting broken blocks in standard replays:** Previously, when a spike broke through a block, standard replays counted that single play as two back-to-back blocks against the same blocker (and sometimes three or four), dragging down Blocker ratings, Block EPA, and single-match recap lines for players who contested hard swings. Each broken block now counts once, and existing replays automatically recalculate on rebuild.
+
 ## 2026-12-24 — Cleaner Player Card & Role Icons
 
 - **Redesigned Player Card & Home pinned banner:** Rating movement, a 24h to 30d trend graph, your last 10 results, win rate, overall impact, points per game, and match count now sit together in one header on both your Player Card and your pinned Home banner instead of separate movement bars. Short player ID codes only appear when two players share the same name.

@@ -300,6 +300,7 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
         for bi, ev in enumerate(buf):
             if ev["k"] == "burst" and abs(ev["t"] - own_t) <= OWN_BURST_WINDOW_S:
                 own_burst = bi  # the burst paired with the following combo
+    seen_bb_sfx: set[int] = set()
     for bi, ev in enumerate(buf):
         if ev["k"] != "burst" or bi == own_burst:
             continue
@@ -313,6 +314,14 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
         raw_hint = ed.get("slot") if isinstance(ed, dict) else None
         hint_slot = int(raw_hint) if isinstance(raw_hint, (int, float)) and not isinstance(raw_hint, bool) and int(raw_hint) >= 0 else -1
         if "block_break" in sfxs:
+            # A broken block emits 2+ bursts (break marker + continuation spike) sharing one sfx.
+            bb_idxs = [
+                xi for xi, x in enumerate(buf)
+                if x["k"] == "sfx" and x["d"].get("n") == "block_break" and abs(x["t"] - bt) <= STANDALONE_WINDOW_S
+            ]
+            if bb_idxs and all(xi in seen_bb_sfx for xi in bb_idxs):
+                continue
+            seen_bb_sfx.update(bb_idxs)
             slot = flags["block_break_slot"] if (flags["has_block_break"] and flags["block_break_slot"] >= 0) else hint_slot
             kind = "block"
             power = 1.0
