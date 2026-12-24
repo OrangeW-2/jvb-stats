@@ -37,7 +37,9 @@ PHASE_PRIOR_M = 30.0
 GRADE_PRIOR_M = 15.0
 REACH_LR_C = 1.0
 VTCH_RIDGE_ALPHA = 50.0
-OAA_TOUCH_SHARE = 0.20
+# 0.0 keeps Cov-OAA orthogonal to touch quality, improves/ties global h4/cov/sr/dig
+# split-half reliability, and avoids a +1.82 pts/100 save bias in touched-only match recaps.
+OAA_TOUCH_SHARE = 0.0
 OAA_OPP_SHRINK = 550.0
 OAA_SR_SHRINK = 200.0
 OAA_DIG_SHRINK = 250.0

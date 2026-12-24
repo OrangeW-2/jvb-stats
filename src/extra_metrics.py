@@ -585,11 +585,12 @@ def compute_match_grade_sheets(
         ta_set = set(m.team_a)
         tb_set = set(m.team_b)
         p_agg: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"r": 0, "epa": 0.0, "spk_d": 0.0, "spk_n": 0, "set_d": 0.0, "set_n": 0, "lib_d": 0.0, "lib_n": 0}
+            lambda: {"r": 0, "epa": 0.0, "spk_d": 0.0, "spk_n": 0, "set_d": 0.0, "set_n": 0, "lib_d": 0.0, "lib_n": 0, "blk_d": 0.0, "blk_n": 0}
         )
         for ri, r in sess_rallies[sess]:
             cs = r["contacts"]
             std_epas = oof_std_epas[ri]
+            block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
             for pk in set(r["team_pos"] + r["team_neg"]):
                 if pk and not pk.startswith("CPU::"):
                     p_agg[pk]["r"] += 1
@@ -597,7 +598,11 @@ def compute_match_grade_sheets(
                 pk = c.get("key")
                 if not pk or pk.startswith("CPU::"):
                     continue
-                p_agg[pk]["epa"] += float(std_epas[i])
+                epa_i = float(std_epas[i])
+                p_agg[pk]["epa"] += epa_i
+                if c.get("kind") == "block" and block_ok:
+                    p_agg[pk]["blk_d"] += epa_i
+                    p_agg[pk]["blk_n"] += 1
                 rd = rally_role_deltas.get((ri, i))
                 if rd:
                     rk, dval = rd
@@ -611,9 +616,10 @@ def compute_match_grade_sheets(
             a_v = rm._clean_num(100.0 * d["spk_d"] / d["spk_n"], 1) if d["spk_n"] >= 2 else None
             s_v = rm._clean_num(100.0 * d["set_d"] / d["set_n"], 1) if d["set_n"] >= 2 else None
             l_v = rm._clean_num(100.0 * d["lib_d"] / d["lib_n"], 1) if d["lib_n"] >= 2 else None
+            b_v = rm._clean_num(d["blk_d"], 2) if d["blk_n"] >= 1 else None
             rows.append([
                 nm, mmr_key_to_idx.get(pk, -1), team_ab, d["r"],
-                round(d["epa"], 2), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"],
+                round(d["epa"], 2), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"], b_v, d["blk_n"],
             ])
         rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows
@@ -827,12 +833,19 @@ def _compute_match_grade_sheets_packed(
         r_count = np.zeros(uk.size, dtype=np.float64)
     if contact_keys.size:
         pair_idx = np.searchsorted(uk, contact_keys)
-        epa_sum = np.bincount(pair_idx, weights=epas_flat[cidx].astype(np.float64), minlength=uk.size)
+        epa_c = epas_flat[cidx].astype(np.float64)
+        epa_sum = np.bincount(pair_idx, weights=epa_c, minlength=uk.size)
         contact_count = np.bincount(pair_idx, minlength=uk.size)
+        blk_id = p.kind_to_id.get("block", -1)
+        blk_sel = (p.c_kind[cidx] == blk_id) & p.r_block_ok[p.c_rally[cidx]]
+        blk_sums = np.bincount(pair_idx[blk_sel], weights=epa_c[blk_sel], minlength=uk.size) if blk_sel.any() else np.zeros(uk.size, dtype=np.float64)
+        blk_cnts = np.bincount(pair_idx[blk_sel], minlength=uk.size) if blk_sel.any() else np.zeros(uk.size, dtype=np.int64)
     else:
         pair_idx = np.empty(0, dtype=np.int64)
         epa_sum = np.zeros(uk.size, dtype=np.float64)
         contact_count = np.zeros(uk.size, dtype=np.int64)
+        blk_sums = np.zeros(uk.size, dtype=np.float64)
+        blk_cnts = np.zeros(uk.size, dtype=np.int64)
     code_map = {"lib": 1, "set": 2, "spk": 3}
     if role_code is None or role_delta is None:
         role_code = np.zeros(p.n_c, dtype=np.int8)
@@ -887,12 +900,14 @@ def _compute_match_grade_sheets_packed(
                 sn = int(role_cnts["spk"][j])
                 stn = int(role_cnts["set"][j])
                 ln = int(role_cnts["lib"][j])
+                bn = int(blk_cnts[j])
                 a_v = rm._clean_num(100.0 * role_sums["spk"][j] / sn, 1) if sn >= 2 else None
                 s_v = rm._clean_num(100.0 * role_sums["set"][j] / stn, 1) if stn >= 2 else None
                 l_v = rm._clean_num(100.0 * role_sums["lib"][j] / ln, 1) if ln >= 2 else None
+                b_v = rm._clean_num(float(blk_sums[j]), 2) if bn >= 1 else None
                 rows.append([
                     nm, mmr_key_to_idx.get(pk, -1), team_ab, int(r_count[j]),
-                    round(float(epa_sum[j]), 2), a_v, sn, s_v, stn, l_v, ln,
+                    round(float(epa_sum[j]), 2), a_v, sn, s_v, stn, l_v, ln, b_v, bn,
                 ])
             rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows

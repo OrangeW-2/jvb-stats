@@ -412,7 +412,7 @@
     return `
       <div class="tbl-wrap" style="margin-top:8px;max-height:240px;">
         <table class="tabnum">
-          <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th>L-Eff</th></tr></thead>
+          <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th title="Per-touch pass quality delta (pts/100 touches)">L-Eff</th><th title="Total blocking EPA added in this match (block count)">Blk</th></tr></thead>
           <tbody>${rows.map(r => `
             <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}"${r[1] >= 0 ? ' tabindex="0"' : ""}>
               <td class="left"><b>${esc(safeName(r[0], ""))}</b></td>
@@ -422,6 +422,7 @@
               <td class="right ${valCls(r[5])}">${r[5] !== null ? `${fmt(r[5], 1, true)} <span class="muted">(${r[6]})</span>` : "-"}</td>
               <td class="right ${valCls(r[7])}">${r[7] !== null ? `${fmt(r[7], 1, true)} <span class="muted">(${r[8]})</span>` : "-"}</td>
               <td class="right ${valCls(r[9])}">${r[9] !== null ? `${fmt(r[9], 1, true)} <span class="muted">(${r[10]})</span>` : "-"}</td>
+              <td class="right ${valCls(r[11])}">${(r[11] !== null && r[11] !== undefined && r[12] > 0) ? `${fmt(r[11], 2, true)} <span class="muted">(${r[12]})</span>` : "-"}</td>
             </tr>`).join("")}
           </tbody>
         </table>

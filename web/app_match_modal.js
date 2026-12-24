@@ -18,7 +18,9 @@
     const m = getMatchByIdx(matchIdx);
     if (IS_SPLIT_DATA && (!m || MATCH_GRADES[String(matchIdx)] === undefined)) {
       body.innerHTML = `<p class="muted">Loading match recap...</p>`;
-      openModal(matchModalEl, closeMatchBtn);
+      const modalBox = matchModalEl.querySelector(".modal-box");
+    if (modalBox) modalBox.style.maxWidth = "780px";
+    openModal(matchModalEl, closeMatchBtn);
       ensureMatchData(matchIdx).then(() => {
         if (!matchModalEl.classList.contains("hidden") && matchModalEl.dataset.loadingMatch === String(matchIdx)) {
           openMatchModal(matchIdx, { skipUrl: true });
@@ -36,7 +38,9 @@
     }
     if (!m) {
       body.innerHTML = `<p class="muted">Match data unavailable.</p>`;
-      openModal(matchModalEl, closeMatchBtn);
+      const modalBox = matchModalEl.querySelector(".modal-box");
+    if (modalBox) modalBox.style.maxWidth = "780px";
+    openModal(matchModalEl, closeMatchBtn);
       return;
     }
     const [ts, mode, stage, sa, sb, wA, tA, tB, isRanked] = m;
@@ -54,11 +58,12 @@
     if (grades && grades.length) {
       const sorted = [...grades].sort((a, b) => ((a[2] === winSide ? 0 : 1) - (b[2] === winSide ? 0 : 1)) || (b[4] - a[4]));
       const fmtRole = (v, n) => v !== null ? `${fmt(v, 1, true)} <span class="muted">(${n})</span>` : "-";
+      const fmtBlk = (v, n) => (v !== null && v !== undefined && n > 0) ? `<span class="${v >= 0 ? "pos" : "neg"}">${fmt(v, 2, true)}</span> <span class="muted">(${n})</span>` : "-";
       gradeHtml = `<div>
         <h3 style="margin-bottom:8px;">player impact breakdown</h3>
         <div class="tbl-wrap" style="max-height:300px;">
           <table class="tabnum">
-            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th>Libero</th></tr></thead>
+            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th title="Per-touch pass quality delta (pts/100 touches); Libero tab L-Eff also credits team coverage saves">Libero</th><th title="Total blocking EPA added in this match (block count)">Block</th></tr></thead>
             <tbody>${sorted.map(r => {
               const nm = safeName(r[0], "");
               const isWin = r[2] === winSide;
@@ -72,6 +77,7 @@
                 <td class="right">${fmtRole(r[5], r[6])}</td>
                 <td class="right">${fmtRole(r[7], r[8])}</td>
                 <td class="right">${fmtRole(r[9], r[10])}</td>
+                <td class="right">${fmtBlk(r[11], r[12])}</td>
               </tr>`;
             }).join("")}</tbody>
           </table>
@@ -109,6 +115,8 @@
         bindKeyActivate(el, act);
       }
     });
+    const modalBox = matchModalEl.querySelector(".modal-box");
+    if (modalBox) modalBox.style.maxWidth = "780px";
     openModal(matchModalEl, closeMatchBtn);
     if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: false });
   }

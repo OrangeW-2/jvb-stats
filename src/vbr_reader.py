@@ -477,6 +477,54 @@ OWN_BURST_WINDOW_S = 0.005
 FRAME_VER_SUPPORTED = 10
 FRAME_HEADER_FLOATS = 10
 FRAME_PLAYER_FLOATS = 26
+# Calibrated v10 frame layout (uploads remain restricted to contact coords only;
+# these constants document the local-replay binary schema without altering payloads).
+# Header H[0:10]: 0=t_s, 1=0 (unused), 2..4=ball_pos(x,y,z), 5..7=ball_vel(vx,vy,vz),
+#   8=ball_state(+1 held/dead, 0 live, -1 bigspike trail), 9=fx_spin([-12,12], H[8]==0).
+# Player P[0:26]: 0..2=pos(x,y,z; y=-100 hidden), 3..5=vel(vx,vy,vz),
+#   6=yaw_rad(atan2(dx,dz), Godot Y-up), 7..8=aim_or_target_xz (unverified),
+#   9..10=move_input_xz(|v|<=1), 11=state_flags_bitmask, 12=jump_charge(0..0.80),
+#   13=low_set_squash_t(-0.02..1.0), 14=slide_or_dist_acc (unverified),
+#   15=dive_t(-0.02..0.50), 16=speed_scale(0..1), 17=charge_hold_t(0..0.75, up),
+#   18=swing_act_t(-0.033..1.0), 19=hit_recov_t(0..1.0, -5/s), 20=getup_burnout_t(0..0.75),
+#   21=contact_stun_t(0..1.20; ~0.92 block_hit), 22=post_touch_t(0..3.60; 2.4 normal/3.6 burnout),
+#   23=land_recov_t(0..0.35), 24=packed_flags_and_stamina, 25=2*(clip_idx+1)+phase([0,1]).
+# meta["clips"] order varies per replay (36..49 clips); decode P[25] against that file's list.
+V10_HDR_BALL_STATE = 8
+V10_HDR_FX_SPIN = 9
+V10_PLY_YAW = 6
+V10_PLY_FLAGS = 11
+V10_PLY_STAMINA_FLAGS = 24
+V10_PLY_CLIP_PHASE = 25
+# Verified P[11] bits (100% / high-phi clip matches across local v10 replays):
+V10_F11_SWING_LATCH = 1 << 0       # spike/spike_light 99%
+V10_F11_HANDS_ACTIVE = 1 << 1      # block 100%, spike/spike_light 99%
+V10_F11_ON_GROUND = 1 << 2         # py>0.05 r=-0.99
+V10_F11_BLOCK_HIT = 1 << 5         # block_hit & block_hit_ot 100%
+V10_F11_STRAFE_BACK = 1 << 12      # strafe_left/right/fwd 100%
+V10_F11_GETUP_BACK = 1 << 13       # getup_back 95%
+V10_F11_AIR_RISE = 1 << 16         # set_air/backset_air 100%, block_hit_ot 96%
+V10_F11_AIR_FALL = 1 << 17         # block_hit 93%, jump_fall 72%
+V10_F11_DIVE_R = 1 << 20           # dive_r 100%, dive_l 0%
+V10_F11_DIVE_L = 1 << 21           # dive_l 100%, dive_r 0%
+V10_F11_SPIKE_PEAK = 1 << 22       # peak swing frame (~0.12s)
+V10_F11_KICK_R = 1 << 23           # kick_r 100%
+V10_F11_KICK_L = 1 << 24           # kick_l 100%
+# Verified P[24] bits (bits 6..11 = 6-bit quantized stamina 0..63):
+V10_F24_BACK_R = 1 << 0            # recieve_r/back 100%, backset_air 95%
+V10_F24_BACK_L = 1 << 1            # recieve_l/back 100%, backset_air 95%
+V10_F24_SET_LOW = 1 << 2           # set_low 100%
+V10_F24_SPRINT = 1 << 4            # sprint/sprint_start 100%
+V10_F24_DIVE_BURNOUT = 1 << 5      # dive_burnout 100% (r=+1.00)
+V10_F24_STAMINA_SHIFT = 6          # (P[24] >> 6) & 0x3F; dive_l/r max 32, burnout med 9
+V10_F24_STAMINA_MASK = 0x3F
+V10_F24_EXHAUSTED_LOCK = 1 << 12   # dive_burnout 100% (persists into recovery)
+V10_F24_JUMP_RISE2 = 1 << 13       # jump_rise2/jump_rise2_L 100%, jump_rise 0%
+V10_F24_BLOCK_HIT_OT = 1 << 15     # block_hit_ot 100%, block_hit 0% (sticky latch)
+V10_F24_OFF_COURT = 1 << 17        # py < -1.0 (r=+1.00)
+V10_F24_SPIKE_LIGHT = 1 << 18      # spike_light/spike_light_l 100%, spike 0%
+# Note: P[22] is a general 2.4s/3.6s post-touch timer, kept unchanged here for
+# parity with existing block attribution; P[11] b5 / P[25] clips are tighter signals.
 BLK_POSE_OFFSET = 22
 BLK_POSE_BONUS = 1.0
 BLK_AIR_MIN_Y = 0.25

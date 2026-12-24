@@ -317,6 +317,35 @@ def test_sanitize_richness_and_rally_rank() -> None:
     assert sanitize.rally_session_rank("vbr", 0) == (-1, 0)
 
 
+def test_vbr_coord_allowlist_preserves_vec3_and_drops_non_coords() -> None:
+    import corpus_db  # noqa: PLC0415
+
+    assert {"frames", "pose_frames", "poses"}.issubset(sanitize.FORBIDDEN_KEYS)
+    assert sanitize.sanitize_vec3([1.123456, 2, -3.5]) == [1.1235, 2.0, -3.5]
+    assert sanitize.sanitize_vec3([1, 2, 3, 4]) is None
+    assert sanitize.sanitize_vec3([True, 2, 3]) is None
+    with pytest.raises(ValueError, match="Non-finite"):
+        sanitize.sanitize_vec3([float("nan"), 0.0, 0.0])
+
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.0, "k": "burst", "d": {"s": 2.0, "p": [1, 2, 3], "d": [0.5, 14.5, -2.5], "w": 0.1, "slot": 4}}
+    ) == {"t": 5.0, "k": "burst", "d": {"s": 2.0, "p": [1.0, 2.0, 3.0], "d": [0.5, 14.5, -2.5], "vy": 14.5, "vz": -2.5, "slot": 4}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.0, "k": "burst", "d": {"s": 1.2, "vy": 9.1, "vz": -1.2}}
+    ) == {"t": 5.0, "k": "burst", "d": {"s": 1.2, "vy": 9.1, "vz": -1.2}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.5, "k": "bigspike", "d": {"p": [1, 2, 3], "d": [4, 5, 6], "c": [1, 1, 1, 1], "t": 3}}
+    ) == {"t": 5.5, "k": "bigspike", "d": {"p": [1.0, 2.0, 3.0], "d": [4.0, 5.0, 6.0]}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.6, "k": "fx_impact", "d": {"p": [0, 4, -1], "a": [2, -3, 12], "s": 2.0, "hv": True, "c": [1, 0, 0, 1]}}
+    ) == {"t": 5.6, "k": "fx_impact", "d": {"p": [0.0, 4.0, -1.0], "a": [2.0, -3.0, 12.0]}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.7, "k": "combo_burst", "d": {"p": list(range(26)), "d": [7, 8, 9], "t": 3}}
+    ) == {"t": 5.7, "k": "combo_burst", "d": {"d": [7.0, 8.0, 9.0]}}
+    assert corpus_db._scrub_vbr_event({"t": 5.8, "k": "shock", "d": {"a": 0.85}}) == {"t": 5.8, "k": "shock"}
+    assert corpus_db._scrub_vbr_event({"t": 5.9, "k": "bigspike"}) == {"t": 5.9, "k": "bigspike"}
+
+
 # ---------------------------------------------------------------------------
 # pbp_ingest, extra_metrics, and ingest resilience tests
 # ---------------------------------------------------------------------------

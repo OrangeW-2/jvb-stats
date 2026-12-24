@@ -49,18 +49,18 @@ Uploading new match history triggers an automatic site rebuild (debounced with a
 3. Click upload. The dashboard packages and validates your bundle right in the browser.
 
 > [!TIP]
-> Select the full **`volleyball`** folder rather than only `data` so `.vbr` replays are included for play-by-play role stats. Your browser strips chat logs, cosmetic configs, settings, Steam tokens, and 3D pose frames locally before sending anything.
+> Select the full **`volleyball`** folder rather than only `data` so `.vbr` replays are included for play-by-play role stats. Your browser strips chat logs, cosmetic configs, settings, keybinds, Steam tokens, raw pose frames, and non-coordinate pose data locally before sending anything (only contact events and player/ball coordinates are kept).
 
 ### Option 2: Windows `.bat` Collector
 
-Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.1`, which also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or share it in the [Just Volleyball Stats Discord](https://discord.gg/3jnJx8TZR7).
+Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_just_volleyball_data.bat) (`v1.2`, which also checks `Documents` save backups) to produce a scrubbed `JustVolleyball_Data_*.zip`, then upload that `.zip` through the **Upload Data** dialog or share it in the [Just Volleyball Stats Discord](https://discord.gg/3jnJx8TZR7).
 
 > [!NOTE]
 > Have questions about uploading, want update alerts, or want to report a bug? Join the [Just Volleyball Stats Discord](https://discord.gg/3jnJx8TZR7).
 
 ### Play-by-Play Data Sources
 
-Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by [`src/vbr_pbp.py`](src/vbr_pbp.py) (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive. Both the browser uploader and collector `v1.1` store only contact events in `replays/vbr_replays.json` (no 3D ball positions or pose frames).
+Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by [`src/vbr_pbp.py`](src/vbr_pbp.py) (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive. Both the browser uploader and collector `v1.2` keep contact events plus base-game player and ball coordinates (`p`, `d`, `a`, `vy`, `vz`) in `replays/vbr_replays.json` (no `.vbtsess` mod telemetry, full raw pose frames, or non-coordinate pose data).
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
 <summary><strong>Worker Safeguards & Recommended R2 Lifecycle Rules</strong></summary>
 
 - **Upload Worker ([`worker/index.js`](worker/index.js), [`worker/wrangler.toml`](worker/wrangler.toml)):** Enforces strict `Origin` checks, `3/60s` per-IP and `4/hr` per-SteamID rate limits, global pending-inbox caps (`250` objects / `500 MB`), ZIP local-header/overlap/manifest-count validation, SHA-256 deduplication (`dedupe/`), hashed-SID object keys under `submissions/`, and conditional ETag dispatch state (`meta/dispatch_state.json`).
-- **Recommended R2 lifecycle rules:** Configure automatic expiration on `dedupe/` (`30-90` days) and `rejected/` (`14-30` days) so deduplication markers and quarantined bundles do not grow indefinitely.
+- **Recommended R2 lifecycle rules:** Processed `submissions/` objects are deleted immediately after compaction, and full replays overwrite shorter partial copies inside `corpus/jvb.sqlite.zst` (no raw pose-frame blobs are stored). Configure automatic expiration on `dedupe/` (`30-90` days) and `rejected/` (`14-30` days), and prune old `corpus/snapshots/` and `archive/` objects if approaching the free-tier 10 GB cap.
 - **CI/CD ([`rebuild.yml`](.github/workflows/rebuild.yml), [`ci.yml`](.github/workflows/ci.yml)):** `rebuild.yml` runs on pushes to `main` (ignoring docs/worker/test-only edits), Worker dispatches, a 4-hour cron fallback, or manual triggers. `ci.yml` runs `pytest`, `node --test`, and a `< 1,000`-line source check on pushes and PRs.
 
 </details>

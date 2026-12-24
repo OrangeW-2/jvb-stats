@@ -30,6 +30,28 @@ PLAYER_KEEP_KEYS: frozenset[str] = frozenset({
 
 RK_KEEP_KEYS: frozenset[str] = frozenset({"d", "from", "to"})
 
+VBR_COORD_VEC_KEYS: dict[str, str] = {
+    "burst": "d",
+    "bigspike": "d",
+    "combo_burst": "d",
+    "fx_impact": "a",
+}
+VBR_COORD_EVENT_KEYS: dict[str, frozenset[str]] = {
+    "burst": frozenset({"s", "p", "d", "vy", "vz", "slot"}),
+    "bigspike": frozenset({"p", "d"}),
+    "combo_burst": frozenset({"p", "d"}),
+    "fx_impact": frozenset({"p", "a"}),
+}
+
+
+def sanitize_vec3(raw: Any, *, field: str = "vec3") -> list[float] | None:
+    """Validate a 3-element numeric vector and return floats rounded to 4 decimals, else None."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in raw):
+        return None
+    return [round(strict_float(x, field=field), 4) for x in raw]
+
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (
     "novice", "rookie", "amateur", "semi-pro", "pro", "all-star",
 )

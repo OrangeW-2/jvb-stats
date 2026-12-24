@@ -512,6 +512,16 @@ public static class JvCollector {
         }
     }
 
+    private static bool TryFin(object v, out double o) {
+        o = 0.0; if (v == null || v is bool || v is string) return false;
+        try { o = Convert.ToDouble(v, CultureInfo.InvariantCulture); return !double.IsNaN(o) && !double.IsInfinity(o); }
+        catch { return false; }
+    }
+    private static double[] Vec3(object v) {
+        var l = v as IList; double x, y, z;
+        if (l == null || l.Count != 3 || !TryFin(l[0], out x) || !TryFin(l[1], out y) || !TryFin(l[2], out z)) return null;
+        return new double[] { RoundD(x, 4), RoundD(y, 4), RoundD(z, 4) };
+    }
     private static Dictionary<string, object> CompactEv(double t, string kind) {
         var ce = new Dictionary<string, object>(3);
         ce["t"] = t;
@@ -656,16 +666,30 @@ public static class JvCollector {
                             ce["d"] = cd;
                             cleanEvents.Add(ce);
                         } else if (kind == "burst") {
-                            var cd = new Dictionary<string, object>(2);
+                            var cd = new Dictionary<string, object>(6);
                             if (dd != null) {
                                 if (dd.Contains("s")) cd["s"] = DblVal(dd["s"]);
-                                var vec = dd.Contains("d") ? dd["d"] as IList : null;
-                                if (vec != null && vec.Count > 1) cd["vy"] = DblVal(vec[1]);
+                                var p = dd.Contains("p") ? Vec3(dd["p"]) : null; if (p != null) cd["p"] = p;
+                                var vec = dd.Contains("d") ? Vec3(dd["d"]) : null;
+                                if (vec != null) { cd["d"] = vec; cd["vy"] = vec[1]; cd["vz"] = vec[2]; }
+                                else {
+                                    var raw = dd.Contains("d") ? dd["d"] as IList : null; double v1, v2;
+                                    if (raw != null && raw.Count > 1 && TryFin(raw[1], out v1)) cd["vy"] = RoundD(v1, 4);
+                                    if (raw != null && raw.Count > 2 && TryFin(raw[2], out v2)) cd["vz"] = RoundD(v2, 4);
+                                }
+                                if (dd.Contains("slot") && !(dd["slot"] is bool)) { try { int sl = Convert.ToInt32(dd["slot"], CultureInfo.InvariantCulture); if (sl >= 0) cd["slot"] = sl; } catch { } }
                             }
-                            var ce = CompactEv(et, "burst");
-                            ce["d"] = cd;
+                            var ce = CompactEv(et, "burst"); ce["d"] = cd; cleanEvents.Add(ce);
+                        } else if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst") {
+                            var ce = CompactEv(et, kind); var cd = new Dictionary<string, object>(2);
+                            if (dd != null) {
+                                var p = dd.Contains("p") ? Vec3(dd["p"]) : null; if (p != null) cd["p"] = p;
+                                string vk = kind == "fx_impact" ? "a" : "d";
+                                var v = dd.Contains(vk) ? Vec3(dd[vk]) : null; if (v != null) cd[vk] = v;
+                            }
+                            if (cd.Count > 0) ce["d"] = cd;
                             cleanEvents.Add(ce);
-                        } else if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst" || kind == "shock") {
+                        } else if (kind == "shock") {
                             cleanEvents.Add(CompactEv(et, kind));
                         } else if (kind == "float") {
                             string ft = dd != null && dd.Contains("t") ? Convert.ToString(dd["t"], CultureInfo.InvariantCulture) : "";
@@ -726,7 +750,7 @@ public static class JvCollector {
 '@
 
 Write-Host '======================================================'
-Write-Host '  Just Volleyball Data Collector (v1.1)'
+Write-Host '  Just Volleyball Data Collector (v1.2)'
 Write-Host '======================================================'
 Write-Host "Reading game data from: $appDataRoot"
 Write-Host 'Initializing helpers...'
@@ -910,7 +934,7 @@ try {
 
     # Write manifest.json
     $manifest = [ordered]@{
-        collector_version = '1.1'
+        collector_version = '1.2'
         collected_at_utc  = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
         player_name       = $playerName
         player_sid        = $playerSid
@@ -919,8 +943,8 @@ try {
             'chat logs removed from match_history and favorite_matches',
             'cosmetic avatar cfg removed from match players, replay slots, and seat events',
             'account bindings, seals, achievements, cosmetics, settings, and UI prefs excluded',
-            'Steam tokens, config files, crash/debug logs, and 3D replay pose frames excluded',
-            'replay events restricted to contacts (no 3D ball positions or pose frames)'
+            'Steam tokens, config files, crash/debug logs, raw pose frames, and non-coordinate pose data excluded',
+            'replay events restricted to contacts and contact coordinates (p, d, a, vy, vz)'
         )
         errors            = @($errorsList)
     }
@@ -950,7 +974,7 @@ try {
     Write-Host '[DONE] Collection complete!' -ForegroundColor Green
     Write-Host "  Zip file: $zipPath"
     Write-Host "  Zip size: $sizeStr"
-    Write-Host '  Privacy:  No chat logs, Steam tokens, settings, bindings, or 3D frame bloat included.'
+    Write-Host '  Privacy:  No chat logs, Steam tokens, settings, bindings, or raw pose frames included.'
 
     if ($env:JV_NO_EXPLORER -ne '1') {
         if ($zipPath -like '*,*') {

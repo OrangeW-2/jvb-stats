@@ -47,7 +47,7 @@ VBR_KEEP_META = frozenset({
 VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
 })
-VBR_PBP_PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
+VBR_PBP_PRESENCE_KINDS = frozenset({"shock"})
 TRUSTED_GZIP_NAMES = frozenset({"community_corpus.json.gz", "pbp_archive.json.gz"})
 COUNT_TABLES = (
     "profile_matches", "vbr_replays", "pbp_sessions", "pbp_rallies", "recent_uploads", "ingested_bundles",
@@ -274,6 +274,15 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     if kind in VBR_PBP_PRESENCE_KINDS:
         return {"t": t, "k": kind}
     d = ev.get("d")
+    if kind in ("bigspike", "fx_impact", "combo_burst"):
+        clean_d: dict[str, Any] = {}
+        if isinstance(d, dict):
+            if (p := sanitize.sanitize_vec3(d.get("p"), field=f"{kind}.p")) is not None:
+                clean_d["p"] = p
+            vk = sanitize.VBR_COORD_VEC_KEYS[kind]
+            if (v := sanitize.sanitize_vec3(d.get(vk), field=f"{kind}.{vk}")) is not None:
+                clean_d[vk] = v
+        return {"t": t, "k": kind, "d": clean_d} if clean_d else {"t": t, "k": kind}
     if not isinstance(d, dict):
         return None
     if kind == "point":
@@ -283,14 +292,26 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     if kind == "combo":
         return {"t": t, "k": kind, "d": {k: _strip_nested(d[k]) for k in ("s", "n", "f") if k in d}}
     if kind == "burst":
-        clean_d: dict[str, Any] = {}
+        clean_d = {}
         if "s" in d:
-            clean_d["s"] = float(d["s"])
-        if "vy" in d:
-            clean_d["vy"] = float(d["vy"])
-        elif isinstance(d.get("d"), (list, tuple)) and len(d["d"]) > 1:
-            clean_d["vy"] = float(d["d"][1])
-        if isinstance(d.get("slot"), int) and not isinstance(d.get("slot"), bool):
+            clean_d["s"] = sanitize.strict_float(d["s"], field="burst.s")
+        if (p := sanitize.sanitize_vec3(d.get("p"), field="burst.p")) is not None:
+            clean_d["p"] = p
+        if (vec := sanitize.sanitize_vec3(d.get("d"), field="burst.d")) is not None:
+            clean_d["d"] = vec
+            clean_d["vy"] = vec[1]
+            clean_d["vz"] = vec[2]
+        else:
+            raw_d = d.get("d")
+            if "vy" in d:
+                clean_d["vy"] = round(sanitize.strict_float(d["vy"], field="burst.vy"), 4)
+            elif isinstance(raw_d, (list, tuple)) and len(raw_d) > 1:
+                clean_d["vy"] = round(sanitize.strict_float(raw_d[1], field="burst.vy"), 4)
+            if "vz" in d:
+                clean_d["vz"] = round(sanitize.strict_float(d["vz"], field="burst.vz"), 4)
+            elif isinstance(raw_d, (list, tuple)) and len(raw_d) > 2:
+                clean_d["vz"] = round(sanitize.strict_float(raw_d[2], field="burst.vz"), 4)
+        if isinstance(d.get("slot"), int) and not isinstance(d.get("slot"), bool) and d["slot"] >= 0:
             clean_d["slot"] = int(d["slot"])
         return {"t": t, "k": kind, "d": clean_d}
     if kind == "float":

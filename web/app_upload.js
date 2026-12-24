@@ -360,7 +360,7 @@
     }
 
     const manifest = {
-      collector_version: "1.1",
+      collector_version: "1.2",
       collected_at_utc: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
       player_name: playerName,
       player_sid: playerSid,
@@ -369,8 +369,8 @@
         "chat logs removed from match_history and favorite_matches",
         "cosmetic avatar cfg removed from match players, replay slots, and seat events",
         "account bindings, seals, achievements, cosmetics, settings, and UI prefs excluded",
-        "Steam tokens, config files, crash/debug logs, and 3D replay pose frames excluded",
-        "replay events restricted to contacts (no 3D ball positions or pose frames)"
+        "Steam tokens, config files, crash/debug logs, raw pose frames, and non-coordinate pose data excluded",
+        "replay events restricted to contacts and contact coordinates (p, d, a, vy, vz)"
       ],
       errors
     };
@@ -500,7 +500,7 @@
         <div class="upload-what-title">What gets read &amp; sent</div>
         <ul class="upload-what-list">
           <li><code>data/profiles.json</code> (and backups): match results &amp; box scores</li>
-          <li><code>replays/*.vbr</code>: play-by-play contacts from your last ~75 matches</li>
+          <li><code>replays/*.vbr</code>: play-by-play contacts &amp; contact coordinates from your last ~75 matches</li>
           <li><code>save_backups/</code>: older profile backups if present</li>
         </ul>
       </div>

@@ -17,7 +17,7 @@ const __jvbVbrParser = (() => {
       "spike", "swing", "hit_soft", "hit_medium", "hit_hard",
       "block_hard", "block_soft", "block_break"
     ]);
-    const PRESENCE_KINDS = new Set(["bigspike", "fx_impact", "combo_burst", "shock"]);
+    const COORD_KEYS = { burst: "d", bigspike: "d", combo_burst: "d", fx_impact: "a" };
     const F_COUNTS = new Uint8Array([0, 0, 0, 0, 0, 2, 0, 4, 0, 3, 0, 6, 4, 0, 4, 4, 6, 9, 12, 16]);
     const I_COUNTS = new Uint8Array([0, 0, 0, 0, 0, 0, 2, 0, 4, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0]);
     const utf8Lossy = new TextDecoder("utf-8");
@@ -30,6 +30,45 @@ const __jvbVbrParser = (() => {
     function numVal(v) {
       const n = Number(v);
       return Number.isFinite(n) ? n : 0;
+    }
+
+    function vec3(raw) {
+      if (!Array.isArray(raw) || raw.length !== 3) return null;
+      const [x, y, z] = raw;
+      return (typeof x === "number" && Number.isFinite(x) &&
+              typeof y === "number" && Number.isFinite(y) &&
+              typeof z === "number" && Number.isFinite(z))
+        ? [round4(x), round4(y), round4(z)] : null;
+    }
+
+    function coordEvent(et, kind, dd) {
+      const cd = {};
+      if (dd && typeof dd === "object" && !Array.isArray(dd)) {
+        const p = vec3(dd.p);
+        if (p) cd.p = p;
+        const vk = COORD_KEYS[kind], v = vk ? vec3(dd[vk]) : null;
+        if (v) cd[vk] = v;
+      }
+      return Object.keys(cd).length ? { t: et, k: kind, d: cd } : { t: et, k: kind };
+    }
+
+    function burstEvent(et, dd) {
+      const cd = {};
+      if (dd && typeof dd === "object" && !Array.isArray(dd)) {
+        if ("s" in dd) cd.s = numVal(dd.s);
+        const p = vec3(dd.p);
+        if (p) cd.p = p;
+        const v = vec3(dd.d);
+        if (v) { cd.d = v; cd.vy = v[1]; cd.vz = v[2]; }
+        else {
+          if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = round4(numVal(dd.d[1]));
+          else if ("vy" in dd) cd.vy = round4(numVal(dd.vy));
+          if (Array.isArray(dd.d) && dd.d.length > 2) cd.vz = round4(numVal(dd.d[2]));
+          else if ("vz" in dd) cd.vz = round4(numVal(dd.vz));
+        }
+        if (typeof dd.slot === "number" && Number.isInteger(dd.slot) && dd.slot >= 0) cd.slot = dd.slot;
+      }
+      return { t: et, k: "burst", d: cd };
     }
 
     function sanitizeJsonVal(v) {
@@ -73,18 +112,9 @@ const __jvbVbrParser = (() => {
         }
         return { t: et, k: "combo", d: cd };
       }
-      if (kind === "burst") {
-        const cd = {};
-        if (dd) {
-          if ("s" in dd) cd.s = numVal(dd.s);
-          if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]);
-          else if ("vy" in dd) cd.vy = numVal(dd.vy);
-          if (Array.isArray(dd.d) && dd.d.length > 2) cd.vz = numVal(dd.d[2]);
-          else if ("vz" in dd) cd.vz = numVal(dd.vz);
-        }
-        return { t: et, k: "burst", d: cd };
-      }
-      if (PRESENCE_KINDS.has(kind)) return { t: et, k: kind };
+      if (kind === "burst") return burstEvent(et, dd);
+      if (kind === "bigspike" || kind === "fx_impact" || kind === "combo_burst") return coordEvent(et, kind, dd);
+      if (kind === "shock") return { t: et, k: "shock" };
       if (kind === "float" && dd && String(dd.t || "") === "block broken!") {
         const cd = { t: "block broken!" };
         if ("s" in dd) cd.s = sanitizeJsonVal(dd.s);
@@ -402,13 +432,7 @@ const __jvbVbrParser = (() => {
             return { t: round4(tVal), k: "combo", d: cd };
           }
           if (b0 === 0x62 && b[kOff + 1] === 0x75 && b[kOff + 2] === 0x72 && b[kOff + 3] === 0x73 && b[kOff + 4] === 0x74) {
-            const dd = this.readVal(2), cd = {};
-            if (dd && typeof dd === "object" && !Array.isArray(dd)) {
-              if ("s" in dd) cd.s = numVal(dd.s);
-              if (Array.isArray(dd.d) && dd.d.length > 1) cd.vy = numVal(dd.d[1]); else if ("vy" in dd) cd.vy = numVal(dd.vy);
-              if (Array.isArray(dd.d) && dd.d.length > 2) cd.vz = numVal(dd.d[2]); else if ("vz" in dd) cd.vz = numVal(dd.vz);
-            }
-            return { t: round4(tVal), k: "burst", d: cd };
+            return burstEvent(round4(tVal), this.readVal(2));
           }
           if (b0 === 0x73 && b[kOff + 1] === 0x68 && b[kOff + 2] === 0x6f && b[kOff + 3] === 0x63 && b[kOff + 4] === 0x6b) {
             this.skipVal(2); return { t: round4(tVal), k: "shock" };
@@ -424,14 +448,14 @@ const __jvbVbrParser = (() => {
           }
         } else if (kLen === 8 && b0 === 0x62 && b[kOff + 1] === 0x69 && b[kOff + 2] === 0x67 && b[kOff + 3] === 0x73 &&
                    b[kOff + 4] === 0x70 && b[kOff + 5] === 0x69 && b[kOff + 6] === 0x6b && b[kOff + 7] === 0x65) {
-          this.skipVal(2); return { t: round4(tVal), k: "bigspike" };
+          return coordEvent(round4(tVal), "bigspike", this.readVal(2));
         } else if (kLen === 9 && b0 === 0x66 && b[kOff + 1] === 0x78 && b[kOff + 2] === 0x5f && b[kOff + 3] === 0x69 &&
                    b[kOff + 4] === 0x6d && b[kOff + 5] === 0x70 && b[kOff + 6] === 0x61 && b[kOff + 7] === 0x63 && b[kOff + 8] === 0x74) {
-          this.skipVal(2); return { t: round4(tVal), k: "fx_impact" };
+          return coordEvent(round4(tVal), "fx_impact", this.readVal(2));
         } else if (kLen === 11 && b0 === 0x63 && b[kOff + 1] === 0x6f && b[kOff + 2] === 0x6d && b[kOff + 3] === 0x62 &&
                    b[kOff + 4] === 0x6f && b[kOff + 5] === 0x5f && b[kOff + 6] === 0x62 && b[kOff + 7] === 0x75 &&
                    b[kOff + 8] === 0x72 && b[kOff + 9] === 0x73 && b[kOff + 10] === 0x74) {
-          this.skipVal(2); return { t: round4(tVal), k: "combo_burst" };
+          return coordEvent(round4(tVal), "combo_burst", this.readVal(2));
         }
         this.skipVal(2);
         return null;
