@@ -172,13 +172,22 @@
       ? `<span class="mr-vmain ${mrSignedCls(r[5])}">${fmt(r[5], 1, true)}</span><span class="mr-vn">(${r[6]})</span>`
       : '<span class="mr-dash">-</span>';
     const hasSetSub = r.length > 17 && r[17] !== undefined;
+    const pureN = hasSetSub ? Math.max(0, (r[8] || 0) - (r[15] || 0)) : 0;
+    const t2N = hasSetSub ? (r[15] || 0) : 0;
     const stC = sctx && sctx.st ? sctx.st : null;
     const stExtra = (stC && stC[0] !== null) ? `Tempo ${fmt(stC[0], 2)}s` : "";
     const setTip = hasSetSub
-      ? `Pure Set ${r[13] !== null ? fmt(r[13], 1, true) : "-"} · 2T ${r[14] !== null ? fmt(r[14], 1, true) : "-"} (${r[15]}) · Ast ${r[16]}/${r[17]}${stExtra ? ` · ${stExtra}` : ""}`
+      ? `Pure Set ${r[13] !== null ? fmt(r[13], 1, true) : "-"} (${pureN}) · 2T ${r[14] !== null ? fmt(r[14], 1, true) : "-"} (${t2N}) · ${r[16]}/${r[17]} assists${stExtra ? ` · ${stExtra}` : ""}`
       : stExtra;
+    const setParts = [];
+    if (pureN > 0 && r[13] !== null) setParts.push(`Pure <span class="${mrSignedCls(r[13])}">${fmt(r[13], 1, true)}</span> (${pureN})`);
+    if (t2N > 0 && r[14] !== null) setParts.push(`2T <span class="${mrSignedCls(r[14])}">${fmt(r[14], 1, true)}</span> (${t2N})`);
+    const astLine = (hasSetSub && (r[17] || 0) > 0) ? `${r[16]}/${r[17]} assists` : "";
+    const setSub = hasSetSub
+      ? `${setParts.length ? `<span class="mr-vsub">${setParts.join(" · ")}</span>` : ""}${astLine ? `<span class="mr-vsub">${astLine}</span>` : ""}`
+      : "";
     const set = (r[7] !== null && r[7] !== undefined)
-      ? `<span${setTip ? ` title="${esc(setTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[7])}">${fmt(r[7], 1, true)}</span><span class="mr-vn">(${r[8]})</span></span>${hasSetSub ? `<span class="mr-vsub">Pure ${r[13] !== null ? fmt(r[13], 1, true) : "-"} · 2T ${r[14] !== null ? fmt(r[14], 1, true) : "-"} · A ${r[16]}/${r[17]}</span>` : ""}`
+      ? `<span${setTip ? ` title="${esc(setTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[7])}">${fmt(r[7], 1, true)}</span><span class="mr-vn">(${r[8]})</span></span>${setSub}`
       : '<span class="mr-dash">-</span>';
     const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined;
     const hasTq = r.length > 20 && r[20] !== null && r[20] !== undefined;
@@ -394,9 +403,9 @@
             </div>` : ""}
           </div>
           <div class="mr-adv-key">
-            <span title="Pure set quality (pts/100)"><b>Pure</b> set</span>
-            <span title="2nd-touch attack/dump (pts/100)"><b>2T</b> offense</span>
-            <span title="Assists / team attacks"><b>A</b> assists</span>
+            <span title="Regular set quality (pts/100) and count"><b>Pure</b> set</span>
+            <span title="2nd-touch dump/attack (pts/100) and count"><b>2T</b> dump/attack</span>
+            <span title="Kills off pure sets / total team swings"><b>assists</b> kills/swings</span>
             <span title="Touches-only pass quality (pts/100)"><b>T</b> touch</span>
             <span title="Estimated untouched balls in zone"><b>u</b> missed</span>
             <span title="Team open-net rate on defense (hover Block for details)"><b>%o</b> open net</span>

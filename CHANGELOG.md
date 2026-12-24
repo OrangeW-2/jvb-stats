@@ -6,6 +6,7 @@
 - **Lineups matched by role:** Both teams are now grouped side by side and ordered by role (Setter, Spikers, Libero) so you can scan head-to-head matchups at a glance, with a gold MVP marker on the winning side's top performer. Click any player row to peek at their skill scores and jump straight to their profile.
 - **Full numbers one click away:** Switch the toggle at the top to **Advanced** for the full table with team totals, setting and coverage splits, touch counts, and any mid-match fill-ins kept out of the core 4v4 or 5v5 lineup.
 - **Complete lineups & right fill-in teams:** Fixed trimmed replays that started with a placeholder CPU name so the missing 4th player (and their stats) now show up on their team, placed mid-match fill-ins on the team they actually played for, and showed a quiet `[CPU]` slot on matches that genuinely had a bot.
+- **Clearer Setter breakdown:** In Advanced Match Recaps, Setter rows now show separate counts and colors for regular sets and 2nd-touch attacks (so you can see right away how both add up to the headline score) and put assists on their own plain-English line.
 
 ## 2026-12-24 — Block Column, Setter Splits & Spatial Match Recaps
 
