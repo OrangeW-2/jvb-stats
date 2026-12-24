@@ -523,12 +523,17 @@ V10_F24_JUMP_RISE2 = 1 << 13       # jump_rise2/jump_rise2_L 100%, jump_rise 0%
 V10_F24_BLOCK_HIT_OT = 1 << 15     # block_hit_ot 100%, block_hit 0% (sticky latch)
 V10_F24_OFF_COURT = 1 << 17        # py < -1.0 (r=+1.00)
 V10_F24_SPIKE_LIGHT = 1 << 18      # spike_light/spike_light_l 100%, spike 0%
-# Note: P[22] is a general 2.4s/3.6s post-touch timer, kept unchanged here for
-# parity with existing block attribution; P[11] b5 / P[25] clips are tighter signals.
+# Note: P[22] is a general 2.4s/3.6s post-touch timer; block attribution prefers
+# a 0->1 rising edge of V10_F11_BLOCK_HIT (P[11] bit 5) near the ball over [-2..+4]
+# frames (the flag stays sticky on ~95% of subsequent events) and 3D carom distance.
 BLK_POSE_OFFSET = 22
 BLK_POSE_BONUS = 1.0
+BLK_HIT_FLAG_BONUS = 10.0
+BLK_HIT_MAX_D3 = 3.0
+BLK_HIT_ANY_SIDE_D3 = 2.5
 BLK_AIR_MIN_Y = 0.25
 BLK_HAND_Y_OFFSET = 1.8
+CAROM_BODY_Y_OFFSET = 1.0
 CAROM_POWER = 0.8
 
 
@@ -649,28 +654,51 @@ def _resolve_standalone_burst_slots(
             est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * fps))))
         if est < n_frames - 1 and read_frame(est)[0] < t_ev:
             est += 1
-        lo = max(0, est - 1)
-        hi = min(n_frames - 1, est)
+        base_fi = max(0, est - 3)
+        base_fr = read_frame(base_fi)
+        base_bh = [
+            bool(int(base_fr[FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s + V10_PLY_FLAGS]) & V10_F11_BLOCK_HIT)
+            for s in range(n_slots)
+        ]
+        lo = max(0, est - 2)
+        hi = min(n_frames - 1, est + 4)
         best_slot = -1
         best_score = float("inf")
+        best_rise_any_slot = -1
+        best_rise_any_d3 = float("inf")
         for fi in range(lo, hi + 1):
             fr = read_frame(fi)
             bx, by, bz = fr[2], fr[3], fr[4]
+            if by < -50.0:
+                continue
+            y_off = CAROM_BODY_Y_OFFSET if kind == "carom" else BLK_HAND_Y_OFFSET
             for s in range(n_slots):
-                if opp_side and slot_sides[s] != opp_side:
-                    continue
                 off = FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s
                 px, py, pz = fr[off], fr[off + 1], fr[off + 2]
-                dx, dz = px - bx, pz - bz
-                if kind == "carom":
-                    score = dx * dx + dz * dz
+                if py <= -10.0:
+                    continue
+                bh_now = bool(int(fr[off + V10_PLY_FLAGS]) & V10_F11_BLOCK_HIT)
+                is_rise = bh_now and not base_bh[s]
+                if bh_now:
+                    base_bh[s] = True
+                dx, dy, dz = px - bx, py + y_off - by, pz - bz
+                d3 = (dx * dx + dy * dy + dz * dz) ** 0.5
+                if is_rise and d3 < best_rise_any_d3 and d3 <= BLK_HIT_ANY_SIDE_D3:
+                    best_rise_any_d3 = d3
+                    best_rise_any_slot = s
+                if opp_side and slot_sides[s] != opp_side:
+                    continue
+                if is_rise and d3 <= BLK_HIT_MAX_D3:
+                    score = d3 - BLK_HIT_FLAG_BONUS
+                elif kind == "carom":
+                    score = d3
                 else:
-                    dy = py + BLK_HAND_Y_OFFSET - by
-                    d3 = (dx * dx + dy * dy + dz * dz) ** 0.5
-                    score = d3 - (BLK_POSE_BONUS if (fr[off + BLK_POSE_OFFSET] > 0.0 and py > BLK_AIR_MIN_Y) else 0.0)
+                    score = d3 - (BLK_POSE_BONUS if py > BLK_AIR_MIN_Y else 0.0)
                 if score < best_score:
                     best_score = score
                     best_slot = s
+        if best_score > -5.0 and best_rise_any_slot >= 0:
+            best_slot = best_rise_any_slot
         if best_slot >= 0:
             ev["d"]["slot"] = best_slot
     return True
@@ -736,6 +764,7 @@ def _read_vbr_stream(
     meta_only: bool = False,
     keep_sfx_names: frozenset[str] | None = None,
     skip_d_kinds: frozenset[str] | None = None,
+    extract_snaps: bool = False,
 ) -> tuple[dict, list[dict], list[dict]]:
     hdr = f.read(16)
     if len(hdr) < 16 or hdr[:4] != b"GCPF":
@@ -854,6 +883,11 @@ def _read_vbr_stream(
                 _read_frame, n_frames, len(slots), slots, events, _safe_float(meta.get("duration"))
             ):
                 meta["blk_attr"] = 1
+                if extract_snaps:
+                    import vbr_spatial
+                    meta["_snaps"] = vbr_spatial.extract_snaps_from_frames(
+                        _read_frame, n_frames, len(slots), events, _safe_float(meta.get("duration"))
+                    )
     return meta, slots, events
 
 
@@ -863,8 +897,12 @@ def read_vbr_meta_slots_events(
     *,
     keep_sfx_names: frozenset[str] | None = None,
     skip_d_kinds: frozenset[str] | None = None,
+    extract_snaps: bool = False,
 ) -> tuple[dict, list[dict], list[dict]]:
-    return _read_vbr_stream(io.BytesIO(raw), keep_event_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds)
+    return _read_vbr_stream(
+        io.BytesIO(raw), keep_event_kinds,
+        keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds, extract_snaps=extract_snaps,
+    )
 
 
 def read_vbr_file_meta_slots_events(
@@ -873,9 +911,13 @@ def read_vbr_file_meta_slots_events(
     *,
     keep_sfx_names: frozenset[str] | None = None,
     skip_d_kinds: frozenset[str] | None = None,
+    extract_snaps: bool = False,
 ) -> tuple[dict, list[dict], list[dict]]:
     with open(path, "rb") as f:
-        return _read_vbr_stream(f, keep_event_kinds, keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds)
+        return _read_vbr_stream(
+            f, keep_event_kinds,
+            keep_sfx_names=keep_sfx_names, skip_d_kinds=skip_d_kinds, extract_snaps=extract_snaps,
+        )
 
 
 def read_vbr_match_and_pbp(

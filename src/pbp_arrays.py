@@ -188,6 +188,9 @@ class PackedRallies:
         "c_net_cross", "c_prior_same", "c_prior_opp", "c_pos_after", "c_opp_after",
         "c_is_lib", "c_pg", "c_sg", "r_tot_pos", "r_is_serve",
         "r_first_pg",
+        "c_t", "c_px", "c_py", "c_pz", "c_vx", "c_vy", "c_vz", "c_has_coord",
+        "r_z_flip", "r_hw", "r_hl", "r_has_floor", "r_fx", "r_fz",
+        "c_sp_feats", "c_has_sp",
     )
 
 
@@ -441,4 +444,51 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         p.c_pg = np.empty(0, dtype=np.int16)
         p.c_sg = np.empty(0, dtype=np.int16)
         p.r_is_serve = np.zeros(n_r, dtype=bool)
+
+    # Optional spatial coordinates (strictly NaN + explicit mask when absent; never 0.0 fill).
+    c_t = np.full(n_c, np.nan, dtype=np.float64)
+    c_px = np.full(n_c, np.nan, dtype=np.float64)
+    c_py = np.full(n_c, np.nan, dtype=np.float64)
+    c_pz = np.full(n_c, np.nan, dtype=np.float64)
+    c_vx = np.full(n_c, np.nan, dtype=np.float64)
+    c_vy = np.full(n_c, np.nan, dtype=np.float64)
+    c_vz = np.full(n_c, np.nan, dtype=np.float64)
+    if n_c:
+        for ci, c in enumerate(all_cs):
+            tv = c.get("t")
+            if tv is not None:
+                c_t[ci] = float(tv)
+            pv = c.get("p")
+            if isinstance(pv, (list, tuple)) and len(pv) == 3:
+                c_px[ci], c_py[ci], c_pz[ci] = float(pv[0]), float(pv[1]), float(pv[2])
+            dv = c.get("d")
+            if isinstance(dv, (list, tuple)) and len(dv) == 3:
+                c_vx[ci], c_vy[ci], c_vz[ci] = float(dv[0]), float(dv[1]), float(dv[2])
+    p.c_t, p.c_px, p.c_py, p.c_pz = c_t, c_px, c_py, c_pz
+    p.c_vx, p.c_vy, p.c_vz = c_vx, c_vy, c_vz
+    p.c_has_coord = np.isfinite(c_px) & np.isfinite(c_py) & np.isfinite(c_pz) & np.isfinite(c_vx) & np.isfinite(c_vy) & np.isfinite(c_vz)
+    r_zf = np.ones(n_r, dtype=np.int8)
+    r_hw = np.full(n_r, np.nan, dtype=np.float64)
+    r_hl = np.full(n_r, np.nan, dtype=np.float64)
+    r_fx = np.full(n_r, np.nan, dtype=np.float64)
+    r_fz = np.full(n_r, np.nan, dtype=np.float64)
+    for ri, r in enumerate(rallies):
+        if r.get("z_flip") is not None:
+            r_zf[ri] = int(r["z_flip"])
+        if r.get("half_w") is not None:
+            r_hw[ri] = float(r["half_w"])
+        if r.get("half_l") is not None:
+            r_hl[ri] = float(r["half_l"])
+        fp = r.get("floor_p")
+        if isinstance(fp, (list, tuple)) and len(fp) == 3:
+            r_fx[ri], r_fz[ri] = float(fp[0]), float(fp[2])
+    p.r_z_flip, p.r_hw, p.r_hl = r_zf, r_hw, r_hl
+    p.r_fx, p.r_fz = r_fx, r_fz
+    p.r_has_floor = np.isfinite(r_fx) & np.isfinite(r_fz)
+    if n_c and any(r.get("_snaps") and r.get("_slot_map") for r in rallies):
+        import vbr_spatial
+        p.c_sp_feats, p.c_has_sp = vbr_spatial.pack_threat_spatial_arrays(rallies, r_starts, n_c)
+    else:
+        p.c_sp_feats = np.full((n_c, 8), np.nan, dtype=np.float64)
+        p.c_has_sp = np.zeros(n_c, dtype=bool)
     return p

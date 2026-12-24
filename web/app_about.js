@@ -60,7 +60,7 @@
             When you play <em>Just Volleyball</em>, the game saves your match history (<code>profiles.json</code>) and recent replays (<code>.vbr</code> files) on your PC. Because Just Volleyball automatically clears older <code>.vbr</code> replays, each upload only contains your last ~75 matches of replay data.
           </p>
           <p class="prose muted">
-            Players share those files with the <strong>Upload Data</strong> button. Everything is cleaned in your browser before uploading: no chat logs, settings, keybinds, Steam tokens, raw pose frames, or non-coordinate pose data (only match stats, contacts, and contact coordinates).
+            Players share those files with the <strong>Upload Data</strong> button. Everything is cleaned in your browser before uploading: no chat logs, settings, keybinds, Steam tokens, raw 30 fps pose frames, or animation clip dumps (only match stats, contacts, coordinates, compact key-moment snapshots, and derived gameplay state like airborne, dive lock, stamina, block hit, and spin).
           </p>
           <p class="prose muted">
             Free to use with no accounts and no ads, and full SteamIDs are never shown (only display names and the last 4 digits). Because stats come from player uploads, not every match you play will appear unless someone in that lobby uploads it, and formats or ratings can change after game updates.

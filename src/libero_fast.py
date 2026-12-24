@@ -373,8 +373,12 @@ def compute_libero_engine_packed(
     save_arr = np.zeros(n_threats, dtype=np.float64)
     qual_arr = np.zeros(n_threats, dtype=np.float64)
     res_arr = np.zeros(n_threats, dtype=np.float64)
+    p_reach_arr = np.full(n_threats, np.nan, dtype=np.float64)
     cd_qual_arr = np.zeros(n_cd, dtype=np.float64)
     sec_delta_arr = np.zeros(n_sec, dtype=np.float64)
+    Xsp_all = p.c_sp_feats[idx_t] if n_threats else np.zeros((0, 8), dtype=np.float64)
+    has_sp_all = p.c_has_sp[idx_t] if n_threats else np.zeros(0, dtype=bool)
+    import vbr_spatial
 
     def _fit_lib_fold(fold: int):
         v_pg_phase = v_pg_phase_f[fold]
@@ -387,11 +391,18 @@ def compute_libero_engine_packed(
                     X_reach_all[tr_m], y_reach_all[tr_m].astype(np.float64),
                     lam=1.0 / lm.REACH_LR_C, w_init=lr_w_init, tol=1e-6,
                 )
+                z_tr = X_reach_all[tr_m] @ w_lr + b_lr
                 z_va = X_reach_all[va_m] @ w_lr + b_lr
                 p_va = np.clip(1.0 / (1.0 + np.exp(-np.clip(z_va, -35.0, 35.0))), 0.02, 0.98)
+                # Keep global L-Eff on base p_va (skewed 16% has_sp lobbies drop L-Eff SB 0.862->0.857);
+                # emit spatial p_sp_va separately for the masked match-recap SC column.
+                p_sp_va = vbr_spatial.apply_spatial_reach_fold(
+                    z_tr, z_va, Xsp_all, tr_m, va_m, has_sp_all, y_reach_all, p_va
+                )
             else:
                 base_p = float(y_reach_all[tr_m].mean()) if int(tr_m.sum()) else 0.8
                 p_va = np.full(int(va_m.sum()), base_p, dtype=np.float64)
+                p_sp_va = p_va
         v_pg_vec = np.array(
             [[v_pg_phase[(g, ph)] for g in _GP_ORDER] for ph in lm.PHASES], dtype=np.float64
         ).ravel()
@@ -410,7 +421,14 @@ def compute_libero_engine_packed(
             vt_w, vt_b = None, 0.0
         sc_va = qc_va = None
         if va_m.any():
-            vt_th_arr = np.clip(X_vtch_th[va_m] @ vt_w + vt_b, 0.0, 1.0) if vt_w is not None else np.full(int(va_m.sum()), g_vt)
+            if vt_w is not None:
+                t_tr_m = vt_folds[:n_touched] != fold
+                X_th_va = X_vtch_th[va_m].copy()
+                if t_tr_m.any():
+                    X_th_va[:, 31:33] = X_vtch_all[:n_touched][t_tr_m, 31:33].mean(axis=0)
+                vt_th_arr = np.clip(X_th_va @ vt_w + vt_b, 0.0, 1.0)
+            else:
+                vt_th_arr = np.full(int(va_m.sum()), g_vt)
             va_touched = t_touched[va_m]
             sc_va = np.where(va_touched, (1.0 - p_va) * vt_th_arr, -p_va * vt_th_arr)
             qc_va = np.zeros(len(p_va), dtype=np.float64)
@@ -446,14 +464,15 @@ def compute_libero_engine_packed(
         else:
             sec_va_idx = np.empty(0, dtype=np.int64)
             sec_va_vals = np.empty(0, dtype=np.float64)
-        return fold, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals
+        return fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals
 
     with ThreadPoolExecutor(max_workers=min(8, __import__("os").cpu_count() or 4)) as ex:
-        for fold, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals in ex.map(_fit_lib_fold, range(5)):
+        for fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va_idx, sec_va_vals in ex.map(_fit_lib_fold, range(5)):
             if sc_va is not None and qc_va is not None:
                 save_arr[va_m] = sc_va
                 qual_arr[va_m] = qc_va
                 res_arr[va_m] = sc_va + qc_va
+                p_reach_arr[va_m] = p_sp_va
             if cd_q_va is not None:
                 cd_qual_arr[cd_va_m] = cd_q_va
             if sec_va_idx.size:
@@ -473,7 +492,8 @@ def compute_libero_engine_packed(
             role_delta[sel_c] = sel_vals
         else:
             for j in range(sel_idx.size):
-                rally_role_deltas[(int(sel_r[j]), int(sel_c[j]))] = ("lib", float(sel_vals[j]))
+                ri_j = int(sel_r[j])
+                rally_role_deltas[(ri_j, int(sel_c[j]) - int(p.r_starts[ri_j]))] = ("lib", float(sel_vals[j]))
     if n_cd:
         sel = (cd_toucher_pid >= 0) & (~cd_toucher_set)
         if use_arrays:
@@ -482,7 +502,8 @@ def compute_libero_engine_packed(
             role_delta[cd_cidx[csel]] = cd_qual_arr[csel]
         else:
             for j in np.flatnonzero(sel).tolist():
-                rally_role_deltas[(int(cd_r[j]), int(cd_cidx[j]))] = ("lib", float(cd_qual_arr[j]))
+                ri_j = int(cd_r[j])
+                rally_role_deltas[(ri_j, int(cd_cidx[j]) - int(p.r_starts[ri_j]))] = ("lib", float(cd_qual_arr[j]))
     mean_threat_res_100 = float(np.mean(res_arr)) * 100.0 if n_threats else 0.0
     mean_qual_100 = float(np.mean(qual_arr[t_touched])) * 100.0 if n_touched else 0.0
     mean_sec_ns_100 = float(np.mean(sec_delta_arr)) * 100.0 if n_sec else 0.0
@@ -490,6 +511,9 @@ def compute_libero_engine_packed(
         assert abs(mean_threat_res_100) < 0.35, f"OOF Libero threat residual drift too high: {mean_threat_res_100:.3f}"
         assert abs(mean_qual_100) < 0.35, f"OOF Libero touch quality drift too high: {mean_qual_100:.3f}"
         assert abs(mean_sec_ns_100) < 0.35, f"OOF non-setter 2nd-touch drift too high: {mean_sec_ns_100:.3f}"
+        if has_sp_all.any():
+            m_sp = float(np.mean(y_reach_all[has_sp_all] - p_reach_arr[has_sp_all])) * 100.0
+            assert abs(m_sp) < 0.35, f"OOF spatial reach drift too high: {m_sp:.3f}"
 
     # ---- OAA accumulation ----
     def _new_acc():
@@ -764,8 +788,14 @@ def compute_libero_engine_packed(
             "rec_eff": rec_eff, "rec_n": a["rec_opp_n"],
             "pure_lib_rallies": int(p_pure_lib_rallies[k]),
         }
+    threat_p_map = {
+        (int(tr_r[i]), int(idx_t[i] - p.r_starts[tr_r[i]])): float(p_reach_arr[i])
+        for i in np.flatnonzero(has_sp_all).tolist()
+        if np.isfinite(p_reach_arr[i])
+    }
     return {
         "players": players,
+        "threat_p": threat_p_map,
         "meta": {
             "libero_threats_n": n_threats,
             "libero_oaa_scale": lm.OAA_SCALE_DEFAULT,

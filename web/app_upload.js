@@ -369,8 +369,8 @@
         "chat logs removed from match_history and favorite_matches",
         "cosmetic avatar cfg removed from match players, replay slots, and seat events",
         "account bindings, seals, achievements, cosmetics, settings, and UI prefs excluded",
-        "Steam tokens, config files, crash/debug logs, raw pose frames, and non-coordinate pose data excluded",
-        "replay events restricted to contacts and contact coordinates (p, d, a, vy, vz)"
+        "Steam tokens, config files, crash/debug logs, raw 30 fps pose frames, and animation clip dumps excluded",
+        "replay events restricted to contacts, coordinates (p, d, a, vy, vz, gust, fsquash, crack, t, hv), compact key-moment snapshots, and derived state (airborne, block_hit, dive_locked, stamina, spin)"
       ],
       errors
     };
@@ -500,7 +500,7 @@
         <div class="upload-what-title">What gets read &amp; sent</div>
         <ul class="upload-what-list">
           <li><code>data/profiles.json</code> (and backups): match results &amp; box scores</li>
-          <li><code>replays/*.vbr</code>: play-by-play contacts &amp; contact coordinates from your last ~75 matches</li>
+          <li><code>replays/*.vbr</code>: play-by-play contacts, coordinates, &amp; key-moment snapshots (incl. derived state like airborne/stamina/block-hit) from your last ~75 matches</li>
           <li><code>save_backups/</code>: older profile backups if present</li>
         </ul>
       </div>

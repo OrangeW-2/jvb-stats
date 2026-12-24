@@ -49,7 +49,7 @@ Uploading new match history triggers an automatic site rebuild (debounced with a
 3. Click upload. The dashboard packages and validates your bundle right in the browser.
 
 > [!TIP]
-> Select the full **`volleyball`** folder rather than only `data` so `.vbr` replays are included for play-by-play role stats. Your browser strips chat logs, cosmetic configs, settings, keybinds, Steam tokens, raw pose frames, and non-coordinate pose data locally before sending anything (only contact events and player/ball coordinates are kept).
+> Select the full **`volleyball`** folder rather than only `data` so `.vbr` replays are included for play-by-play role stats. Your browser strips chat logs, cosmetic configs, settings, keybinds, Steam tokens, raw 30 fps pose frames, and animation clip dumps locally before sending anything (only contact events, coordinates, compact key-moment snapshots, and derived gameplay state like airborne/dive-lock/stamina/block-hit/spin are kept).
 
 ### Option 2: Windows `.bat` Collector
 
@@ -60,7 +60,7 @@ Download and run [`scripts/collect_just_volleyball_data.bat`](scripts/collect_ju
 
 ### Play-by-Play Data Sources
 
-Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by [`src/vbr_pbp.py`](src/vbr_pbp.py) (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive. Both the browser uploader and collector `v1.2` keep contact events plus base-game player and ball coordinates (`p`, `d`, `a`, `vy`, `vz`) in `replays/vbr_replays.json` (no `.vbtsess` mod telemetry, full raw pose frames, or non-coordinate pose data).
+Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed by [`src/vbr_pbp.py`](src/vbr_pbp.py) (`"src": "vbr"`) alongside historical contact-only rallies preserved in the PBP archive. Both the browser uploader and collector `v1.2` keep contact events plus base-game coordinates (`p`, `d`, `a`, `vy`, `vz`, `gust`, `fsquash`, `crack`, `t`, `hv`) in `replays/vbr_replays.json`; the browser uploader also adds compact key-moment `snaps` with ball/player positions and derived state (`airborne`, `block_hit`, `block_hit_ot`, `dive_locked`, `stamina`, `spin`). `.vbtsess` mod telemetry, full raw 30 fps pose frames, and `P[25]` animation clip dumps remain excluded.
 
 ---
 

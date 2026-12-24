@@ -340,12 +340,22 @@ test("inspectZip rejects oversized deflated manifest.json (>64 KB) cleanly witho
   assert.match(res.error, /exceeds decompressed limit|exceeds uncompressed/);
 });
 
-test("inspectZip accepts collector_version 1.0, 1.1, and 1.2 and rejects unsupported versions", async () => {
+test("inspectZip accepts collector_version 1.0, 1.1, and 1.2 (incl. snaps/spatial events) and rejects unsupported versions", async () => {
   for (const ver of ["1.0", "1.1", "1.2"]) {
     const res = await inspectZip(makeValidZip({ collector_version: ver }));
     assert.equal(res.error, undefined);
     assert.equal(res.collectorVersion, ver);
   }
+  const spatialZip = makeValidZip(
+    { collector_version: "1.2", counts: { profiles_saved: 1, save_backups_saved: 0, vbr_online_saved: 1 } },
+    [
+      { name: "data/profiles.json", data: JSON.stringify({ profiles: [] }) },
+      { name: "replays/vbr_replays.json", data: JSON.stringify([{ file: "m.vbr", meta: { online: true, half_w: 7, half_l: 12.8 }, events: [{ t: 1, k: "gust", d: { p: [1, 0.06, -2], h: 1 } }], snaps: [[1, "c", 0, 2, 0, 1, 5, -3, 0, [[0, 1, 0, 4, 1, 63]]]] }]) }
+    ]
+  );
+  const spRes = await inspectZip(spatialZip);
+  assert.equal(spRes.error, undefined);
+  assert.equal(spRes.collectorVersion, "1.2");
   const bad = await inspectZip(makeValidZip({ collector_version: "1.3" }));
   assert.match(bad.error, /Unsupported collector_version: 1\.3/);
 });

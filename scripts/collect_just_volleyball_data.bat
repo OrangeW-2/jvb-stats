@@ -657,14 +657,8 @@ public static class JvCollector {
                             cleanEvents.Add(ce);
                         } else if (kind == "combo") {
                             var cd = new Dictionary<string, object>(3);
-                            if (dd != null) {
-                                if (dd.Contains("s")) cd["s"] = dd["s"];
-                                if (dd.Contains("n")) cd["n"] = dd["n"];
-                                if (dd.Contains("f")) cd["f"] = dd["f"];
-                            }
-                            var ce = CompactEv(et, "combo");
-                            ce["d"] = cd;
-                            cleanEvents.Add(ce);
+                            if (dd != null) { if (dd.Contains("s")) cd["s"] = dd["s"]; if (dd.Contains("n")) cd["n"] = dd["n"]; if (dd.Contains("f")) cd["f"] = dd["f"]; }
+                            var ce = CompactEv(et, "combo"); ce["d"] = cd; cleanEvents.Add(ce);
                         } else if (kind == "burst") {
                             var cd = new Dictionary<string, object>(6);
                             if (dd != null) {
@@ -680,12 +674,16 @@ public static class JvCollector {
                                 if (dd.Contains("slot") && !(dd["slot"] is bool)) { try { int sl = Convert.ToInt32(dd["slot"], CultureInfo.InvariantCulture); if (sl >= 0) cd["slot"] = sl; } catch { } }
                             }
                             var ce = CompactEv(et, "burst"); ce["d"] = cd; cleanEvents.Add(ce);
-                        } else if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst") {
-                            var ce = CompactEv(et, kind); var cd = new Dictionary<string, object>(2);
+                        } else if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst" || kind == "gust" || kind == "fsquash" || kind == "crack") {
+                            var ce = CompactEv(et, kind); var cd = new Dictionary<string, object>(3);
                             if (dd != null) {
-                                var p = dd.Contains("p") ? Vec3(dd["p"]) : null; if (p != null) cd["p"] = p;
-                                string vk = kind == "fx_impact" ? "a" : "d";
-                                var v = dd.Contains(vk) ? Vec3(dd[vk]) : null; if (v != null) cd[vk] = v;
+                                if (kind != "fsquash") { var p = dd.Contains("p") ? Vec3(dd["p"]) : null; if (p != null) cd["p"] = p; }
+                                if (kind == "bigspike" || kind == "fx_impact" || kind == "combo_burst") { string vk = kind == "fx_impact" ? "a" : "d"; var v = dd.Contains(vk) ? Vec3(dd[vk]) : null; if (v != null) cd[vk] = v; }
+                                double fv;
+                                if ((kind == "bigspike" || kind == "combo_burst") && dd.Contains("t") && !(dd["t"] is bool) && TryFin(dd["t"], out fv)) cd["t"] = Convert.ToInt32(fv);
+                                else if (kind == "fx_impact" && dd.Contains("hv") && dd["hv"] is bool) cd["hv"] = (bool)dd["hv"];
+                                else if (kind == "gust" && dd.Contains("h") && TryFin(dd["h"], out fv)) cd["h"] = RoundD(fv, 4);
+                                else if (kind == "fsquash" && dd.Contains("s") && TryFin(dd["s"], out fv)) cd["s"] = RoundD(fv, 4);
                             }
                             if (cd.Count > 0) ce["d"] = cd;
                             cleanEvents.Add(ce);
@@ -694,12 +692,8 @@ public static class JvCollector {
                         } else if (kind == "float") {
                             string ft = dd != null && dd.Contains("t") ? Convert.ToString(dd["t"], CultureInfo.InvariantCulture) : "";
                             if (ft != "block broken!") continue;
-                            var cd = new Dictionary<string, object>(2);
-                            cd["t"] = ft;
-                            if (dd.Contains("s")) cd["s"] = dd["s"];
-                            var ce = CompactEv(et, "float");
-                            ce["d"] = cd;
-                            cleanEvents.Add(ce);
+                            var cd = new Dictionary<string, object>(2); cd["t"] = ft; if (dd.Contains("s")) cd["s"] = dd["s"];
+                            var ce = CompactEv(et, "float"); ce["d"] = cd; cleanEvents.Add(ce);
                         } else if (kind == "sfx") {
                             string sn = dd != null && dd.Contains("n") ? Convert.ToString(dd["n"], CultureInfo.InvariantCulture) : "";
                             if (Array.IndexOf(PbpSfx, sn) < 0) continue;
@@ -943,8 +937,8 @@ try {
             'chat logs removed from match_history and favorite_matches',
             'cosmetic avatar cfg removed from match players, replay slots, and seat events',
             'account bindings, seals, achievements, cosmetics, settings, and UI prefs excluded',
-            'Steam tokens, config files, crash/debug logs, raw pose frames, and non-coordinate pose data excluded',
-            'replay events restricted to contacts and contact coordinates (p, d, a, vy, vz)'
+            'Steam tokens, config files, crash/debug logs, raw 30 fps pose frames, and animation clip dumps excluded',
+            'replay events restricted to contacts and coordinates (p, d, a, vy, vz, gust, fsquash, crack, t, hv); frame snaps are browser/Python-only'
         )
         errors            = @($errorsList)
     }

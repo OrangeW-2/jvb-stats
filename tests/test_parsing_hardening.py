@@ -335,15 +335,36 @@ def test_vbr_coord_allowlist_preserves_vec3_and_drops_non_coords() -> None:
     ) == {"t": 5.0, "k": "burst", "d": {"s": 1.2, "vy": 9.1, "vz": -1.2}}
     assert corpus_db._scrub_vbr_event(
         {"t": 5.5, "k": "bigspike", "d": {"p": [1, 2, 3], "d": [4, 5, 6], "c": [1, 1, 1, 1], "t": 3}}
-    ) == {"t": 5.5, "k": "bigspike", "d": {"p": [1.0, 2.0, 3.0], "d": [4.0, 5.0, 6.0]}}
+    ) == {"t": 5.5, "k": "bigspike", "d": {"p": [1.0, 2.0, 3.0], "d": [4.0, 5.0, 6.0], "t": 3}}
     assert corpus_db._scrub_vbr_event(
         {"t": 5.6, "k": "fx_impact", "d": {"p": [0, 4, -1], "a": [2, -3, 12], "s": 2.0, "hv": True, "c": [1, 0, 0, 1]}}
-    ) == {"t": 5.6, "k": "fx_impact", "d": {"p": [0.0, 4.0, -1.0], "a": [2.0, -3.0, 12.0]}}
+    ) == {"t": 5.6, "k": "fx_impact", "d": {"p": [0.0, 4.0, -1.0], "a": [2.0, -3.0, 12.0], "hv": True}}
     assert corpus_db._scrub_vbr_event(
-        {"t": 5.7, "k": "combo_burst", "d": {"p": list(range(26)), "d": [7, 8, 9], "t": 3}}
-    ) == {"t": 5.7, "k": "combo_burst", "d": {"d": [7.0, 8.0, 9.0]}}
+        {"t": 5.7, "k": "combo_burst", "d": {"p": list(range(26)), "d": [7, 8, 9], "t": 2}}
+    ) == {"t": 5.7, "k": "combo_burst", "d": {"d": [7.0, 8.0, 9.0], "t": 2}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.75, "k": "gust", "d": {"p": [1, 0.06, -2], "h": 1.25, "x": 9}}
+    ) == {"t": 5.75, "k": "gust", "d": {"p": [1.0, 0.06, -2.0], "h": 1.25}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.76, "k": "fsquash", "d": {"s": 18.5, "p": [1, 2, 3]}}
+    ) == {"t": 5.76, "k": "fsquash", "d": {"s": 18.5}}
+    assert corpus_db._scrub_vbr_event(
+        {"t": 5.77, "k": "crack", "d": {"p": [-5.5, 4.25, 0.125], "c": [1, 1, 1, 1]}}
+    ) == {"t": 5.77, "k": "crack", "d": {"p": [-5.5, 4.25, 0.125]}}
     assert corpus_db._scrub_vbr_event({"t": 5.8, "k": "shock", "d": {"a": 0.85}}) == {"t": 5.8, "k": "shock"}
     assert corpus_db._scrub_vbr_event({"t": 5.9, "k": "bigspike"}) == {"t": 5.9, "k": "bigspike"}
+
+    snaps = sanitize.sanitize_snaps([[1.2345, "c", 1.111, 2.222, 3.333, 0, None, -5.5, 8.254, [[0, 0.512, 1.2, 2.5, 15, 63]]]])
+    assert snaps == [[1.234, "c", 1.11, 2.22, 3.33, 0.0, None, -5.5, 8.25, [[0, 0.51, 1.2, 2.5, 15, 63]]]]
+    for bad in (
+        [[1.0, "x", 0, 0, 0, 0, 0, 0, 0, []]],
+        [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 16, 0]]]],
+        [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 0, 64]]]],
+        [[1.0, "c", float("nan"), 0, 0, 0, 0, 0, 0, []]],
+    ):
+        with pytest.raises(ValueError):
+            sanitize.sanitize_snaps(bad)
+    assert sanitize.vbr_richness_tuple([{"k": "burst", "d": {"p": [1, 2, 3]}}], {"blk_attr": 1}, snaps) == (1, 1, 1, 1)
 
 
 # ---------------------------------------------------------------------------

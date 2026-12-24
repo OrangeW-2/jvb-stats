@@ -255,8 +255,11 @@ def compute_libero_engine(
 
     tr_kind_l: list[int] = []; tr_flt_l: list[bool] = []; tr_pow_l: list[float] = []
     tr_suk_l: list[int] = []; tr_sup_l: list[float] = []; tr_nc_l: list[int] = []; tr_5v5_l: list[bool] = []
+    tr_tcidx_l: list[int] = []; tr_sp_l: list[list[float]] = []; tr_has_sp_l: list[bool] = []
     cd_pow_l: list[float] = []; cd_nc_l: list[int] = []; cd_5v5_l: list[bool] = []; cd_prior_l: list[int] = []
     nan_f = float("nan")
+    nan_sp8 = [nan_f] * 8
+    import vbr_spatial
 
     pg_cnt_f: list[dict[str, list[int]]] = [defaultdict(lambda: [0, 0]) for _ in range(5)]
     pg_ph_f: list[dict[tuple[str, str], list[int]]] = [defaultdict(lambda: [0, 0]) for _ in range(5)]
@@ -309,6 +312,8 @@ def compute_libero_engine(
         net_cross = 0
         prev_side = None
         prior_touches: dict[str, int] = {}
+        r_snaps = r.get("_snaps")
+        r_snap_ts = [float(sn[0]) for sn in r_snaps] if (r_snaps and r.get("_slot_map")) else []
         pgf = pg_cnt_f[fold]
         pgphf = pg_ph_f[fold]
         sntf = set_nt_f[fold]
@@ -400,12 +405,15 @@ def compute_libero_engine(
                     tr_kind_cat_l.append(0 if kind == "serve" else (1 if kind in DIG_THREAT_KINDS else 2))
                     tr_phase_l.append(_rally_phase(nc_threat))
                     tr_touched_l.append(t_touched); tr_toucher.append(t_tk); tr_toucher_set.append(t_tset)
-                    tr_cidx_l.append(t_cidx); tr_pgrade_l.append(t_pg)
+                    tr_cidx_l.append(t_cidx); tr_tcidx_l.append(j); tr_pgrade_l.append(t_pg)
                     tr_def_ns.append(def_ns); tr_def_set.append(def_set)
                     tr_n_def_l.append(n_def_slots); tr_n_set_l.append(n_set_slots)
                     tr_opp_key.append(ck if ck_hum else None); tr_t_prior_l.append(t_pri)
                     tr_kind_l.append(k_enc); tr_flt_l.append(is_flt); tr_pow_l.append(pw_f)
                     tr_suk_l.append(su_enc); tr_sup_l.append(sup_f); tr_nc_l.append(nc_threat); tr_5v5_l.append(is_5v5)
+                    sp_info = vbr_spatial.threat_spatial_info(r, c, r_snaps, r_snap_ts) if r_snap_ts else None
+                    tr_sp_l.append(sp_info[0] if sp_info is not None else nan_sp8)
+                    tr_has_sp_l.append(sp_info is not None)
             elif kind == "block" and j + 1 < L:
                 nc = cs[j + 1]
                 if nc["side"] != s and nc["kind"] != "block":
@@ -442,8 +450,11 @@ def compute_libero_engine(
     res_arr = np.zeros(n_threats, dtype=np.float64)
     save_arr = np.zeros(n_threats, dtype=np.float64)
     qual_arr = np.zeros(n_threats, dtype=np.float64)
+    p_reach_arr = np.full(n_threats, np.nan, dtype=np.float64)
     cd_qual_arr = np.zeros(len(cover_digs), dtype=np.float64)
     sec_delta_arr = np.zeros(len(sec_events), dtype=np.float64)
+    Xsp_all = np.asarray(tr_sp_l, dtype=np.float64) if n_threats else np.zeros((0, 8), dtype=np.float64)
+    has_sp_all = np.asarray(tr_has_sp_l, dtype=bool) if n_threats else np.zeros(0, dtype=bool)
 
     X_reach_all = fast_ml.build_libero_threat_features(
         np.asarray(tr_kind_l, dtype=np.int32),
@@ -554,11 +565,18 @@ def compute_libero_engine(
                     X_reach_all[tr_m], y_reach_all[tr_m].astype(np.float64),
                     lam=1.0 / REACH_LR_C, w_init=lr_w_init, tol=1e-6,
                 )
+                z_tr = X_reach_all[tr_m] @ w_lr + b_lr
                 z_va = X_reach_all[va_m] @ w_lr + b_lr
                 p_va = np.clip(1.0 / (1.0 + np.exp(-np.clip(z_va, -35.0, 35.0))), 0.02, 0.98)
+                # Keep global L-Eff on base p_va (skewed 16% has_sp lobbies drop L-Eff SB 0.862->0.857);
+                # emit spatial p_sp_va separately for the masked match-recap SC column.
+                p_sp_va = vbr_spatial.apply_spatial_reach_fold(
+                    z_tr, z_va, Xsp_all, tr_m, va_m, has_sp_all, y_reach_all, p_va
+                )
             else:
                 base_p = float(y_reach_all[tr_m].mean()) if int(tr_m.sum()) else 0.8
                 p_va = np.full(int(va_m.sum()), base_p, dtype=np.float64)
+                p_sp_va = p_va
 
         # 2. Conditional touch value model V_tch(T)
         v_pg_vec = np.array([v_pg_phase[gp] for gp in gp_keys], dtype=np.float64)
@@ -578,7 +596,15 @@ def compute_libero_engine(
 
         sc_va = qc_va = None
         if va_m.any():
-            vt_th_arr = np.clip(X_vtch_th[va_m] @ vt_w + vt_b, 0.0, 1.0) if vt_w is not None else np.full(int(va_m.sum()), g_vt)
+            # Marginalize prior-touch cols (31:33) on untouched threats via training-fold touched mean.
+            if vt_w is not None:
+                t_tr_m = vt_folds[:n_touched] != fold
+                X_th_va = X_vtch_th[va_m].copy()
+                if t_tr_m.any():
+                    X_th_va[:, 31:33] = X_vtch_all[:n_touched][t_tr_m, 31:33].mean(axis=0)
+                vt_th_arr = np.clip(X_th_va @ vt_w + vt_b, 0.0, 1.0)
+            else:
+                vt_th_arr = np.full(int(va_m.sum()), g_vt)
             va_touched = t_touched[va_m]
             sc_va = np.where(va_touched, (1.0 - p_va) * vt_th_arr, -p_va * vt_th_arr)
             qc_va = np.zeros(len(p_va), dtype=np.float64)
@@ -617,14 +643,15 @@ def compute_libero_engine(
             (si, v_sg_map[se["sg"]] - pkp_map.get((se["prev_kind"], se["phase"]), pk_map.get(se["prev_kind"], g_sec)))
             for si, se in sec_by_fold[fold]
         ]
-        return fold, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va
+        return fold, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
-        for _, va_m, sc_va, qc_va, cd_va_m, cd_q_va, sec_va in ex.map(_fit_lib_fold, range(5)):
+        for _, va_m, sc_va, qc_va, p_sp_va, cd_va_m, cd_q_va, sec_va in ex.map(_fit_lib_fold, range(5)):
             if sc_va is not None and qc_va is not None:
                 save_arr[va_m] = sc_va
                 qual_arr[va_m] = qc_va
                 res_arr[va_m] = sc_va + qc_va
+                p_reach_arr[va_m] = p_sp_va
             if cd_q_va is not None:
                 cd_qual_arr[cd_va_m] = cd_q_va
             for si, dv in sec_va:
@@ -645,6 +672,9 @@ def compute_libero_engine(
         assert abs(mean_threat_res_100) < 0.35, f"OOF Libero threat residual drift too high: {mean_threat_res_100:.3f}"
         assert abs(mean_qual_100) < 0.35, f"OOF Libero touch quality drift too high: {mean_qual_100:.3f}"
         assert abs(mean_sec_ns_100) < 0.35, f"OOF non-setter 2nd-touch drift too high: {mean_sec_ns_100:.3f}"
+        if has_sp_all.any():
+            m_sp = float(np.mean(y_reach_all[has_sp_all] - p_reach_arr[has_sp_all])) * 100.0
+            assert abs(m_sp) < 0.35, f"OOF spatial reach drift too high: {m_sp:.3f}"
 
     # Accumulate individual OAA, sub-skills, and even/odd split halves via bincount + build X_prior_all once
     def _new_acc() -> dict[str, Any]:
@@ -881,8 +911,14 @@ def compute_libero_engine(
             "pure_lib_rallies": int(p_pure_lib_rallies[k]),
         }
 
+    threat_p_map = {
+        (int(tr_r_idx_l[i]), int(tr_tcidx_l[i])): float(p_reach_arr[i])
+        for i in np.flatnonzero(has_sp_all).tolist()
+        if np.isfinite(p_reach_arr[i])
+    }
     return {
         "players": players,
+        "threat_p": threat_p_map,
         "meta": {
             "libero_threats_n": n_threats,
             "libero_oaa_scale": OAA_SCALE_DEFAULT,

@@ -721,17 +721,13 @@ def compute_role_metrics(
                     p_spk_touches[k] += 1
                 if c.get("name"):
                     p_names[k] = c["name"]
-                if kind == "block" and block_ok:
-                    if is_desig_set:
-                        p_set_blk_epa[k] += std_epas[i]; p_set_blk_n[k] += 1
-                    if is_desig_spk:
-                        p_spk_blk_epa[k] += std_epas[i]; p_spk_blk_n[k] += 1
+                if kind == "block" and block_ok and is_desig_spk:
+                    p_spk_blk_epa[k] += std_epas[i]; p_spk_blk_n[k] += 1
 
                 if not is_desig_set and i > 0 and side != cs[i - 1]["side"] and kind != "block":
                     pc = cs[i - 1]
                     g = pass_grade_dv(cs, i, w)
                     delta = v_pg_map[g] - e_lib(pc)
-                    rally_role_deltas[(r_idx, i)] = ("lib", delta)
                     is_sc = int(kind == "carom")
                     is_err = int(g == "G0_err")
 
@@ -881,6 +877,7 @@ def compute_role_metrics(
             box_ast_pct = (100.0 * bs["ast"] / bs["set"]) if bs["set"] >= 10 else None
             tm_hit = ((sa["tm_kill"] - sa["tm_err"]) / sa["tm_att"]) if sa["tm_att"] > 0 else None
             dump_100 = (100.0 * sa["dump_delta"] / sa["dumps"]) if sa["dumps"] > 0 else None
+            pure_set_100 = (100.0 * (sa["sum_delta"] - sa["dump_delta"]) / sa["sets"]) if sa["sets"] > 0 else None
             dump_win_pct = (100.0 * sa["dump_win"] / sa["dumps"]) if sa["dumps"] >= 5 else None
             qual_s = bool(s_nr >= SET_QUAL_MIN_RALLIES and act >= SET_QUAL_MIN_ACT)
             rec_s_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + ROLE_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
@@ -890,9 +887,9 @@ def compute_role_metrics(
                 _clean_num(sa["sum_delta"], 4), _clean_num(100.0 * sa["sum_delta"] / act, 2), _clean_num(100.0 * sa["sum_delta"] / (s_nr + ROLE_VPM_SHRINK), 2),
                 _clean_num(100.0 * act / max(1, s_nt), 1), _clean_num(act / s_nr, 3), _clean_num(100.0 * sa["attable"] / act, 1), _clean_num(100.0 * sa["err"] / act, 1),
                 _clean_num(tm_hit, 3), sa["tm_att"], _clean_num(box_ast_pct, 1), bs["ast"], bs["set"],
-                _clean_num(vpm, 2), _clean_num(dump_100, 2), _clean_num(100.0 * p_set_blk_epa[k] / s_nr, 2), p_set_blk_n[k], _clean_num(rec_s_eff, 2), sa["rec_n"],
+                _clean_num(vpm, 2), _clean_num(dump_100, 2), None, 0, _clean_num(rec_s_eff, 2), sa["rec_n"],
                 _clean_num(s_arch, 4), _clean_num(set_arch["se"].get(k), 4), _clean_num(set_arch["lambdas"].get(k), 4), set_arch["clusters"].get(k, -1),
-                _clean_num(dump_win_pct, 1), sa["dump_win"],
+                _clean_num(dump_win_pct, 1), sa["dump_win"], _clean_num(pure_set_100, 2), sa["sets"],
             ]))
 
         la, lp = lib_acc[k], lib_eng_players.get(k)
@@ -989,5 +986,5 @@ def compute_role_metrics(
     }, {
         "sess_fold": sess_fold, "oof_std_epas": oof_std_epas, "v_pg_by_rally": v_pg_by_rally,
         "rally_role_deltas": rally_role_deltas, "role_code": role_code, "role_delta": role_delta,
-        "p_rallies": p_rallies, "p_names": p_names,
+        "p_rallies": p_rallies, "p_names": p_names, "lib_threat_p": lib_eng.get("threat_p"),
     }

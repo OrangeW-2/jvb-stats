@@ -381,6 +381,12 @@ def build_site(
         if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
     ]
     rallies.sort(key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
+    sidecar_path = ROOT_DIR / "data" / "coord_sidecar.json.gz"
+    if sidecar_path.exists():
+        import vbr_spatial
+        sc_stats = vbr_spatial.attach_sidecar(rallies, vbr_spatial.load_sidecar(sidecar_path), sid_latest, name_to_sid)
+        if sc_stats["matched_rallies"]:
+            print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
     resolved_names = {k for k, v in display_names.items() if v != _safe_display_name(k)}
     for r in rallies:
         for c in r.get("contacts") or []:
@@ -421,6 +427,7 @@ def build_site(
             role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
             packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
             role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
+            lib_threat_p=role_ctx.get("lib_threat_p"),
         )
         spec_res, match_grades = _f_spec.result(), _f_mg.result()
         _ex.shutdown(wait=True)

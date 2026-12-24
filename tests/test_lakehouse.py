@@ -584,3 +584,66 @@ def test_verify_split_and_prev_db_and_inline(tmp_path: pathlib.Path) -> None:
         encoding="utf-8",
     )
     r2_sync.cmd_verify(argparse.Namespace(html=inline_html, prev_db=None))
+
+
+def test_vbr_spatial_richness_meta_snaps_and_migration(tmp_path: pathlib.Path) -> None:
+    db_path = tmp_path / "legacy.sqlite"
+    # Create legacy vbr_replays table without snaps_json / coord_count / has_spatial
+    legacy_conn = sqlite3.connect(str(db_path))
+    with legacy_conn:
+        legacy_conn.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '1');"
+            "CREATE TABLE vbr_replays (replay_key TEXT PRIMARY KEY, file_name TEXT NOT NULL, mtime_utc TEXT NOT NULL,"
+            " mtime_ts REAL NOT NULL, event_count INTEGER NOT NULL, meta_json TEXT NOT NULL, slots_json TEXT NOT NULL,"
+            " events_json TEXT NOT NULL, match_events_json TEXT);"
+        )
+    legacy_conn.close()
+
+    conn = corpus_db.init_db(db_path)
+    try:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(vbr_replays)")}
+        assert {"snaps_json", "coord_count", "has_spatial"}.issubset(cols)
+        assert {"half_w", "half_l", "court_tape", "has_tape"}.issubset(corpus_db.VBR_KEEP_META)
+
+        base_meta = {"online": True, "match_seed": 9001, "half_w": 7.0, "half_l": 12.8, "court_tape": 0.05, "has_tape": True}
+        slots = [{"side": 1, "name": "A1", "is_bot": False, "slot": 0}]
+        v11_item = {"file": "m.vbr", "mtime_utc": "2026-01-15T12:00:00Z", "meta": base_meta, "slots": slots, "events": [{"t": 1.0, "k": "burst", "d": {"s": 1.5, "vy": 9.0}}]}
+        v12_item = {"file": "m.vbr", "mtime_utc": "2026-01-15T12:00:00Z", "meta": base_meta, "slots": slots, "events": [{"t": 1.0, "k": "burst", "d": {"s": 1.5, "p": [1, 2, 3], "d": [0, 9, -5]}}]}
+        sp_item = {**v12_item, "snaps": [[1.0, "c", 1.0, 2.0, 3.0, 0.0, 9.0, -5.0, 0.0, [[0, 1.0, 0.0, 4.0, 1, 60]]]]}
+
+        # Batch staging picks v12_item over v11_item even when ev_count ties and v11 appears second
+        staged: dict[str, Any] = {}
+        corpus_db._stage_vbr_item(v12_item, "m.vbr", 0.0, staged)
+        corpus_db._stage_vbr_item(v11_item, "m.vbr", 0.0, staged)
+        only = next(iter(staged.values()))[1]
+        assert only["meta"]["half_w"] == 7.0 and only["meta"]["has_tape"] is True
+        assert only["events"][0]["d"]["p"] == [1.0, 2.0, 3.0]
+
+        def _write_vbr_zip(name: str, items: list[dict[str, Any]]) -> pathlib.Path:
+            zp = tmp_path / name
+            with zipfile.ZipFile(zp, "w") as zf:
+                zf.writestr("replays/vbr_replays.json", json.dumps(items))
+            return zp
+
+        r1 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z1.zip", [v11_item]))
+        assert r1["vbr_added"] == 1
+        # Same event_count with coords replaces v1.1 row
+        r2 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z2.zip", [v12_item]))
+        assert r2["vbr_updated"] == 1
+        # Same event_count + coord_count with snaps replaces v1.2 row
+        r3 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z3.zip", [sp_item]))
+        assert r3["vbr_updated"] == 1
+        row = conn.execute("SELECT coord_count, has_spatial, snaps_json FROM vbr_replays").fetchone()
+        assert row[0] == 1 and row[1] == 1 and json.loads(row[2])[0][1] == "c"
+        # Cache invalidation sees richness tuple
+        assert corpus_db._cc.vbr_max_rich_by_seed(conn)[9001] == (1, 1, 1, 0)
+        # Re-ingesting poorer v1.1 does NOT downgrade
+        r4 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z4.zip", [v11_item]))
+        assert r4["vbr_updated"] == 0
+        # Full replay (2 events, 0 coords) still beats partial (1 event, 1 coord, snaps)
+        full_item = {**v11_item, "events": [v11_item["events"][0], {"t": 2.0, "k": "gust", "d": {"h": 1.0}}]}
+        r5 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z5.zip", [full_item]))
+        assert r5["vbr_updated"] == 1
+    finally:
+        conn.close()

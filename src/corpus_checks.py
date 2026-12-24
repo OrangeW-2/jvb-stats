@@ -24,11 +24,16 @@ def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
 
 
 def ensure_compat_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add optional fast-path columns without bumping SCHEMA_VERSION."""
-    if not has_column(conn, "vbr_replays", "match_events_json"):
-        conn.execute("ALTER TABLE vbr_replays ADD COLUMN match_events_json TEXT")
-    if not has_column(conn, "pbp_sessions", "block_ok"):
-        conn.execute("ALTER TABLE pbp_sessions ADD COLUMN block_ok INTEGER")
+    """Idempotently add optional fast-path and spatial columns without bumping SCHEMA_VERSION."""
+    for table, col, ctype in (
+        ("vbr_replays", "match_events_json", "TEXT"),
+        ("vbr_replays", "snaps_json", "TEXT"),
+        ("vbr_replays", "coord_count", "INTEGER"),
+        ("vbr_replays", "has_spatial", "INTEGER"),
+        ("pbp_sessions", "block_ok", "INTEGER"),
+    ):
+        if not has_column(conn, table, col):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ctype}")
 
 
 def filter_match_events(events: list[Any]) -> list[dict[str, Any]]:
@@ -37,12 +42,13 @@ def filter_match_events(events: list[Any]) -> list[dict[str, Any]]:
 
 
 def backfill_compat_columns(conn: sqlite3.Connection) -> dict[str, int]:
-    """Populate NULL match_events_json and pbp_sessions.block_ok rows in place."""
+    """Populate NULL match_events_json, coord_count/has_spatial, and pbp_sessions.block_ok rows."""
     import corpus_db as cdb
 
     ensure_compat_columns(conn)
     vbr_rows = conn.execute(
-        "SELECT replay_key, events_json FROM vbr_replays WHERE match_events_json IS NULL"
+        "SELECT replay_key, events_json, snaps_json, match_events_json, coord_count, has_spatial "
+        "FROM vbr_replays WHERE match_events_json IS NULL OR coord_count IS NULL OR has_spatial IS NULL"
     ).fetchall()
     sess_rows = conn.execute(
         "SELECT session_key FROM pbp_sessions WHERE block_ok IS NULL"
@@ -50,10 +56,13 @@ def backfill_compat_columns(conn: sqlite3.Connection) -> dict[str, int]:
     if not vbr_rows and not sess_rows:
         return {"vbr_backfilled": 0, "sess_backfilled": 0}
 
-    vbr_updates = [
-        (cdb._dumps_compact(filter_match_events(json.loads(ej))), rk)
-        for rk, ej in vbr_rows
-    ]
+    vbr_updates = []
+    for rk, ej, sj, mej, cc, hs in vbr_rows:
+        evs = json.loads(ej) if (mej is None or cc is None) else None
+        new_mej = mej if mej is not None else cdb._dumps_compact(filter_match_events(evs))
+        new_cc = cc if cc is not None else sanitize.vbr_event_coord_count(evs)
+        new_hs = hs if hs is not None else int(bool(sj and sj != "[]"))
+        vbr_updates.append((new_mej, int(new_cc), int(new_hs), rk))
     sess_updates: list[tuple[int, str]] = []
     if sess_rows:
         bo_by_sk = {
@@ -68,7 +77,7 @@ def backfill_compat_columns(conn: sqlite3.Connection) -> dict[str, int]:
     with conn:
         if vbr_updates:
             conn.executemany(
-                "UPDATE vbr_replays SET match_events_json = ? WHERE replay_key = ?",
+                "UPDATE vbr_replays SET match_events_json = ?, coord_count = ?, has_spatial = ? WHERE replay_key = ?",
                 vbr_updates,
             )
         if sess_updates:
@@ -86,20 +95,20 @@ def invalidate_verify_counts(conn: sqlite3.Connection) -> None:
 
 def _read_vbr_pbp_cache_meta_ext(
     conn: sqlite3.Connection,
-) -> tuple[bool, dict[str, int], dict[str, int], dict[str, int]]:
+) -> tuple[bool, dict[str, int], dict[str, int], dict[str, int], dict[str, list[int]]]:
     import corpus_db as cdb
 
     row = conn.execute(
         "SELECT value FROM meta WHERE key = ?", (cdb.VBR_PBP_CACHE_META_KEY,)
     ).fetchone()
     if row is None:
-        return False, {}, {}, {}
+        return False, {}, {}, {}, {}
     try:
         doc = json.loads(row[0])
     except (TypeError, ValueError):
-        return False, {}, {}, {}
+        return False, {}, {}, {}, {}
     if not isinstance(doc, dict) or doc.get("ver") != cdb.VBR_PBP_CACHE_VER:
-        return False, {}, {}, {}
+        return False, {}, {}, {}, {}
 
     def _int_map(raw: Any) -> dict[str, int]:
         if not isinstance(raw, dict):
@@ -110,7 +119,35 @@ def _read_vbr_pbp_cache_meta_ext(
             if not isinstance(v, bool) and isinstance(v, int)
         }
 
-    return True, _int_map(doc.get("seeds")), _int_map(doc.get("empty")), _int_map(doc.get("blk_done"))
+    raw_rich = doc.get("rich") if isinstance(doc.get("rich"), dict) else {}
+    rich_map = {
+        str(k): [int(x) for x in v[:4]]
+        for k, v in raw_rich.items()
+        if isinstance(v, list) and len(v) == 4 and all(not isinstance(x, bool) and isinstance(x, int) for x in v)
+    }
+    return True, _int_map(doc.get("seeds")), _int_map(doc.get("empty")), _int_map(doc.get("blk_done")), rich_map
+
+
+def vbr_max_rich_by_seed(conn: sqlite3.Connection) -> dict[int, tuple[int, int, int, int]]:
+    """Return max richness tuple (ev_count, coord_count, has_spatial, has_blk_attr) per match_seed."""
+    import corpus_db as cdb
+
+    has_cc = has_column(conn, "vbr_replays", "coord_count")
+    has_sp = has_column(conn, "vbr_replays", "has_spatial")
+    sql = (
+        "SELECT json_extract(meta_json, '$.match_seed'), event_count, "
+        + ("COALESCE(coord_count, 0), " if has_cc else "0, ")
+        + ("COALESCE(has_spatial, 0), " if has_sp else "0, ")
+        + "json_extract(meta_json, '$.blk_attr') FROM vbr_replays"
+    )
+    out: dict[int, tuple[int, int, int, int]] = {}
+    for raw_seed, ev_n, cc, hs, b_attr in conn.execute(sql):
+        if (s := cdb._as_seed_int(raw_seed)) is None:
+            continue
+        r = (int(ev_n), int(cc or 0), int(hs or 0), int(bool(b_attr)))
+        if s not in out or r > out[s]:
+            out[s] = r
+    return out
 
 
 def cache_vbr_pbp_rallies(
@@ -125,7 +162,7 @@ def cache_vbr_pbp_rallies(
     import corpus_db as cdb
 
     ensure_compat_columns(conn)
-    valid, cached_seeds, cached_empty, cached_blk_done = _read_vbr_pbp_cache_meta_ext(conn)
+    valid, cached_seeds, cached_empty, cached_blk_done, cached_rich = _read_vbr_pbp_cache_meta_ext(conn)
     existing_sess: dict[str, tuple[str, int]] = {}
     block_ok_by_sess: dict[str, bool] = {}
     null_bo_sess: list[str] = []
@@ -148,19 +185,24 @@ def cache_vbr_pbp_rallies(
             ):
                 block_ok_by_sess[str(sk)] = bool(bo)
 
-    rows_by_seed: dict[int, list[tuple[str, int]]] = {}
+    rows_by_seed: dict[int, list[str]] = {}
     max_ev: dict[int, int] = {}
+    max_rich: dict[int, tuple[int, int, int, int]] = {}
     blk_seeds: set[int] = set()
-    for rk, ev_n, raw_seed, b_attr in conn.execute(
-        "SELECT replay_key, event_count, json_extract(meta_json, '$.match_seed'), "
-        "json_extract(meta_json, '$.blk_attr') FROM vbr_replays ORDER BY replay_key"
+    for rk, ev_n, cc, hs, raw_seed, b_attr in conn.execute(
+        "SELECT replay_key, event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
+        "json_extract(meta_json, '$.match_seed'), json_extract(meta_json, '$.blk_attr') "
+        "FROM vbr_replays ORDER BY replay_key"
     ):
         if (s := cdb._as_seed_int(raw_seed)) is None:
             continue
         ev_i = int(ev_n)
-        rows_by_seed.setdefault(s, []).append((rk, ev_i))
+        r = (ev_i, int(cc or 0), int(hs or 0), int(bool(b_attr)))
+        rows_by_seed.setdefault(s, []).append(rk)
         if s not in max_ev or ev_i > max_ev[s]:
             max_ev[s] = ev_i
+        if s not in max_rich or r > max_rich[s]:
+            max_rich[s] = r
         if b_attr:
             blk_seeds.add(s)
 
@@ -168,21 +210,24 @@ def cache_vbr_pbp_rallies(
     meta_dirty = not valid
     for s, m_ev in max_ev.items():
         s_str, sess = str(s), existing_sess.get(f"seed:{s}")
+        m_rich = list(max_rich[s])
         if sess is not None and sess[0] != "vbr":
             if (
                 cached_seeds.pop(s_str, None) is not None
                 or cached_empty.pop(s_str, None) is not None
                 or cached_blk_done.pop(s_str, None) is not None
+                or cached_rich.pop(s_str, None) is not None
             ):
                 meta_dirty = True
             continue
         blk_ok = s not in blk_seeds or block_ok_by_sess.get(f"seed:{s}", False) or cached_blk_done.get(s_str) == m_ev
+        rich_ok = cached_rich.get(s_str) == m_rich
         if sess is not None and sess[1] > 0:
-            if cached_seeds.get(s_str) == m_ev and blk_ok:
+            if cached_seeds.get(s_str) == m_ev and blk_ok and rich_ok:
                 continue
-        elif cached_empty.get(s_str) == m_ev and blk_ok:
+        elif cached_empty.get(s_str) == m_ev and blk_ok and rich_ok:
             continue
-        pending_seeds[s] = [rk for rk, _ in rows_by_seed[s]]
+        pending_seeds[s] = rows_by_seed[s]
 
     if not pending_seeds and not meta_dirty:
         return {"seeds_checked": 0, "sessions_updated": 0, "rallies_written": 0, "empty_seeds": 0, "pbp_deleted": 0}
@@ -207,14 +252,17 @@ def cache_vbr_pbp_rallies(
         prof_idx = ing._mode_ts_index(prof_recs) if prof_recs else None
         all_keys = [rk for rks in pending_seeds.values() for rk in rks]
         key_to_seed = {rk: s for s, rks in pending_seeds.items() for rk in rks}
-        best: dict[int, tuple[tuple[int, int, int], list[dict[str, Any]]]] = {}
+        best: dict[int, tuple[tuple[int, int, int, int], list[dict[str, Any]]]] = {}
         for rk, fn, mt, ev_n, mj, sj, ej in cdb._iter_vbr_rows_for_keys(conn, all_keys):
             s = key_to_seed[rk]
+            meta_obj = json.loads(mj)
+            evs_obj = json.loads(ej)
             rs, _ = vbr_pbp.reconstruct_with_stats(
-                fn, float(mt), json.loads(mj), json.loads(sj), json.loads(ej),
+                fn, float(mt), meta_obj, json.loads(sj), evs_obj,
                 sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
             )
-            rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), int(ev_n))
+            cc = sanitize.vbr_event_coord_count(evs_obj)
+            rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), cc, int(ev_n))
             if s not in best or rank > best[s][0]:
                 best[s] = (rank, [sanitize.strip_forbidden_keys(r) for r in rs])
         sanitize.assert_no_forbidden_keys([pair[1] for pair in best.values()])
@@ -229,9 +277,14 @@ def cache_vbr_pbp_rallies(
                 cached_seeds.pop(s_str, None)
                 cached_empty.pop(s_str, None)
                 cached_blk_done.pop(s_str, None)
+                cached_rich.pop(s_str, None)
                 continue
+            rich_changed = cached_rich.get(s_str) != list(max_rich[s])
             if rs:
-                if not valid or row is None or len(rs) > int(row[1]) or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False)):
+                if (
+                    not valid or row is None or len(rs) > int(row[1]) or rich_changed
+                    or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False))
+                ):
                     updated, deleted = cdb._upsert_pbp_session(conn, sk, "vbr", rs)
                     if updated:
                         pbp_deleted = pbp_deleted or deleted
@@ -251,11 +304,14 @@ def cache_vbr_pbp_rallies(
                 cached_blk_done[s_str] = m_ev
             else:
                 cached_blk_done.pop(s_str, None)
+            cached_rich[s_str] = list(max_rich[s])
         meta_payload: dict[str, Any] = {"ver": cdb.VBR_PBP_CACHE_VER, "seeds": cached_seeds}
         if cached_empty:
             meta_payload["empty"] = cached_empty
         if cached_blk_done:
             meta_payload["blk_done"] = cached_blk_done
+        if cached_rich:
+            meta_payload["rich"] = cached_rich
         conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
             (cdb.VBR_PBP_CACHE_META_KEY, cdb._dumps_compact(meta_payload)),

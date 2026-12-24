@@ -22,7 +22,7 @@ import vbr_reader
 
 SCHEMA_VERSION = 1
 VERIFY_COUNTS_VER = _cc.VERIFY_COUNTS_VER
-VBR_PBP_CACHE_VER = "v3"
+VBR_PBP_CACHE_VER = "v4"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"
@@ -37,12 +37,12 @@ MANIFEST_MAX_BYTES = 262144
 STREAM_CHUNK_BYTES = 1024 * 1024
 
 VBR_RAW_KEEP_EVENTS = frozenset(
-    {"point", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "shock", "float", "sfx"}
+    {"point", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "shock", "float", "sfx", "gust", "fsquash", "crack"}
 )
 VBR_KEEP_META = frozenset({
     "online", "practice", "home_sets", "away_sets", "team_size", "stage", "match_seed",
     "recorded_at", "duration", "set_points", "sets_to_win", "home_score", "away_score",
-    "blk_attr",
+    "blk_attr", "half_w", "half_l", "court_tape", "has_tape",
 })
 VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS profile_matches (
 CREATE TABLE IF NOT EXISTS vbr_replays (
     replay_key TEXT PRIMARY KEY, file_name TEXT NOT NULL, mtime_utc TEXT NOT NULL, mtime_ts REAL NOT NULL,
     event_count INTEGER NOT NULL, meta_json TEXT NOT NULL, slots_json TEXT NOT NULL, events_json TEXT NOT NULL,
-    match_events_json TEXT
+    match_events_json TEXT, snaps_json TEXT, coord_count INTEGER, has_spatial INTEGER
 );
 CREATE TABLE IF NOT EXISTS pbp_sessions (
     session_key TEXT PRIMARY KEY, src TEXT NOT NULL, rally_count INTEGER NOT NULL, block_ok INTEGER
@@ -274,14 +274,23 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     if kind in VBR_PBP_PRESENCE_KINDS:
         return {"t": t, "k": kind}
     d = ev.get("d")
-    if kind in ("bigspike", "fx_impact", "combo_burst"):
+    if kind in ("bigspike", "fx_impact", "combo_burst", "gust", "fsquash", "crack"):
         clean_d: dict[str, Any] = {}
         if isinstance(d, dict):
-            if (p := sanitize.sanitize_vec3(d.get("p"), field=f"{kind}.p")) is not None:
+            if kind != "fsquash" and (p := sanitize.sanitize_vec3(d.get("p"), field=f"{kind}.p")) is not None:
                 clean_d["p"] = p
-            vk = sanitize.VBR_COORD_VEC_KEYS[kind]
-            if (v := sanitize.sanitize_vec3(d.get(vk), field=f"{kind}.{vk}")) is not None:
-                clean_d[vk] = v
+            if kind in sanitize.VBR_COORD_VEC_KEYS:
+                vk = sanitize.VBR_COORD_VEC_KEYS[kind]
+                if (v := sanitize.sanitize_vec3(d.get(vk), field=f"{kind}.{vk}")) is not None:
+                    clean_d[vk] = v
+            if kind in ("bigspike", "combo_burst") and isinstance(d.get("t"), int) and not isinstance(d.get("t"), bool):
+                clean_d["t"] = int(d["t"])
+            elif kind == "fx_impact" and isinstance(d.get("hv"), bool):
+                clean_d["hv"] = d["hv"]
+            elif kind == "gust" and "h" in d and not isinstance(d["h"], bool) and isinstance(d["h"], (int, float)):
+                clean_d["h"] = round(sanitize.strict_float(d["h"], field="gust.h"), 4)
+            elif kind == "fsquash" and "s" in d and not isinstance(d["s"], bool) and isinstance(d["s"], (int, float)):
+                clean_d["s"] = round(sanitize.strict_float(d["s"], field="fsquash.s"), 4)
         return {"t": t, "k": kind, "d": clean_d} if clean_d else {"t": t, "k": kind}
     if not isinstance(d, dict):
         return None
@@ -333,15 +342,14 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _scrub_vbr_entry(
-    fname: str, mtime_val: float | str, meta: dict, slots: list, events: list
+    fname: str, mtime_val: float | str, meta: dict, slots: list, events: list, snaps: Any = None,
 ) -> dict[str, Any]:
     clean_events = [ce for e in events if isinstance(e, dict) and (ce := _scrub_vbr_event(e))]
     mtime_utc = (
-        mtime_val
-        if isinstance(mtime_val, str)
+        mtime_val if isinstance(mtime_val, str)
         else dt.datetime.fromtimestamp(mtime_val, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
-    return {
+    out: dict[str, Any] = {
         "file": fname,
         "mtime_utc": mtime_utc,
         "meta": {k: _strip_nested(v) for k, v in meta.items() if k in VBR_KEEP_META},
@@ -351,6 +359,11 @@ def _scrub_vbr_entry(
         ],
         "events": clean_events,
     }
+    if snaps is not None:
+        clean_snaps = sanitize.sanitize_snaps(snaps)
+        if clean_snaps:
+            out["snaps"] = clean_snaps
+    return out
 
 
 def _extract_profile_blobs_from_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -408,7 +421,7 @@ def _stage_vbr_item(
     else:
         raise ValueError(f"VBR entry {fname!r} missing valid mtime_utc/recorded_at timestamp")
 
-    cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events)
+    cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events, snaps=item.get("snaps"))
     vbr_ts = r2_sync._parse_iso_utc_ts(cleaned["mtime_utc"]) or (
         float(mtime_val) if isinstance(mtime_val, (int, float)) else fallback_ts
     )
@@ -419,8 +432,9 @@ def _stage_vbr_item(
         if seed is not None
         else f"file:{cleaned['file']}:{cleaned['mtime_utc']}"
     )
+    new_rich = sanitize.vbr_richness_tuple(cleaned["events"], cleaned["meta"], cleaned.get("snaps"))
     prev = staged.get(rkey)
-    if prev is None or len(cleaned["events"]) > len(prev[1]["events"]):
+    if prev is None or new_rich > sanitize.vbr_richness_tuple(prev[1]["events"], prev[1]["meta"], prev[1].get("snaps")):
         staged[rkey] = (vbr_ts, cleaned)
 
 
@@ -656,22 +670,34 @@ def ingest_bundle(
                 profile_updated += 1
 
         for rkey, (vbr_ts, item) in staged_vbr.items():
-            ev_count = len(item["events"])
-            row = conn.execute("SELECT event_count FROM vbr_replays WHERE replay_key = ?", (rkey,)).fetchone()
-            if row is None:
+            snaps = item.get("snaps")
+            ev_count, coord_count, has_spatial, _ = sanitize.vbr_richness_tuple(item["events"], item["meta"], snaps)
+            new_rich = (ev_count, coord_count, has_spatial, int(bool(item["meta"].get("blk_attr"))))
+            row = conn.execute(
+                "SELECT event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
+                "json_extract(meta_json, '$.blk_attr') FROM vbr_replays WHERE replay_key = ?", (rkey,)
+            ).fetchone()
+            old_rich = (int(row[0]), int(row[1] or 0), int(row[2] or 0), int(bool(row[3]))) if row is not None else None
+            if old_rich is None or new_rich > old_rich:
                 match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
-                conn.execute(
-                    "INSERT INTO vbr_replays (replay_key, file_name, mtime_utc, mtime_ts, event_count, meta_json, slots_json, events_json, match_events_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (rkey, item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]), match_ev_json),
+                snaps_json = _dumps_compact(snaps) if snaps else None
+                vals = (
+                    item["file"], item["mtime_utc"], float(vbr_ts), ev_count,
+                    _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]),
+                    match_ev_json, snaps_json, coord_count, has_spatial,
                 )
-                vbr_added += 1
-            elif ev_count > int(row[0]):
-                match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
-                conn.execute(
-                    "UPDATE vbr_replays SET file_name = ?, mtime_utc = ?, mtime_ts = ?, event_count = ?, meta_json = ?, slots_json = ?, events_json = ?, match_events_json = ? WHERE replay_key = ?",
-                    (item["file"], item["mtime_utc"], float(vbr_ts), ev_count, _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]), match_ev_json, rkey),
-                )
-                vbr_updated += 1
+                if old_rich is None:
+                    conn.execute(
+                        "INSERT INTO vbr_replays (replay_key, file_name, mtime_utc, mtime_ts, event_count, meta_json, slots_json, events_json, match_events_json, snaps_json, coord_count, has_spatial) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rkey, *vals),
+                    )
+                    vbr_added += 1
+                else:
+                    conn.execute(
+                        "UPDATE vbr_replays SET file_name=?, mtime_utc=?, mtime_ts=?, event_count=?, meta_json=?, slots_json=?, events_json=?, match_events_json=?, snaps_json=?, coord_count=?, has_spatial=? WHERE replay_key=?",
+                        (*vals, rkey),
+                    )
+                    vbr_updated += 1
 
         for sk, rs in staged_pbp.items():
             if not rs:
@@ -822,13 +848,13 @@ def iter_sqlite_vbr_match_entries(db_path: pathlib.Path) -> list[tuple[str, floa
 
 
 def get_cached_vbr_pbp_seeds(db_path: pathlib.Path) -> set[int]:
-    """Return match_seeds whose VBR PBP reconstruction is cached at VBR_PBP_CACHE_VER and matches event_count."""
+    """Return match_seeds whose VBR PBP reconstruction is cached at VBR_PBP_CACHE_VER and matches richness."""
     conn = _open_existing_db(db_path)
     try:
-        valid, cached_seeds, cached_empty = _read_vbr_pbp_cache_meta(conn)
+        valid, cached_seeds, cached_empty, _blk, cached_rich = _cc._read_vbr_pbp_cache_meta_ext(conn)
         if not valid or (not cached_seeds and not cached_empty):
             return set()
-        max_ev = _vbr_max_ev_by_seed(conn)
+        max_rich = _cc.vbr_max_rich_by_seed(conn)
         vbr_sess = {
             sk for (sk,) in conn.execute("SELECT session_key FROM pbp_sessions WHERE src = 'vbr' AND rally_count > 0")
         }
@@ -836,10 +862,10 @@ def get_cached_vbr_pbp_seeds(db_path: pathlib.Path) -> set[int]:
         conn.close()
     out: set[int] = set()
     for sk_str, cached_ev in cached_seeds.items():
-        if (s := _as_seed_int(sk_str)) is not None and max_ev.get(s) == cached_ev and f"seed:{s}" in vbr_sess:
+        if (s := _as_seed_int(sk_str)) is not None and (mr := max_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr) and f"seed:{s}" in vbr_sess:
             out.add(s)
     for sk_str, cached_ev in cached_empty.items():
-        if (s := _as_seed_int(sk_str)) is not None and max_ev.get(s) == cached_ev:
+        if (s := _as_seed_int(sk_str)) is not None and (mr := max_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr):
             out.add(s)
     return out
 

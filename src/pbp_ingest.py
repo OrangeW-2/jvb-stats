@@ -42,8 +42,31 @@ def _write_json_gz_atomic(path: pathlib.Path, payload: dict) -> None:
         raise
 
 
+def _clean_contact(c: dict) -> dict:
+    out = {
+        "key": c.get("key"),
+        "name": c.get("name"),
+        "side": int(c["side"]),
+        "kind": str(c["kind"]),
+        "touch_no": int(c["touch_no"]),
+        "power": round(float(c.get("power", 0.0)), 4),
+        "is_float": bool(c.get("is_float", False)),
+    }
+    if c.get("t") is not None:
+        out["t"] = round(float(c["t"]), 3)
+    for vk in ("p", "d", "a"):
+        v = c.get(vk)
+        if isinstance(v, (list, tuple)) and len(v) == 3:
+            out[vk] = [round(float(v[0]), 4), round(float(v[1]), 4), round(float(v[2]), 4)]
+    if isinstance(c.get("tier"), int) and not isinstance(c.get("tier"), bool):
+        out["tier"] = int(c["tier"])
+    if isinstance(c.get("hv"), bool):
+        out["hv"] = c["hv"]
+    return out
+
+
 def _clean_rally(r: dict) -> dict:
-    return {
+    out = {
         "rally_id": r["rally_id"],
         "session": r["session"],
         "seed": r.get("seed"),
@@ -55,19 +78,19 @@ def _clean_rally(r: dict) -> dict:
         "reason": r.get("reason", ""),
         "src": r.get("src", "archive"),
         **({"block_ok": True} if r.get("block_ok") else {}),
-        "contacts": [
-            {
-                "key": c.get("key"),
-                "name": c.get("name"),
-                "side": int(c["side"]),
-                "kind": str(c["kind"]),
-                "touch_no": int(c["touch_no"]),
-                "power": round(float(c.get("power", 0.0)), 4),
-                "is_float": bool(c.get("is_float", False)),
-            }
-            for c in r.get("contacts", [])
-        ],
+        "contacts": [_clean_contact(c) for c in r.get("contacts", [])],
     }
+    for fk in ("z_flip", "coord_ver"):
+        if r.get(fk) is not None:
+            out[fk] = int(r[fk])
+    for fk in ("half_w", "half_l"):
+        if r.get(fk) is not None:
+            out[fk] = round(float(r[fk]), 2)
+    for vk in ("floor_p", "crack_p"):
+        v = r.get(vk)
+        if isinstance(v, (list, tuple)) and len(v) == 3:
+            out[vk] = [round(float(v[0]), 3), round(float(v[1]), 3), round(float(v[2]), 3)]
+    return out
 
 
 def _relink_key(
@@ -453,6 +476,8 @@ def extract_pbp_rallies(
     relink_cache: dict[str | None, tuple[str | None, str | None]] = {}
     if archive_path is not None:
         stats["archived_sessions_loaded"] = len(arch_sess)
+        arch_coord_n = sum(1 for r in archived for c in r.get("contacts", ()) if c.get("p") is not None)
+        arch_blk_n = sum(1 for r in archived if r.get("block_ok"))
         if rallies_out:
             archived_ids = {id(r) for r in archived}
             to_relink = _merge_rallies_by_session(archived, rallies_out)
@@ -469,8 +494,11 @@ def extract_pbp_rallies(
                 for r in archived
             ]
             merged_sess = arch_sess
+        merged_coord_n = sum(1 for r in merged for c in r.get("contacts", ()) if c.get("p") is not None)
+        merged_blk_n = sum(1 for r in merged if r.get("block_ok"))
+        enriched = (merged_coord_n != arch_coord_n) or (merged_blk_n != arch_blk_n)
         stats["merged_rallies"] = len(merged)
-        if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess:
+        if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess or enriched:
             _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 

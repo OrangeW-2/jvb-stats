@@ -26,7 +26,7 @@ SRV_QUAL_MIN_RALLIES = 300
 SRV_QUAL_MIN_N = 35
 BLK_QUAL_MIN_RALLIES = 100
 BLK_QUAL_MIN_N = 15
-FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
+SERVE_FAILED_RETURN_KINDS = pa.SERVE_FAILED_RETURN_KINDS
 
 
 def compute_rapm_se(
@@ -129,7 +129,7 @@ def compute_specialist_metrics(
                     g = pass_grade_fn(cs, i + 1, w)
                     val = 1.0 - float(v_pg[g])
                     nxt_k = cs[i + 1]["kind"]
-                    is_ace = int(i + 1 == L - 1 and side == w and nxt_k in FAILED_RETURN_KINDS)
+                    is_ace = int(i + 1 == L - 1 and side == w and nxt_k in SERVE_FAILED_RETURN_KINDS)
                     is_g3 = int(g == "G3_insys_att")
                     srv_sum_f[fold] += val
                     srv_cnt_f[fold] += 1
@@ -334,7 +334,7 @@ def _compute_specialist_packed(
     srv_last_m = serve_mask & p.c_is_last if p.n_c else np.zeros(0, dtype=bool)
     next_kind_safe = np.where(p.c_next_kind >= 0, p.c_next_kind, 0) if p.n_c else np.zeros(0, dtype=np.int32)
     failed_k = np.zeros(len(p.kinds), dtype=bool)
-    for kn in FAILED_RETURN_KINDS:
+    for kn in SERVE_FAILED_RETURN_KINDS:
         if kn in kind_to_id:
             failed_k[kind_to_id[kn]] = True
     srv_next_m = (
@@ -528,12 +528,13 @@ def compute_match_grade_sheets(
     epas_flat: np.ndarray | None = None,
     role_code: np.ndarray | None = None,
     role_delta: np.ndarray | None = None,
+    lib_threat_p: dict[tuple[int, int], float] | None = None,
 ) -> dict[str, list[list[Any]]]:
     """Link PBP sessions to chronological MMR matches and build per-match player grade sheets."""
     if packed is not None:
         return _compute_match_grade_sheets_packed(
             matches, packed, epas_flat, rally_role_deltas, mmr_key_to_idx, display_names,
-            role_code, role_delta,
+            role_code, role_delta, lib_threat_p=lib_threat_p,
         )
     sess_rallies: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     sess_info: dict[str, dict[str, Any]] = {}
@@ -585,10 +586,16 @@ def compute_match_grade_sheets(
         ta_set = set(m.team_a)
         tb_set = set(m.team_b)
         p_agg: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"r": 0, "epa": 0.0, "spk_d": 0.0, "spk_n": 0, "set_d": 0.0, "set_n": 0, "lib_d": 0.0, "lib_n": 0, "blk_d": 0.0, "blk_n": 0}
+            lambda: {
+                "r": 0, "epa": 0.0, "spk_d": 0.0, "spk_n": 0, "set_d": 0.0, "set_n": 0,
+                "lib_d": 0.0, "lib_n": 0, "blk_d": 0.0, "blk_n": 0,
+                "set_pd": 0.0, "set_pn": 0, "set_dd": 0.0, "set_dn": 0, "set_ast": 0, "set_tma": 0,
+            }
         )
         for ri, r in sess_rallies[sess]:
             cs = r["contacts"]
+            Lc = len(cs)
+            w_side = r["winner_side"]
             std_epas = oof_std_epas[ri]
             block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
             for pk in set(r["team_pos"] + r["team_neg"]):
@@ -608,6 +615,19 @@ def compute_match_grade_sheets(
                     rk, dval = rd
                     p_agg[pk][f"{rk}_d"] += dval
                     p_agg[pk][f"{rk}_n"] += 1
+                    if rk == "set":
+                        if c.get("kind") in pa.SETTER_OFFENSE_KINDS:
+                            p_agg[pk]["set_dd"] += dval
+                            p_agg[pk]["set_dn"] += 1
+                        else:
+                            p_agg[pk]["set_pd"] += dval
+                            p_agg[pk]["set_pn"] += 1
+                            if i + 1 < Lc and cs[i + 1]["side"] == c["side"] and cs[i + 1]["kind"] in pa.ATTACK_KINDS:
+                                p_agg[pk]["set_tma"] += 1
+                                rem_l = Lc - i - 2
+                                opp_a = sum(1 for x in cs[i + 2 :] if x["side"] != c["side"])
+                                if rem_l - opp_a == 0 and opp_a <= 1 and c["side"] == w_side:
+                                    p_agg[pk]["set_ast"] += 1
 
         rows = []
         for pk, d in p_agg.items():
@@ -617,12 +637,18 @@ def compute_match_grade_sheets(
             s_v = rm._clean_num(100.0 * d["set_d"] / d["set_n"], 1) if d["set_n"] >= 2 else None
             l_v = rm._clean_num(100.0 * d["lib_d"] / d["lib_n"], 1) if d["lib_n"] >= 2 else None
             b_v = rm._clean_num(d["blk_d"], 2) if d["blk_n"] >= 1 else None
+            sp_v = rm._clean_num(100.0 * d["set_pd"] / d["set_pn"], 1) if d["set_pn"] >= 1 else None
+            sd_v = rm._clean_num(100.0 * d["set_dd"] / d["set_dn"], 1) if d["set_dn"] >= 1 else None
             rows.append([
                 nm, mmr_key_to_idx.get(pk, -1), team_ab, d["r"],
                 round(d["epa"], 2), a_v, d["spk_n"], s_v, d["set_n"], l_v, d["lib_n"], b_v, d["blk_n"],
+                sp_v, sd_v, d["set_dn"], d["set_ast"], d["set_tma"],
             ])
         rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows
+    if lib_threat_p:
+        import vbr_spatial
+        vbr_spatial.attach_match_spatial_libero(sheets, match_to_sess, rallies, lib_threat_p, mmr_key_to_idx, display_names)
     return sheets
 
 
@@ -785,6 +811,7 @@ def _compute_match_grade_sheets_packed(
     display_names: dict[str, str],
     role_code: np.ndarray | None = None,
     role_delta: np.ndarray | None = None,
+    lib_threat_p: dict[tuple[int, int], float] | None = None,
 ) -> dict[str, list[list[Any]]]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -860,6 +887,12 @@ def _compute_match_grade_sheets_packed(
         role_val = role_delta
     role_sums: dict[str, np.ndarray] = {}
     role_cnts: dict[str, np.ndarray] = {}
+    set_pd = np.zeros(uk.size, dtype=np.float64)
+    set_pn = np.zeros(uk.size, dtype=np.int64)
+    set_dd = np.zeros(uk.size, dtype=np.float64)
+    set_dn = np.zeros(uk.size, dtype=np.int64)
+    set_ast = np.zeros(uk.size, dtype=np.int64)
+    set_tma = np.zeros(uk.size, dtype=np.int64)
     if cidx.size:
         rcs = role_code[cidx]
         rvs = role_val[cidx]
@@ -871,6 +904,38 @@ def _compute_match_grade_sheets_packed(
             else:
                 role_sums[prefix] = np.zeros(uk.size, dtype=np.float64)
                 role_cnts[prefix] = np.zeros(uk.size, dtype=np.int64)
+        set_sel = rcs == 2
+        if set_sel.any():
+            sc = cidx[set_sel]
+            sp = pair_idx[set_sel]
+            sv = rvs[set_sel]
+            off_k = np.zeros(len(p.kinds), dtype=bool)
+            for kn in pa.SETTER_OFFENSE_KINDS:
+                if kn in p.kind_to_id:
+                    off_k[p.kind_to_id[kn]] = True
+            att_k = np.zeros(len(p.kinds), dtype=bool)
+            for kn in pa.ATTACK_KINDS:
+                if kn in p.kind_to_id:
+                    att_k[p.kind_to_id[kn]] = True
+            is_d = off_k[p.c_kind[sc]]
+            is_p = ~is_d
+            if is_p.any():
+                set_pd = np.bincount(sp[is_p], weights=sv[is_p], minlength=uk.size)
+                set_pn = np.bincount(sp[is_p], minlength=uk.size)
+                nk_s = p.c_next_kind[sc[is_p]]
+                tma_m = (
+                    (p.c_pos[sc[is_p]] < p.c_rlen[sc[is_p]] - 1)
+                    & (p.c_next_side[sc[is_p]] == p.c_side[sc[is_p]])
+                    & (nk_s >= 0) & att_k[np.where(nk_s >= 0, nk_s, 0)]
+                )
+                rem_l = p.c_rlen[sc[is_p]] - 2 - p.c_pos[sc[is_p]]
+                opp_a = p.c_opp_after[sc[is_p]]
+                ast_m = tma_m & ((rem_l - opp_a) == 0) & (opp_a <= 1) & (p.c_won[sc[is_p]] == 1.0)
+                set_tma = np.bincount(sp[is_p][tma_m], minlength=uk.size)
+                set_ast = np.bincount(sp[is_p][ast_m], minlength=uk.size)
+            if is_d.any():
+                set_dd = np.bincount(sp[is_d], weights=sv[is_d], minlength=uk.size)
+                set_dn = np.bincount(sp[is_d], minlength=uk.size)
     else:
         for prefix in ("spk", "set", "lib"):
             role_sums[prefix] = np.zeros(uk.size, dtype=np.float64)
@@ -905,10 +970,17 @@ def _compute_match_grade_sheets_packed(
                 s_v = rm._clean_num(100.0 * role_sums["set"][j] / stn, 1) if stn >= 2 else None
                 l_v = rm._clean_num(100.0 * role_sums["lib"][j] / ln, 1) if ln >= 2 else None
                 b_v = rm._clean_num(float(blk_sums[j]), 2) if bn >= 1 else None
+                sp_v = rm._clean_num(100.0 * set_pd[j] / int(set_pn[j]), 1) if int(set_pn[j]) >= 1 else None
+                sd_v = rm._clean_num(100.0 * set_dd[j] / int(set_dn[j]), 1) if int(set_dn[j]) >= 1 else None
                 rows.append([
                     nm, mmr_key_to_idx.get(pk, -1), team_ab, int(r_count[j]),
                     round(float(epa_sum[j]), 2), a_v, sn, s_v, stn, l_v, ln, b_v, bn,
+                    sp_v, sd_v, int(set_dn[j]), int(set_ast[j]), int(set_tma[j]),
                 ])
             rows.sort(key=lambda r: (r[2], -r[4], r[0]))
         sheets[str(mi)] = rows
+    if lib_threat_p:
+        import vbr_spatial
+        m2s_names = {mi: p.sess_names[si] for mi, si in match_to_sess.items()}
+        vbr_spatial.attach_match_spatial_libero(sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names)
     return sheets

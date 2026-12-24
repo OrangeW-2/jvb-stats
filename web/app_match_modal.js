@@ -58,12 +58,28 @@
     if (grades && grades.length) {
       const sorted = [...grades].sort((a, b) => ((a[2] === winSide ? 0 : 1) - (b[2] === winSide ? 0 : 1)) || (b[4] - a[4]));
       const fmtRole = (v, n) => v !== null ? `${fmt(v, 1, true)} <span class="muted">(${n})</span>` : "-";
+      const fmtLib = (v, n, r) => {
+        if (v === null) return "-";
+        const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined;
+        const scTip = hasSc
+          ? `Spatial court coverage ${fmt(r[18], 1, true)} pts/100 threats (est. ${fmt(r[19], 1)} untouched balls in your zone)`
+          : "";
+        return `<span${scTip ? ` title="${esc(scTip)}"` : ""}>${fmt(v, 1, true)} <span class="muted">(${n})</span></span>${hasSc ? `<div class="muted" style="font-size:10px;line-height:1.15;">SC:${fmt(r[18], 1, true)} · u:${fmt(r[19], 1)}</div>` : ""}`;
+      };
+      const fmtSet = (v, n, r) => {
+        if (v === null) return "-";
+        const hasSub = r.length > 17 && r[17] !== undefined;
+        const sub = hasSub
+          ? `Pure Set ${r[13] !== null ? fmt(r[13], 1, true) : "-"} · 2T ${r[14] !== null ? fmt(r[14], 1, true) : "-"} (${r[15]}) · Ast ${r[16]}/${r[17]}`
+          : "";
+        return `<span${sub ? ` title="${esc(sub)}"` : ""}>${fmt(v, 1, true)} <span class="muted">(${n})</span></span>${hasSub ? `<div class="muted" style="font-size:10px;line-height:1.15;">P:${r[13] !== null ? fmt(r[13], 1, true) : "-"} · 2T:${r[15]} · A:${r[16]}</div>` : ""}`;
+      };
       const fmtBlk = (v, n) => (v !== null && v !== undefined && n > 0) ? `<span class="${v >= 0 ? "pos" : "neg"}">${fmt(v, 2, true)}</span> <span class="muted">(${n})</span>` : "-";
       gradeHtml = `<div>
         <h3 style="margin-bottom:8px;">player impact breakdown</h3>
         <div class="tbl-wrap" style="max-height:300px;">
           <table class="tabnum">
-            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th title="Per-touch pass quality delta (pts/100 touches); Libero tab L-Eff also credits team coverage saves">Libero</th><th title="Total blocking EPA added in this match (block count)">Block</th></tr></thead>
+            <thead><tr><th class="left">Player</th><th class="left">Team</th><th>Rallies</th><th title="Expected team points added in this match">Impact (EPA)</th><th>Spiker</th><th>Setter</th><th title="Per-touch pass quality delta (pts/100 touches). When court tracking is available, SC shows threat coverage factoring in nearby untouched balls (u) at contact.">Libero</th><th title="Total blocking EPA added in this match (block count)">Block</th></tr></thead>
             <tbody>${sorted.map(r => {
               const nm = safeName(r[0], "");
               const isWin = r[2] === winSide;
@@ -75,8 +91,8 @@
                 <td class="right">${r[3]}</td>
                 <td class="right ${r[4] >= 0 ? "pos" : "neg"}"><b>${fmt(r[4], 2, true)}</b></td>
                 <td class="right">${fmtRole(r[5], r[6])}</td>
-                <td class="right">${fmtRole(r[7], r[8])}</td>
-                <td class="right">${fmtRole(r[9], r[10])}</td>
+                <td class="right">${fmtSet(r[7], r[8], r)}</td>
+                <td class="right">${fmtLib(r[9], r[10], r)}</td>
                 <td class="right">${fmtBlk(r[11], r[12])}</td>
               </tr>`;
             }).join("")}</tbody>

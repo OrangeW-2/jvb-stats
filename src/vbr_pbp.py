@@ -29,14 +29,14 @@ VBR_PBP_SRC = "vbr"
 # Event kinds the collector keeps in `v1.1` `vbr_replays.json` (and the ones this
 # module can consume from a raw `.vbr` replay).
 PBP_EVENT_KINDS = frozenset(
-    {"point", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "shock", "float", "sfx"}
+    {"point", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "shock", "float", "sfx", "gust", "fsquash", "crack"}
 )
 
 SFX_ALLOW = frozenset(
     {"spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break"}
 )
 
-PRESENCE_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "shock"})
+PRESENCE_KINDS = frozenset({"shock"})
 
 NEAR_WINDOW_S = 0.02
 OWN_BURST_WINDOW_S = 0.005
@@ -179,6 +179,10 @@ def _ctx_flags(near: list[dict]) -> dict:
         "bs_val": 0.0,
         "vy": DEFAULT_VY,
         "vz": None,
+        "p": None,
+        "d": None,
+        "tier": None,
+        "hv": None,
         "spike_db": None,
         "has_spike_sfx": "spike" in sfxs,
         "has_block_break": False,
@@ -186,9 +190,27 @@ def _ctx_flags(near: list[dict]) -> dict:
     }
     for x in near:
         if x["k"] == "burst":
+            bd = x["d"]
             flags["bs_val"] = _burst_power(x)
             flags["vy"] = _burst_vy(x)
             flags["vz"] = _burst_vz(x)
+            bp = bd.get("p")
+            bvec = bd.get("d")
+            if isinstance(bp, (list, tuple)) and len(bp) == 3:
+                flags["p"] = [round(_num(bp[0]), 4), round(_num(bp[1]), 4), round(_num(bp[2]), 4)]
+            if isinstance(bvec, (list, tuple)) and len(bvec) == 3:
+                flags["d"] = [round(_num(bvec[0]), 4), round(_num(bvec[1]), 4), round(_num(bvec[2]), 4)]
+        elif x["k"] in ("bigspike", "combo_burst") and isinstance(x["d"].get("t"), int) and not isinstance(x["d"].get("t"), bool):
+            flags["tier"] = int(x["d"]["t"])
+        elif x["k"] == "fx_impact":
+            if isinstance(x["d"].get("hv"), bool):
+                flags["hv"] = x["d"]["hv"]
+            if flags["p"] is None and isinstance(x["d"].get("p"), (list, tuple)) and len(x["d"]["p"]) == 3:
+                xp = x["d"]["p"]
+                flags["p"] = [round(_num(xp[0]), 4), round(_num(xp[1]), 4), round(_num(xp[2]), 4)]
+            if flags["d"] is None and isinstance(x["d"].get("a"), (list, tuple)) and len(x["d"]["a"]) == 3:
+                xa = x["d"]["a"]
+                flags["d"] = [round(_num(xa[0]), 4), round(_num(xa[1]), 4), round(_num(xa[2]), 4)]
         elif x["k"] == "sfx" and x["d"].get("n") == "spike" and "db" in x["d"]:
             flags["spike_db"] = _num(x["d"].get("db"), 0.0)
         elif x["k"] == "float":
@@ -300,7 +322,7 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
             slot, kind, power = hint_slot, "carom", 1.0
         else:
             continue
-        out.append({"slot": slot, "kind": kind, "power": power, "standalone": True})
+        out.append({"slot": slot, "kind": kind, "power": power, "standalone": True, "t": bt, "p": flags["p"], "d": flags["d"]})
     return out
 
 
@@ -370,6 +392,8 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
             kind = item["kind"]
             power = item["power"]
             is_float = False
+            c_t = item.get("t")
+            c_p, c_d, c_tier, c_hv = item.get("p"), item.get("d"), None, None
         else:
             combo = item["combo"]
             cd = combo["d"]
@@ -387,24 +411,35 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
                 flags,
             )
             item["flags"] = flags
+            c_t = combo["t"]
+            c_p, c_d, c_tier, c_hv = flags["p"], flags["d"], flags["tier"], flags["hv"]
 
         if kind == "block":
             side_touch_no = last_touch_side = 0
         else:
             side_touch_no = (side_touch_no + 1) if pos["side"] == last_touch_side else 1
             last_touch_side = pos["side"]
-        contacts.append(
-            {
-                "key": pos["key"],
-                "name": pos["name"],
-                "side": pos["side"],
-                "kind": kind,
-                "touch_no": side_touch_no,
-                "power": round(float(power), 4),
-                "is_float": bool(is_float),
-                "_flags": item.get("flags"),
-            }
-        )
+        entry = {
+            "key": pos["key"],
+            "name": pos["name"],
+            "side": pos["side"],
+            "kind": kind,
+            "touch_no": side_touch_no,
+            "power": round(float(power), 4),
+            "is_float": bool(is_float),
+            "_flags": item.get("flags"),
+        }
+        if c_t is not None:
+            entry["t"] = round(float(c_t), 3)
+        if c_p is not None:
+            entry["p"] = c_p
+        if c_d is not None:
+            entry["d"] = c_d
+        if c_tier is not None:
+            entry["tier"] = c_tier
+        if c_hv is not None:
+            entry["hv"] = c_hv
+        contacts.append(entry)
     normalize_t2_sets(contacts)
     return contacts
 
@@ -687,6 +722,15 @@ def reconstruct_with_stats(
                 continue
         for c in contacts:
             c.pop("_flags", None)
+        floor_p = None
+        crack_p = None
+        for ev_r in raw:
+            if ev_r["k"] == "gust" and isinstance(ev_r["d"].get("p"), (list, tuple)) and len(ev_r["d"]["p"]) == 3:
+                gp = ev_r["d"]["p"]
+                floor_p = [round(_num(gp[0]), 3), round(_num(gp[1]), 3), round(_num(gp[2]), 3)]
+            elif ev_r["k"] == "crack" and isinstance(ev_r["d"].get("p"), (list, tuple)) and len(ev_r["d"]["p"]) == 3:
+                cp = ev_r["d"]["p"]
+                crack_p = [round(_num(cp[0]), 3), round(_num(cp[1]), 3), round(_num(cp[2]), 3)]
         row = {
             "rally_id": f"{stem}#{rally_idx + 1}",
             "session": sess_name,
@@ -698,8 +742,17 @@ def reconstruct_with_stats(
             "winner_side": winner_side,
             "reason": str(pd.get("r", "")),
             "src": VBR_PBP_SRC,
+            "z_flip": flip,
             "contacts": contacts,
         }
+        if meta.get("half_w") is not None:
+            row["half_w"] = round(_num(meta["half_w"]), 2)
+        if meta.get("half_l") is not None:
+            row["half_l"] = round(_num(meta["half_l"]), 2)
+        if floor_p is not None:
+            row["floor_p"] = floor_p
+        if crack_p is not None:
+            row["crack_p"] = crack_p
         if blk_attr_ok:
             row["block_ok"] = True
         out.append(row)

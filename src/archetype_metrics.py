@@ -24,7 +24,7 @@ ARCH_NUM = [
     "c_power", "c_is_float", "c_touch_no", "c_net_cross", "c_prior_same",
     "c_prior_opp", "c_i", "c_prev_power", "c_prev_float", "c_prev_same_side",
     "c_prev2_power", "c_prev2_float", "c_prev2_same_side", "c_prev_touch_no",
-    "c_pass_power", "c_set_power", "is_5v5", "is_rec",
+    "c_set_power", "is_5v5",
 ]
 ARCH_CAT = ["c_prev_kind", "c_phase", "c_kind"]
 
@@ -121,10 +121,8 @@ def _style_tuple(
         (1.0 if pc2.get("is_float") else 0.0) if pc2 else 0.0,
         (1.0 if pc2["side"] == side else 0.0) if pc2 else 0.0,
         pk_cap,
-        pass_power,
         set_power_num,
         1.0 if is_5v5 else 0.0,
-        1.0 if is_rec else 0.0,
     )
     return num_vals, (pk_kind, phase, ck), pass_kind, set_power
 
@@ -159,12 +157,10 @@ def style_features(
         "c_prev2_same_side": num_vals[12],
         "c_prev_touch_no": num_vals[13],
         "c_pass_kind": pass_kind,
-        "c_pass_power": num_vals[14],
         "c_set_power": set_power,
         "c_phase": phase,
         "c_kind": kind,
-        "is_5v5": num_vals[16],
-        "is_rec": num_vals[17],
+        "is_5v5": num_vals[15],
     }
 
 

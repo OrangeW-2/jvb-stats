@@ -345,6 +345,9 @@ test("parseVbrFile scrubs slots/events identically across fast path, fallback ke
     encodeVariantDict([["t", encodeVariantF32(5.5)], ["k", encodeVariantStr("bigspike")], ["d", encodeVariantDict([["p", encodeVariantVec3(1, 2, 3)], ["d", encodeVariantVec3(4, 5, 6)], ["t", encodeVariantI32(3)], ["c", encodeVariantArray([encodeVariantF32(1), encodeVariantF32(1), encodeVariantF32(1), encodeVariantF32(1)])]])]]),
     encodeVariantDict([["t", encodeVariantF32(5.625)], ["k", encodeVariantStr("fx_impact")], ["d", encodeVariantDict([["p", encodeVariantVec3(0.5, 4, -1)], ["a", encodeVariantVec3(2, -3, 12)], ["s", encodeVariantF32(1.9)], ["hv", encodeVariantBool(true)]])]]),
     encodeVariantDict([["t", encodeVariantF32(5.75)], ["k", encodeVariantStr("combo_burst")], ["d", encodeVariantDict([["p", encodeVariantArray([encodeVariantF32(1), encodeVariantF32(2), encodeVariantF32(3), encodeVariantF32(4)])], ["d", encodeVariantVec3(7, 8, 9)], ["t", encodeVariantI32(2)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(5.8125)], ["k", encodeVariantStr("gust")], ["d", encodeVariantDict([["p", encodeVariantVec3(5.125, 0.0625, -2.25)], ["h", encodeVariantF32(1.5)], ["x", encodeVariantI32(9)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(5.84375)], ["k", encodeVariantStr("fsquash")], ["d", encodeVariantDict([["s", encodeVariantF32(22.25)], ["p", encodeVariantVec3(1, 2, 3)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(5.859375)], ["k", encodeVariantStr("crack")], ["d", encodeVariantDict([["p", encodeVariantVec3(-5.5, 4.25, 0.125)], ["c", encodeVariantI32(1)]])]]),
     encodeVariantDict([["t", encodeVariantF32(5.875)], ["k", encodeVariantStr("shock")], ["d", encodeVariantDict([["a", encodeVariantF32(0.85)]])]]),
     encodeVariantDict([["t", encodeVariantF32(6.0)], ["k", encodeVariantStr("float")], ["d", encodeVariantDict([["t", encodeVariantStr("block broken!")], ["s", encodeVariantI32(1)]])]]),
     encodeVariantDict([["t", encodeVariantF32(6.25)], ["k", encodeVariantStr("float")], ["d", encodeVariantDict([["t", encodeVariantStr("other float")]])]]),
@@ -368,30 +371,36 @@ test("parseVbrFile scrubs slots/events identically across fast path, fallback ke
   assert.equal(parsed.slots[0].cfg, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(parsed.slots[0], "__proto__"), false);
 
-  assert.equal(parsed.events.length, 11);
-  assert.deepEqual(parsed.events.map(e => e.k), ["sfx", "sfx", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "shock", "float", "point"]);
+  assert.equal(parsed.events.length, 14);
+  assert.deepEqual(parsed.events.map(e => e.k), ["sfx", "sfx", "seat", "combo", "burst", "bigspike", "fx_impact", "combo_burst", "gust", "fsquash", "crack", "shock", "float", "point"]);
   assert.deepEqual(parsed.events[0], { t: 3.125, k: "sfx", d: { n: "spike", db: -2.5 } });
   assert.deepEqual(parsed.events[1], { t: 3.5, k: "sfx", d: { n: "block_break" } });
   assert.equal(parsed.events[2].d.slot, 0);
   assert.equal(parsed.events[2].d.cfg, undefined);
   assert.deepEqual(parsed.events[3], { t: 4.5, k: "combo", d: { s: 1, n: 2, f: true } });
   assert.deepEqual(parsed.events[4], { t: 5, k: "burst", d: { s: 2, p: [1.5, 2.25, 3.75], d: [1, 14.5, -2.5], vy: 14.5, vz: -2.5 } });
-  assert.deepEqual(parsed.events[5], { t: 5.5, k: "bigspike", d: { p: [1, 2, 3], d: [4, 5, 6] } });
-  assert.deepEqual(parsed.events[6], { t: 5.625, k: "fx_impact", d: { p: [0.5, 4, -1], a: [2, -3, 12] } });
-  assert.deepEqual(parsed.events[7], { t: 5.75, k: "combo_burst", d: { d: [7, 8, 9] } });
-  assert.deepEqual(parsed.events[8], { t: 5.875, k: "shock" });
-  assert.deepEqual(parsed.events[9], { t: 6, k: "float", d: { t: "block broken!", s: 1 } });
-  assert.equal(parsed.events[10].xtra, 77);
-  assert.equal(parsed.events[10].d.extra, "keep");
+  assert.deepEqual(parsed.events[5], { t: 5.5, k: "bigspike", d: { p: [1, 2, 3], d: [4, 5, 6], t: 3 } });
+  assert.deepEqual(parsed.events[6], { t: 5.625, k: "fx_impact", d: { p: [0.5, 4, -1], a: [2, -3, 12], hv: true } });
+  assert.deepEqual(parsed.events[7], { t: 5.75, k: "combo_burst", d: { d: [7, 8, 9], t: 2 } });
+  assert.deepEqual(parsed.events[8], { t: 5.8125, k: "gust", d: { p: [5.125, 0.0625, -2.25], h: 1.5 } });
+  assert.deepEqual(parsed.events[9], { t: 5.8438, k: "fsquash", d: { s: 22.25 } });
+  assert.deepEqual(parsed.events[10], { t: 5.8594, k: "crack", d: { p: [-5.5, 4.25, 0.125] } });
+  assert.deepEqual(parsed.events[11], { t: 5.875, k: "shock" });
+  assert.deepEqual(parsed.events[12], { t: 6, k: "float", d: { t: "block broken!", s: 1 } });
+  assert.equal(parsed.events[13].xtra, 77);
+  assert.equal(parsed.events[13].d.extra, "keep");
 
-  // Fallback key-order path (d, k, t) matches fast path for coord events
+  // Fallback key-order path (d, k, t) matches fast path for coord/spatial events
   const fbEvs = encodeVariantArray([
     encodeVariantDict([["d", encodeVariantDict([["s", encodeVariantI32(2)], ["p", encodeVariantVec3(1.5, 2.25, 3.75)], ["d", encodeVariantVec3(1, 14.5, -2.5)], ["w", encodeVariantF32(0.5)]])], ["k", encodeVariantStr("burst")], ["t", encodeVariantF32(5.0)]]),
-    encodeVariantDict([["d", encodeVariantDict([["p", encodeVariantVec3(0.5, 4, -1)], ["a", encodeVariantVec3(2, -3, 12)], ["hv", encodeVariantBool(true)]])], ["k", encodeVariantStr("fx_impact")], ["t", encodeVariantF32(5.625)]])
+    encodeVariantDict([["d", encodeVariantDict([["p", encodeVariantVec3(0.5, 4, -1)], ["a", encodeVariantVec3(2, -3, 12)], ["hv", encodeVariantBool(true)]])], ["k", encodeVariantStr("fx_impact")], ["t", encodeVariantF32(5.625)]]),
+    encodeVariantDict([["d", encodeVariantDict([["p", encodeVariantVec3(5.125, 0.0625, -2.25)], ["h", encodeVariantF32(1.5)]])], ["k", encodeVariantStr("gust")], ["t", encodeVariantF32(5.8125)]]),
+    encodeVariantDict([["d", encodeVariantDict([["s", encodeVariantF32(22.25)]])], ["k", encodeVariantStr("fsquash")], ["t", encodeVariantF32(5.84375)]]),
+    encodeVariantDict([["d", encodeVariantDict([["p", encodeVariantVec3(-5.5, 4.25, 0.125)]])], ["k", encodeVariantStr("crack")], ["t", encodeVariantF32(5.859375)]])
   ]);
   const fbBuf = makeGcpfVbr(Buffer.concat([vbrHdr, wrapVarBlock(meta), wrapVarBlock(slots), wrapVarBlock(fbEvs)]), 512);
   const fbParsed = await api.parseVbrFile(makeMockFile("fb.vbr", fbBuf));
-  assert.deepEqual(fbParsed.events, [parsed.events[4], parsed.events[6]]);
+  assert.deepEqual(fbParsed.events, [parsed.events[4], parsed.events[6], parsed.events[8], parsed.events[9], parsed.events[10]]);
 
   const asJson = await api.parseVbrFile(makeMockFile("sample.vbr", fileBuf, 1700000000000), { asJson: true });
   assert.equal(asJson, JSON.stringify(parsed));
@@ -447,4 +456,47 @@ test("parseVbrBatch preserves deterministic order, skips offline, and isolates e
   assert.equal(JSON.parse(batch.onlineJsons[1]).file, "d_online.vbr");
   assert.match(batch.errors[0], /^vbr \(c_bad\.vbr\):/);
   assert.ok(progressMsgs.some(m => m.includes("4/4")));
+});
+
+test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hides off-court players", async () => {
+  const vbrHdr = Buffer.alloc(8);
+  vbrHdr.write("VBRP", 0, "ascii");
+  vbrHdr.writeUInt32LE(10, 4);
+  const meta = encodeVariantDict([["online", encodeVariantBool(true)], ["duration", encodeVariantF32(2.0)], ["half_w", encodeVariantF32(7.0)], ["half_l", encodeVariantF32(12.8)]]);
+  const slots = encodeVariantArray([
+    encodeVariantDict([["name", encodeVariantStr("A1")], ["side", encodeVariantI32(1)]]),
+    encodeVariantDict([["name", encodeVariantStr("B1")], ["side", encodeVariantI32(-1)]])
+  ]);
+  const evs = encodeVariantArray([
+    encodeVariantDict([["t", encodeVariantF32(1.0)], ["k", encodeVariantStr("combo")], ["d", encodeVariantDict([["s", encodeVariantI32(0)], ["n", encodeVariantI32(1)], ["f", encodeVariantBool(false)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(1.5)], ["k", encodeVariantStr("gust")], ["d", encodeVariantDict([["p", encodeVariantVec3(2, 0.06, -3)], ["h", encodeVariantF32(1)]])]]),
+    encodeVariantDict([["t", encodeVariantF32(1.5)], ["k", encodeVariantStr("fsquash")], ["d", encodeVariantDict([["s", encodeVariantF32(12)]])]])
+  ]);
+  const stride = 10 + 26 * 2;
+  const fCount = 3 * stride;
+  const frameBuf = Buffer.alloc(4 + fCount * 4);
+  frameBuf.writeUInt32LE(fCount, 0);
+  const writeF = (fi, off, val) => frameBuf.writeFloatLE(val, 4 + (fi * stride + off) * 4);
+  for (let fi = 0; fi < 3; fi++) {
+    writeF(fi, 0, fi * 0.5 + 0.5);
+    writeF(fi, 2, 1.234); writeF(fi, 3, 3.456); writeF(fi, 4, -5.678);
+    writeF(fi, 5, 2.0); writeF(fi, 6, -4.5); writeF(fi, 7, 11.2); writeF(fi, 9, fi === 1 ? 8.254 : 0.0);
+    // slot 0: airborne (py=1.2, f11=32 block_hit), stamina=42, dive_lock=b5(32), block_hit_ot=b15(32768)
+    writeF(fi, 10, 0.5); writeF(fi, 11, 1.2); writeF(fi, 12, 2.5);
+    writeF(fi, 10 + 11, 32); writeF(fi, 10 + 24, (42 << 6) | 32 | 32768); writeF(fi, 10 + 25, 99.5);
+    // slot 1: hidden off-court (py=-100)
+    writeF(fi, 36 + 1, -100.0);
+  }
+  const rawPayload = Buffer.concat([vbrHdr, wrapVarBlock(meta), wrapVarBlock(slots), wrapVarBlock(evs), frameBuf]);
+  const blocks = [];
+  for (let off = 0; off < rawPayload.length; off += 4096) blocks.push(zlib.gzipSync(rawPayload.subarray(off, Math.min(rawPayload.length, off + 4096))));
+  const hdr = Buffer.alloc(16);
+  hdr.write("GCPF", 0, "ascii"); hdr.writeUInt32LE(3, 4); hdr.writeUInt32LE(4096, 8); hdr.writeUInt32LE(rawPayload.length, 12);
+  const tbl = Buffer.alloc(4 * blocks.length);
+  for (let i = 0; i < blocks.length; i++) tbl.writeUInt32LE(blocks[i].length, i * 4);
+  const parsed = await api.parseVbrFile(makeMockFile("v10.vbr", Buffer.concat([hdr, tbl, ...blocks])));
+  assert.equal(parsed.meta.blk_attr, 1);
+  assert.equal(parsed.snaps.length, 2); // gust + fsquash deduped at t=1.5
+  assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 15, 42]]]);
+  assert.deepEqual(parsed.snaps[1], [1.5, "f", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 0, [[0, 0.5, 1.2, 2.5, 15, 42]]]);
 });

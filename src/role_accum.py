@@ -36,14 +36,6 @@ def style_features(p, idx, net_cross, prior_same, prior_opp, is_rec_flags, is_5v
     prev2_pow = np.where(valid2, p.c_pow[j2], 0.0)
     prev2_flt = np.where(valid2, p.c_is_flt[j2], False)
     prev2_same = valid2 & (p.c_side[j2] == side)
-    pass_pow = np.zeros(n, dtype=np.float64)
-    assigned = np.zeros(n, dtype=bool)
-    for d in (3, 2, 1):
-        valid = pos >= d
-        jj = np.clip(idx - d, 0, max(n_c - 1, 0))
-        take = valid & (p.c_side[jj] == side) & ~assigned
-        pass_pow[take] = p.c_pow[jj[take]]
-        assigned |= take
     set_id = p.kind_to_id.get("set", -1)
     set_same = (prev_kind == set_id) & prev_same
     set_power_num = np.where(set_same & np.isfinite(prev_pow), prev_pow, 0.0)
@@ -62,10 +54,8 @@ def style_features(p, idx, net_cross, prior_same, prior_opp, is_rec_flags, is_5v
     num[:, 11] = prev2_flt
     num[:, 12] = prev2_same
     num[:, 13] = prev_cap
-    num[:, 14] = pass_pow
-    num[:, 15] = set_power_num
-    num[:, 16] = is_5v5_flags
-    num[:, 17] = is_rec_flags
+    num[:, 14] = set_power_num
+    num[:, 15] = is_5v5_flags
     np.nan_to_num(num, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     kind_names_ext = p.kinds + ["none"]
     pk_idx = np.where(first, len(p.kinds), prev_kind).astype(np.int64)
@@ -565,12 +555,9 @@ def accumulate_main(
                                is_attable_s.astype(np.float64) if idx_s.size else np.empty(0))
     spk_arch_buf = _events_for(idx_k, delta_k if idx_k.size else np.empty(0), hit_k if idx_k.size else np.empty(0))
 
-    # ---- Match-grade role deltas (flat per-contact arrays) ----
+    # ---- Match-grade role deltas (flat per-contact arrays; Libero owned by libero_fast) ----
     role_code = np.zeros(n_c, dtype=np.int8)
     role_delta = np.zeros(n_c, dtype=np.float64)
-    if idx_l.size:
-        role_code[idx_l] = 1
-        role_delta[idx_l] = delta_l
     if idx_s.size:
         role_code[idx_s] = 2
         role_delta[idx_s] = delta_s

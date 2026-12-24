@@ -38,10 +38,22 @@ VBR_COORD_VEC_KEYS: dict[str, str] = {
 }
 VBR_COORD_EVENT_KEYS: dict[str, frozenset[str]] = {
     "burst": frozenset({"s", "p", "d", "vy", "vz", "slot"}),
-    "bigspike": frozenset({"p", "d"}),
-    "combo_burst": frozenset({"p", "d"}),
-    "fx_impact": frozenset({"p", "a"}),
+    "bigspike": frozenset({"p", "d", "t"}),
+    "combo_burst": frozenset({"p", "d", "t"}),
+    "fx_impact": frozenset({"p", "a", "hv"}),
+    "gust": frozenset({"p", "h"}),
+    "fsquash": frozenset({"s"}),
+    "crack": frozenset({"p"}),
 }
+VBR_SNAP_KINDS: frozenset[str] = frozenset({"c", "b", "f"})
+VBR_SNAP_MAX_COUNT: int = 5000
+VBR_SNAP_MAX_PLAYERS: int = 16
+VBR_SNAP_MAX_SLOT: int = 15
+VBR_SNAP_MAX_FLAGS: int = 15  # 1=airborne, 2=block_hit, 4=dive_locked, 8=block_hit_ot
+VBR_SNAP_MAX_STAMINA: int = 63
+VBR_DERIVED_FLAG_KEYS: frozenset[str] = frozenset({
+    "airborne", "block_hit", "block_hit_ot", "dive_locked", "stamina", "spin",
+})
 
 
 def sanitize_vec3(raw: Any, *, field: str = "vec3") -> list[float] | None:
@@ -51,6 +63,69 @@ def sanitize_vec3(raw: Any, *, field: str = "vec3") -> list[float] | None:
     if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in raw):
         return None
     return [round(strict_float(x, field=field), 4) for x in raw]
+
+
+def _snap_opt_float(val: Any, *, field: str) -> float | None:
+    if val is None:
+        return None
+    return round(strict_float(val, field=field), 2)
+
+
+def sanitize_snaps(raw: Any) -> list[list[Any]]:
+    """Validate compact key-moment snapshots [t, kind, bx..bvz, spin, [[slot,x,y,z,flags,stam],...]]."""
+    if not isinstance(raw, list):
+        raise ValueError(f"Expected list for vbr.snaps, got {type(raw).__name__}")
+    if len(raw) > VBR_SNAP_MAX_COUNT:
+        raise ValueError(f"vbr.snaps exceeds max {VBR_SNAP_MAX_COUNT} entries (got {len(raw)})")
+    out: list[list[Any]] = []
+    for idx, ent in enumerate(raw):
+        if not isinstance(ent, (list, tuple)) or len(ent) != 10:
+            raise ValueError(f"Invalid snap entry at index {idx}: expected 10-element tuple")
+        t_val = round(strict_float(ent[0], field=f"snaps[{idx}].t"), 3)
+        kind = ent[1]
+        if not isinstance(kind, str) or kind not in VBR_SNAP_KINDS:
+            raise ValueError(f"Invalid snap kind at index {idx}: {kind!r}")
+        ball = [_snap_opt_float(ent[j], field=f"snaps[{idx}][{j}]") for j in range(2, 9)]
+        raw_pls = ent[9]
+        if not isinstance(raw_pls, list) or len(raw_pls) > VBR_SNAP_MAX_PLAYERS:
+            raise ValueError(f"Invalid snap players list at index {idx}")
+        pls: list[list[Any]] = []
+        for pj, pl in enumerate(raw_pls):
+            if not isinstance(pl, (list, tuple)) or len(pl) != 6:
+                raise ValueError(f"Invalid snap player at [{idx}][{pj}]: expected 6-element tuple")
+            slot = strict_int(pl[0], field=f"snaps[{idx}].p[{pj}].slot")
+            flags = strict_int(pl[4], field=f"snaps[{idx}].p[{pj}].flags")
+            stam = strict_int(pl[5], field=f"snaps[{idx}].p[{pj}].stamina")
+            if not (0 <= slot <= VBR_SNAP_MAX_SLOT and 0 <= flags <= VBR_SNAP_MAX_FLAGS and 0 <= stam <= VBR_SNAP_MAX_STAMINA):
+                raise ValueError(f"Out-of-range snap player tuple at [{idx}][{pj}]: {pl!r}")
+            px = round(strict_float(pl[1], field=f"snaps[{idx}].p[{pj}].x"), 2)
+            py = round(strict_float(pl[2], field=f"snaps[{idx}].p[{pj}].y"), 2)
+            pz = round(strict_float(pl[3], field=f"snaps[{idx}].p[{pj}].z"), 2)
+            pls.append([slot, px, py, pz, flags, stam])
+        out.append([t_val, kind, *ball, pls])
+    return out
+
+
+def vbr_event_coord_count(events: list[Any]) -> int:
+    """Count events carrying at least one valid coordinate vector (p, d, or a)."""
+    n = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        d = ev.get("d")
+        if isinstance(d, dict) and (
+            isinstance(d.get("p"), list) or isinstance(d.get("d"), list) or isinstance(d.get("a"), list)
+        ):
+            n += 1
+    return n
+
+
+def vbr_richness_tuple(
+    events: list[Any], meta: dict[str, Any] | None, snaps: list[Any] | None = None
+) -> tuple[int, int, int, int]:
+    """Return replay richness tuple (ev_count, coord_count, has_spatial, has_blk_attr)."""
+    has_blk = int(bool(meta.get("blk_attr"))) if isinstance(meta, dict) else 0
+    return (len(events), vbr_event_coord_count(events), int(bool(snaps)), has_blk)
 
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (
     "novice", "rookie", "amateur", "semi-pro", "pro", "all-star",

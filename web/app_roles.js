@@ -16,9 +16,9 @@
     s_eff: r[26] ?? ((100 * r[8]) / Math.max(1, r[6] + 40)), s_vpm: r[10], set_share: r[11], sets_per_r: r[12],
     att_pct: r[13], err_pct: r[14], tm_hit: r[15], tm_att: r[16],
     box_ast_pct: r[17], box_ast: r[18], box_sets: r[19], vpm: r[20], dump_epa: r[21],
-    blk_epa: r[22], blk_n: r[23], rec_eff: r[24] ?? null, rec_n: r[25] ?? 0,
+    rec_eff: r[24] ?? null, rec_n: r[25] ?? 0,
     s_arch: r[26] ?? null, s_arch_se: r[27] ?? null, s_arch_lam: r[28] ?? null, s_arch_cluster: r[29] ?? -1,
-    dump_win_pct: r[30] ?? null, dump_win: r[31] ?? 0
+    dump_win_pct: r[30] ?? null, dump_win: r[31] ?? 0, pure_set_eff: r[32] ?? null, pure_sets: r[33] ?? 0
   })) : [];
 
   const roleLiberos = ROLES ? ROLES.liberos.map((r, i) => ({
@@ -566,7 +566,8 @@
         ["Attackable% / Err%", `${fmt(p.att_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Box Ast/Set", p.box_ast_pct !== null ? `${fmt(p.box_ast_pct, 1)}% (${p.box_ast}/${p.box_sets})` : "-", ""],
         ["Teammate TrueHit%", `${fmtPct(p.tm_hit, 1)} (${p.tm_att})`, ""],
-        ["2nd-T Att EPA", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
+        ["Pure Set EPA (S_*)", p.pure_set_eff !== null ? `${fmt(p.pure_set_eff, 2, true)} (${p.pure_sets})` : "-", valCls(p.pure_set_eff)],
+        ["2nd-T Att EPA (D_*)", fmt(p.dump_epa, 1, true), valCls(p.dump_epa)],
         ["2nd-T Win%", p.dump_win_pct !== null ? `${fmt(p.dump_win_pct, 1)}% (${p.dump_win}/${p.dumps})` : "-", ""],
         ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
       ])}
@@ -580,6 +581,8 @@
       { k: "s_eff", lbl: "S-Eff", tip: "Latent-archetype empirical-Bayes setter rating: 50% standardized set-delivery delta + 50% Attackable Set%, shrunk toward the player's pre-event style archetype" },
       { k: "s_vpm", lbl: "S-VPM", tip: "Setting impact per 100 rallies played (m=150)" },
       { k: "act", lbl: "Act", tip: "Total 2nd-touch set + 2nd-touch attack, tip, and dump actions" },
+      { k: "pure_set_eff", lbl: "Pure Set", tip: "Pure setting delivery delta (S_* actions only, excluding 2nd-touch attacks/tips/dumps)" },
+      { k: "dump_epa", lbl: "2T EPA", tip: "2nd-touch offense (dump/attack/tip) delta per 100 attempts" },
       { k: "dumps", lbl: "2T Att", tip: "2nd-touch setter attacks, tips, and dumps" },
       { k: "dump_win_pct", lbl: "2T Win%", tip: "Success rate on 2nd-touch setter attacks, tips, and dumps scoring a point (>=5 2T attempts)" },
       { k: "set_share", lbl: "Set%T", tip: "Share of touches that are 2nd-touch sets or setter attacks, tips, and dumps" },
@@ -598,6 +601,8 @@
         <td class="right ${valCls(r.s_eff)}"><b>${fmt(r.s_eff, 2, true)}</b></td>
         <td class="right">${fmt(r.s_vpm, 2, true)}</td>
         <td class="right">${r.act}</td>
+        <td class="right ${valCls(r.pure_set_eff)}">${r.pure_set_eff !== null ? fmt(r.pure_set_eff, 2, true) : "-"}</td>
+        <td class="right ${valCls(r.dump_epa)}">${r.dump_epa !== null ? fmt(r.dump_epa, 1, true) : "-"}</td>
         <td class="right">${r.dumps}</td>
         <td class="right">${r.dump_win_pct !== null ? fmt(r.dump_win_pct, 1) + "%" : "-"}</td>
         <td class="right">${fmt(r.set_share, 1)}%</td>

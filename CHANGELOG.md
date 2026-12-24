@@ -1,5 +1,14 @@
 # What's New
 
+## 2026-12-24 — Block Column, Setter Splits & Spatial Match Recaps
+
+- **New Block column in Match Recaps:** Open any recorded match to see each player's blocking impact and block count in its own column, kept separate from Libero and Setter stats.
+- **Fairer Libero grades in Match Recaps:** Removed the bonus that inflated pass grades for routine digs while leaving untouched winners uncounted, so match-by-match Libero numbers stay balanced around average.
+- **Spatial defense coverage on tracked matches:** Matches with full replay snapshots now show a compact coverage line under each defender's Libero score estimating how many unreturned balls landed in their zone, helping highlight quiet misses alongside touch quality. Hover any line for plain-English context.
+- **Setter Pure Set vs 2nd-Touch Offense split:** Setter tables and Match Recaps now break out regular setting from dumps and setter attacks, plus team attack assists as context, so playmaking and aggressive attacking are easy to read separately. Blocking numbers are no longer mixed onto Setter rows.
+- **Sharper block attribution & tracked coverage:** Replays now watch for the exact moment a player's block contact triggers near the ball instead of getting fooled by lingering flags from earlier plays, and match-recap coverage lines now factor in shot speed, landing depth, flight time, and nearby defender spacing on tracked matches (while overall Libero leaderboards stay on the full-corpus baseline for consistency).
+- **Cleaner player ratings & replay uploads:** Removed the outdated power and recency inputs from play-style groupings so ratings reflect real tendencies, and prepared replay uploads to capture compact key-moment court snapshots (positions and ball flight only).
+
 ## 2026-12-18 — Ranked Stats, Badges, Block Credit & Pinning
 
 ![Pin your player profile and see your stats move between updates](changelog-demo.webp)

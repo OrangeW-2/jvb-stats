@@ -41,13 +41,18 @@ const __jvbVbrParser = (() => {
         ? [round4(x), round4(y), round4(z)] : null;
     }
 
+    const r2 = v => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; };
     function coordEvent(et, kind, dd) {
       const cd = {};
       if (dd && typeof dd === "object" && !Array.isArray(dd)) {
-        const p = vec3(dd.p);
+        const p = kind !== "fsquash" ? vec3(dd.p) : null;
         if (p) cd.p = p;
         const vk = COORD_KEYS[kind], v = vk ? vec3(dd[vk]) : null;
         if (v) cd[vk] = v;
+        if ((kind === "bigspike" || kind === "combo_burst") && typeof dd.t === "number" && Number.isInteger(dd.t)) cd.t = dd.t;
+        else if (kind === "fx_impact" && typeof dd.hv === "boolean") cd.hv = dd.hv;
+        else if (kind === "gust" && typeof dd.h === "number" && Number.isFinite(dd.h)) cd.h = round4(dd.h);
+        else if (kind === "fsquash" && typeof dd.s === "number" && Number.isFinite(dd.s)) cd.s = round4(dd.s);
       }
       return Object.keys(cd).length ? { t: et, k: kind, d: cd } : { t: et, k: kind };
     }
@@ -113,7 +118,7 @@ const __jvbVbrParser = (() => {
         return { t: et, k: "combo", d: cd };
       }
       if (kind === "burst") return burstEvent(et, dd);
-      if (kind === "bigspike" || kind === "fx_impact" || kind === "combo_burst") return coordEvent(et, kind, dd);
+      if (kind === "bigspike" || kind === "fx_impact" || kind === "combo_burst" || kind === "gust" || kind === "fsquash" || kind === "crack") return coordEvent(et, kind, dd);
       if (kind === "shock") return { t: et, k: "shock" };
       if (kind === "float" && dd && String(dd.t || "") === "block broken!") {
         const cd = { t: "block broken!" };
@@ -407,6 +412,7 @@ const __jvbVbrParser = (() => {
       }
       readKeptEvent(kLen, kOff, tVal) {
         const b = this.buf, b0 = b[kOff];
+        if (kLen === 4 && b0 === 0x67 && b[kOff + 1] === 0x75 && b[kOff + 2] === 0x73 && b[kOff + 3] === 0x74) return coordEvent(round4(tVal), "gust", this.readVal(2));
         if (kLen === 4 && b0 === 0x73 && b[kOff + 1] === 0x65 && b[kOff + 2] === 0x61 && b[kOff + 3] === 0x74) {
           const dd = this.readVal(2), ce = { t: round4(tVal), k: "seat" };
           if (dd && typeof dd === "object" && !Array.isArray(dd)) {
@@ -437,6 +443,7 @@ const __jvbVbrParser = (() => {
           if (b0 === 0x73 && b[kOff + 1] === 0x68 && b[kOff + 2] === 0x6f && b[kOff + 3] === 0x63 && b[kOff + 4] === 0x6b) {
             this.skipVal(2); return { t: round4(tVal), k: "shock" };
           }
+          if (b0 === 0x63 && b[kOff + 1] === 0x72 && b[kOff + 2] === 0x61 && b[kOff + 3] === 0x63 && b[kOff + 4] === 0x6b) return coordEvent(round4(tVal), "crack", this.readVal(2));
           if (b0 === 0x66 && b[kOff + 1] === 0x6c && b[kOff + 2] === 0x6f && b[kOff + 3] === 0x61 && b[kOff + 4] === 0x74) {
             const dd = this.readVal(2);
             if (dd && typeof dd === "object" && !Array.isArray(dd) && String(dd.t || "") === "block broken!") {
@@ -446,6 +453,8 @@ const __jvbVbrParser = (() => {
             }
             return null;
           }
+        } else if (kLen === 7 && b0 === 0x66 && b[kOff + 1] === 0x73 && b[kOff + 2] === 0x71 && b[kOff + 3] === 0x75 && b[kOff + 4] === 0x61 && b[kOff + 5] === 0x73 && b[kOff + 6] === 0x68) {
+          return coordEvent(round4(tVal), "fsquash", this.readVal(2));
         } else if (kLen === 8 && b0 === 0x62 && b[kOff + 1] === 0x69 && b[kOff + 2] === 0x67 && b[kOff + 3] === 0x73 &&
                    b[kOff + 4] === 0x70 && b[kOff + 5] === 0x69 && b[kOff + 6] === 0x6b && b[kOff + 7] === 0x65) {
           return coordEvent(round4(tVal), "bigspike", this.readVal(2));
@@ -491,7 +500,7 @@ const __jvbVbrParser = (() => {
                   let evOut = null;
                   if (kLen === 3 && buf[kOff] === 0x73 && buf[kOff + 1] === 0x66 && buf[kOff + 2] === 0x78) {
                     evOut = this.readSfxEvent(tVal);
-                  } else if (kLen === 4 || kLen === 5 || kLen === 8 || kLen === 9 || kLen === 11) {
+                  } else if (kLen === 4 || kLen === 5 || kLen === 7 || kLen === 8 || kLen === 9 || kLen === 11) {
                     evOut = this.readKeptEvent(kLen, kOff, tVal);
                   } else {
                     this.skipVal(2);
@@ -638,13 +647,15 @@ const __jvbVbrParser = (() => {
         });
 
         const mtimeUtc = new Date(Number(file.lastModified || Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z");
+        const snaps = [];
         if (
           formatVer === 10 && slots.length > 0 && targetLen + 4 <= total &&
-          await resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, targetLen, slot.buf, have, slots, events, Number(cleanMeta.duration || 0))
+          await resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, targetLen, slot.buf, have, slots, events, Number(cleanMeta.duration || 0), snaps)
         ) {
           cleanMeta.blk_attr = 1;
         }
         const summary = { file: file.name, mtime_utc: mtimeUtc, format_version: formatVer, meta: cleanMeta, slots, events };
+        if (snaps.length) summary.snaps = snaps;
         return opts && opts.asJson ? JSON.stringify(summary) : summary;
       } finally {
         outBufPool.push(slot);
@@ -710,7 +721,7 @@ const __jvbVbrParser = (() => {
       return targets;
     }
 
-    async function resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, eventsEnd, headBuf, headLen, slots, events, duration) {
+    async function resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, eventsEnd, headBuf, headLen, slots, events, duration, snapsOut) {
       const nSlots = slots.length, stride = 10 + 26 * nSlots, strideBytes = stride * 4;
       const bc = csizes.length, blockFileOffs = new Float64Array(bc);
       let accOff = dataStart;
@@ -754,7 +765,6 @@ const __jvbVbrParser = (() => {
       if (cnt === 0 || cnt % stride !== 0 || eventsEnd + 4 + cnt * 4 !== total) return false;
       const slotSides = slots.map(s => Math.trunc(numVal(s.side, 0)));
       const targets = findStandaloneBurstTargets(events, nSlots, slotSides);
-      if (!targets.length) return true;
       const nFrames = cnt / stride, fStart = eventsEnd + 4;
       const readFrame = async fi => {
         const b = await readBytes(fStart + fi * strideBytes, strideBytes);
@@ -766,40 +776,55 @@ const __jvbVbrParser = (() => {
       if (!fEnd) return false;
       const t0 = f0.getFloat32(0, true), tEnd = fEnd.getFloat32(0, true), span = tEnd - t0;
       const fps = span > 1 ? (nFrames - 1) / span : (duration > 1 ? nFrames / duration : 30);
+      const estIdx = async tEv => {
+        let est = Math.max(0, Math.min(nFrames - 1, Math.round((tEv - t0) * fps)));
+        let dv = await readFrame(est); if (!dv) return -1;
+        const ft = dv.getFloat32(0, true);
+        if (Math.abs(ft - tEv) > 0.05) { est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * fps))); dv = await readFrame(est); if (!dv) return -1; }
+        return est;
+      };
       for (let ti = 0; ti < targets.length; ti++) {
         const [ev, kind, oppSide] = targets[ti], tEv = numVal(ev.t);
-        let est = Math.max(0, Math.min(nFrames - 1, Math.round((tEv - t0) * fps)));
-        let dv = await readFrame(est);
-        if (!dv) return false;
-        const ft = dv.getFloat32(0, true);
-        if (Math.abs(ft - tEv) > 0.05) {
-          est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * fps)));
-          dv = await readFrame(est);
-          if (!dv) return false;
-        }
-        if (est < nFrames - 1 && dv.getFloat32(0, true) < tEv) est++;
-        const lo = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est);
+        let est = await estIdx(tEv); if (est < 0) return false;
+        const dv0 = await readFrame(est); if (!dv0) return false;
+        if (est < nFrames - 1 && dv0.getFloat32(0, true) < tEv) est++;
         let bestSlot = -1, bestScore = Infinity;
-        for (let fi = lo; fi <= hi; fi++) {
-          const fdv = await readFrame(fi);
-          if (!fdv) return false;
+        for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est); fi <= hi; fi++) {
+          const fdv = await readFrame(fi); if (!fdv) return false;
           const bx = fdv.getFloat32(8, true), by = fdv.getFloat32(12, true), bz = fdv.getFloat32(16, true);
           for (let s = 0; s < nSlots; s++) {
             if (oppSide && slotSides[s] !== oppSide) continue;
-            const bOff = (10 + 26 * s) * 4;
-            const px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
+            const bOff = (10 + 26 * s) * 4, px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
             const dx = px - bx, dz = pz - bz;
-            let score;
-            if (kind === "carom") {
-              score = dx * dx + dz * dz;
-            } else {
-              const dy = py + 1.8 - by, d3 = Math.sqrt(dx * dx + dy * dy + dz * dz);
-              score = d3 - (fdv.getFloat32(bOff + 88, true) > 0 && py > 0.25 ? 1.0 : 0.0);
-            }
+            const score = kind === "carom" ? dx * dx + dz * dz : Math.sqrt(dx * dx + (py + 1.8 - by) ** 2 + dz * dz) - (fdv.getFloat32(bOff + 88, true) > 0 && py > 0.25 ? 1.0 : 0.0);
             if (score < bestScore) { bestScore = score; bestSlot = s; }
           }
         }
         if (bestSlot >= 0) ev.d.slot = bestSlot;
+      }
+      if (snapsOut) {
+        const seen = new Set(), sReqs = [];
+        const addReq = (t, k) => { const tk = Math.round(numVal(t) * 1000), key = `${tk}:${k}`; if (!seen.has(key)) { seen.add(key); sReqs.push([tk / 1000, k]); } };
+        for (let i = 0; i < events.length; i++) { const e = events[i]; if (e.k === "combo") addReq(e.t, "c"); else if (e.k === "gust" || e.k === "fsquash") addReq(e.t, "f"); }
+        for (let i = 0; i < targets.length; i++) addReq(targets[i][0].t, "b");
+        sReqs.sort((a, b) => a[0] - b[0]);
+        for (let i = 0; i < sReqs.length && snapsOut.length < 5000; i++) {
+          const [tEv, sk] = sReqs[i], est = await estIdx(tEv); if (est < 0) break;
+          let bestFi = est, bestDt = Infinity;
+          for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est + 1); fi <= hi; fi++) {
+            const ndv = await readFrame(fi); if (!ndv) continue;
+            const dt = Math.abs(ndv.getFloat32(0, true) - tEv); if (dt < bestDt) { bestDt = dt; bestFi = fi; }
+          }
+          const fdv = await readFrame(bestFi); if (!fdv) break;
+          const pls = [];
+          for (let s = 0; s < nSlots && pls.length < 16; s++) {
+            const bOff = (10 + 26 * s) * 4, py = fdv.getFloat32(bOff + 4, true); if (py <= -10.0) continue;
+            const f11 = Math.trunc(fdv.getFloat32(bOff + 44, true)), p20 = fdv.getFloat32(bOff + 80, true), f24 = Math.trunc(fdv.getFloat32(bOff + 96, true));
+            const flags = ((py > 0.05 || !(f11 & 4)) ? 1 : 0) | ((f11 & 32) ? 2 : 0) | (((f24 & 32) || (f24 & 4096) || p20 > 0.05) ? 4 : 0) | ((f24 & 32768) ? 8 : 0);
+            pls.push([s, r2(fdv.getFloat32(bOff, true)), r2(py), r2(fdv.getFloat32(bOff + 8, true)), flags, (f24 >> 6) & 63]);
+          }
+          snapsOut.push([tEv, sk, r2(fdv.getFloat32(8, true)), r2(fdv.getFloat32(12, true)), r2(fdv.getFloat32(16, true)), r2(fdv.getFloat32(20, true)), r2(fdv.getFloat32(24, true)), r2(fdv.getFloat32(28, true)), r2(fdv.getFloat32(36, true)), pls]);
+        }
       }
       return true;
     }
