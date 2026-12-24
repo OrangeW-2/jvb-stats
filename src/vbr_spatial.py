@@ -898,8 +898,8 @@ def _attach_match_role_spatial_ctx(
             return unique_name_ident[nm_k] if (nm_k not in dup_names and nm_k in unique_name_ident) else (-1, nm_k)
 
         mu_s, beta_s = blk_slope_by_fold.get(int(hashlib.md5(sname.encode()).hexdigest(), 16) % 5, (0.0, 0.0))
-        sp_acc: dict[tuple[int, str], list[Any]] = {}
-        st_acc: dict[tuple[int, str], list[list[float]]] = {}
+        # Spiker sub-context removed per UI cleanup; keep tm_open for Blocker %o.
+        st_acc: dict[tuple[int, str], list[float]] = {}
         bl_acc: dict[tuple[int, str], list[Any]] = {}
         tm_open: dict[int, list[int]] = {0: [0, 0], 1: [0, 0]}
         row_team = {(int(r[1]), str(r[0])): int(r[2]) for r in rows}
@@ -915,17 +915,11 @@ def _attach_match_role_spatial_ctx(
                     continue
                 ik = _ident(kp)
                 ck = c["kind"]
-                cp, cd, ct = c.get("p"), c.get("d"), c.get("t")
+                cp, ct = c.get("p"), c.get("t")
                 if ck == "attack" and c.get("touch_no") != 2 and isinstance(cp, (list, tuple)) and len(cp) == 3 and ct is not None:
                     sn = find_snap_at(snaps, sts, float(ct), "c")
                     if sn is not None:
                         nb = _count_near_air_blockers(sn, smap, int(c["side"]), float(cp[0]))
-                        sa = sp_acc.setdefault(ik, [0, 0, 0, 0, [], []])
-                        sa[0] += 1
-                        sa[1 + min(2, nb)] += 1
-                        sa[5].append(float(cp[1]))
-                        if isinstance(cd, (list, tuple)) and len(cd) == 3:
-                            sa[4].append(math.sqrt(float(cd[0]) ** 2 + float(cd[1]) ** 2 + float(cd[2]) ** 2))
                         att_tm = row_team.get(ik)
                         if att_tm in (0, 1):
                             def_tm = 1 - att_tm
@@ -935,15 +929,7 @@ def _attach_match_role_spatial_ctx(
                         if j > 0 and cs[j - 1]["side"] == c["side"] and cs[j - 1]["kind"] == "set" and cs[j - 1].get("t") is not None:
                             sp_k = cs[j - 1].get("key")
                             if sp_k and not sp_k.startswith("CPU::"):
-                                sd = st_acc.setdefault(_ident(sp_k), [[], [], [], [], []])
-                                sd[0].append(float(ct) - float(cs[j - 1]["t"]))
-                                sd[1].append(float(nb))
-                                sd[2].append(float(cp[1]))
-                if c.get("touch_no") == 2 and isinstance(cp, (list, tuple)) and len(cp) == 3:
-                    if ck == "set":
-                        st_acc.setdefault(ik, [[], [], [], [], []])[3].append(float(cp[1]))
-                    elif ck in ("dump", "attack", "tip"):
-                        st_acc.setdefault(ik, [[], [], [], [], []])[4].append(float(cp[1]))
+                                st_acc.setdefault(_ident(sp_k), []).append(float(ct) - float(cs[j - 1]["t"]))
                 if ck == "block" and j > 0:
                     d0 = cs[j - 1].get("d")
                     if isinstance(d0, (list, tuple)) and len(d0) == 3:
@@ -956,11 +942,8 @@ def _attach_match_role_spatial_ctx(
         for row in rows:
             ik = (int(row[1]), str(row[0]))
             ctx: dict[str, Any] = {}
-            if row[5] is not None and (sa := sp_acc.get(ik)) and sa[0] > 0:
-                ctx["sp"] = [sa[0], sa[1], sa[2], sa[3], _med(sa[4]), _med(sa[5])]
-            if row[7] is not None and (sd := st_acc.get(ik)) and (sd[0] or sd[3] or sd[4]):
-                avg_blk = round(sum(sd[1]) / len(sd[1]), 2) if sd[1] else None
-                ctx["st"] = [_med(sd[0]), avg_blk, _med(sd[2]), _med(sd[3]), _med(sd[4])]
+            if row[7] is not None and (tempos := st_acc.get(ik)):
+                ctx["st"] = [_med(tempos)]
             if row[11] is not None and (row[12] or 0) > 0 and (ba := bl_acc.get(ik)) and ba[1]:
                 raw_b = float(row[11])
                 row[11] = round(raw_b + ba[0], 2)

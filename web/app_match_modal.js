@@ -168,19 +168,12 @@
   function mrAdvRow(it, scale) {
     const r = it.raw;
     const sctx = (r.length > 21 && r[21] && typeof r[21] === "object") ? r[21] : null;
-    const spC = sctx && sctx.sp ? sctx.sp : null;
-    const spTip = spC
-      ? `vs block ${spC[2] + spC[3]}/${spC[0]} (open ${spC[1]}, solo ${spC[2]}, dbl ${spC[3]})${spC[4] !== null ? ` · med ${fmt(spC[4], 1)} m/s` : ""}${spC[5] !== null ? ` · hit ${fmt(spC[5], 2)}m` : ""}`
-      : "";
-    const spSub = spC ? `${spC[2] + spC[3]}/${spC[0]} blk${spC[4] !== null ? ` · ${Math.round(spC[4])}m/s` : ""}` : "";
     const spk = (r[5] !== null && r[5] !== undefined)
-      ? `<span${spTip ? ` title="${esc(spTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[5])}">${fmt(r[5], 1, true)}</span><span class="mr-vn">(${r[6]})</span></span>${spSub ? `<span class="mr-vsub">${esc(spSub)}</span>` : ""}`
+      ? `<span class="mr-vmain ${mrSignedCls(r[5])}">${fmt(r[5], 1, true)}</span><span class="mr-vn">(${r[6]})</span>`
       : '<span class="mr-dash">-</span>';
     const hasSetSub = r.length > 17 && r[17] !== undefined;
     const stC = sctx && sctx.st ? sctx.st : null;
-    const stExtra = stC
-      ? [stC[0] !== null ? `Tempo ${fmt(stC[0], 2)}s` : "", stC[1] !== null ? `Avg blk ${fmt(stC[1], 2)}` : "", stC[2] !== null ? `Hit ${fmt(stC[2], 2)}m` : "", (stC[3] !== null || stC[4] !== null) ? `Set py ${stC[3] !== null ? fmt(stC[3], 2) + "m" : "-"} / 2T ${stC[4] !== null ? fmt(stC[4], 2) + "m" : "-"}` : ""].filter(Boolean).join(" · ")
-      : "";
+    const stExtra = (stC && stC[0] !== null) ? `Tempo ${fmt(stC[0], 2)}s` : "";
     const setTip = hasSetSub
       ? `Pure Set ${r[13] !== null ? fmt(r[13], 1, true) : "-"} · 2T ${r[14] !== null ? fmt(r[14], 1, true) : "-"} (${r[15]}) · Ast ${r[16]}/${r[17]}${stExtra ? ` · ${stExtra}` : ""}`
       : stExtra;
@@ -199,7 +192,7 @@
     const blTip = blC
       ? `Speed-adjusted Block EPA (raw ${fmt(blC[0], 2, true)})${blC[1] !== null ? ` · med incoming ${fmt(blC[1], 1)} m/s` : ""}${blC[3] > 0 ? ` · Team left ${blC[2]}/${blC[3]} (${Math.round((100 * blC[2]) / blC[3])}%) open` : ""}`
       : "";
-    const blSub = blC && blC[1] !== null ? `${Math.round(blC[1])}m/s${blC[3] > 0 ? ` · ${Math.round((100 * blC[2]) / blC[3])}%o` : ""}` : "";
+    const blSub = (blC && blC[3] > 0) ? `${Math.round((100 * blC[2]) / blC[3])}%o` : "";
     const blk = (r[11] !== null && r[11] !== undefined && (r[12] || 0) > 0)
       ? `<span${blTip ? ` title="${esc(blTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[11])}">${fmt(r[11], 2, true)}</span><span class="mr-vn">(${r[12]})</span></span>${blSub ? `<span class="mr-vsub">${esc(blSub)}</span>` : ""}`
       : '<span class="mr-dash">-</span>';
