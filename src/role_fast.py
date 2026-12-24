@@ -529,3 +529,154 @@ def infer_sub_team_ab(rallies: list[dict], sess: str, ta: set[str], tb: set[str]
     return {k: (1 if v[1] > v[0] else 0) for k, v in votes.items()}
 
 
+def attach_match_box_counts(
+    sheets: dict[str, list[list]],
+    match_to_sess_name: dict[int, str],
+    matches: list,
+    rallies: list[dict],
+    mmr_key_to_idx: dict[str, int],
+    display_names: dict[str, str],
+) -> None:
+    """Attach compact per-player box counts (`bx`) and team direct/won totals (`td`, `tw`) into `row[21]`."""
+    from collections import defaultdict
+    import pbp_arrays as pa
+
+    sess_to_matches: dict[str, list[int]] = defaultdict(list)
+    for mi, sname in match_to_sess_name.items():
+        if sheets.get(str(mi)):
+            sess_to_matches[sname].append(mi)
+    if not sess_to_matches:
+        return
+    rallies_by_sess: dict[str, list[dict]] = defaultdict(list)
+    for r in rallies:
+        sn = r.get("session", "")
+        if sn in sess_to_matches:
+            rallies_by_sess[sn].append(r)
+
+    def_kinds = {"receive", "dig", "bump", "shank", "carom"}
+    direct_kinds = pa.ATTACK_KINDS | {"block", "serve"}
+    # bx indices: 0=kill,1=att,2=att_err,3=stuffed,4=t2_kill,5=t2_n,6=t2_err,
+    # 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err
+    for sname, mis in sess_to_matches.items():
+        rs = rallies_by_sess.get(sname)
+        if not rs:
+            continue
+        for mi in mis:
+            rows = sheets.get(str(mi))
+            if not rows:
+                continue
+            m = matches[mi]
+            ta_set, tb_set = set(m.team_a), set(m.team_b)
+            # Identify designated setters per team (>= 4 2nd-touch sets and >= 40% team share).
+            set2_cnt: dict[str, int] = defaultdict(int)
+            pk_ab_votes: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+            side_set2: dict[int, int] = {0: 0, 1: 0}
+            r_side_ab: list[tuple[int, int]] = []
+            for r in rs:
+                tp, tn = r["team_pos"], r["team_neg"]
+                a_hit = sum(1 for k in tp if k in ta_set) + sum(1 for k in tn if k in tb_set)
+                b_hit = sum(1 for k in tp if k in tb_set) + sum(1 for k in tn if k in ta_set)
+                pos_ab = 0 if a_hit >= b_hit else 1
+                neg_ab = 1 - pos_ab
+                r_side_ab.append((pos_ab, neg_ab))
+                for c in r["contacts"]:
+                    if c.get("touch_no") == 2 and (c.get("kind") == "set" or c.get("kind") in pa.SETTER_OFFENSE_KINDS):
+                        pk = c.get("key")
+                        ab = pos_ab if c.get("side") == 1 else neg_ab
+                        side_set2[ab] += 1
+                        if pk and not pk.startswith("CPU::"):
+                            set2_cnt[pk] += 1
+                            pk_ab_votes[pk][ab] += 1
+            desig_set = {
+                pk for pk, n in set2_cnt.items()
+                if n >= 4 and n >= 0.4 * max(1, side_set2[1 if pk_ab_votes[pk][1] > pk_ab_votes[pk][0] else 0])
+            }
+            row_by_id: dict[tuple[int, str], list] = {(int(r[1]), str(r[0])): r for r in rows}
+            bx_map: dict[tuple[int, str], list[int]] = {}
+            tw = [0, 0]
+            td = [0, 0]
+            for r, (pos_ab, neg_ab) in zip(rs, r_side_ab):
+                cs = r["contacts"]
+                if not cs:
+                    continue
+                Lc = len(cs)
+                w_side = r["winner_side"]
+                w_ab = pos_ab if w_side == 1 else neg_ab
+                tw[w_ab] += 1
+                last_c = cs[-1]
+                if last_c.get("side") == w_side and last_c.get("kind") in direct_kinds:
+                    td[w_ab] += 1
+                block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
+                for i, c in enumerate(cs):
+                    pk = c.get("key")
+                    if not pk or pk.startswith("CPU::"):
+                        continue
+                    nm = display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1])
+                    ik = (mmr_key_to_idx.get(pk, -1), nm)
+                    if ik not in row_by_id:
+                        continue
+                    bx = bx_map.get(ik)
+                    if bx is None:
+                        bx = [0] * 17
+                        bx_map[ik] = bx
+                    k = c.get("kind")
+                    sd = c.get("side")
+                    is_last = i == Lc - 1
+                    won = sd == w_side
+                    is_2t = c.get("touch_no") == 2 and k in pa.SETTER_OFFENSE_KINDS and pk in desig_set
+                    if is_2t:
+                        bx[5] += 1
+                        if is_last and won:
+                            bx[4] += 1
+                        elif (is_last and not won) or (i + 1 == Lc - 1 and cs[i + 1].get("side") != sd and cs[i + 1].get("kind") == "block" and not won):
+                            bx[6] += 1
+                    elif k in pa.SPIKER_KINDS:
+                        if pk in desig_set:
+                            if is_last and won:
+                                bx[7] += 1
+                        else:
+                            bx[1] += 1
+                            if is_last and won:
+                                bx[0] += 1
+                            elif is_last and not won:
+                                bx[2] += 1
+                            elif i + 1 == Lc - 1 and cs[i + 1].get("side") != sd and cs[i + 1].get("kind") == "block" and not won:
+                                bx[3] += 1
+                    elif k == "dump":
+                        if is_last and won:
+                            bx[7] += 1
+                    elif k == "block" and block_ok:
+                        bx[9] += 1
+                        if is_last and won:
+                            bx[8] += 1
+                    elif k == "serve":
+                        bx[11] += 1
+                        if is_last and won:
+                            bx[10] += 1
+                        elif is_last and not won:
+                            bx[12] += 1
+                    elif k in def_kinds:
+                        bx[15] += 1
+                        if k == "receive":
+                            bx[13] += 1
+                        elif k == "dig":
+                            bx[14] += 1
+                        if is_last and not won:
+                            bx[16] += 1
+            for row_i, row in enumerate(rows):
+                ik = (int(row[1]), str(row[0]))
+                bx = bx_map.get(ik)
+                if bx is None and row_i != 0:
+                    continue
+                while len(row) < 22:
+                    row.append(None)
+                ctx = row[21] if isinstance(row[21], dict) else {}
+                if bx is not None:
+                    ctx["bx"] = bx
+                if row_i == 0:
+                    ctx["tw"] = tw
+                    ctx["td"] = td
+                row[21] = ctx
+
+
+

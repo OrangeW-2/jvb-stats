@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-24 — True Box Score Match Recaps
+
+- **Familiar Simple box score, minus the misleading counts:** Simple Match Recaps now mirror the in-game scoreboard (`EPA · pts · attack · blk · set · ast · def`) with green/red team bars showing `X / Y on plays` (points scored directly from hits, blocks, and aces vs opponent errors). Serves and setter second-touch hits are separated from wing attacks, blocks show stuffs over touches, and hovering any stat reveals the full breakdown (aces, errors, stuffed swings, receives, digs, and missed zone balls).
+- **Small-sample marker on Setter 2T:** In Advanced Match Recaps, second-touch (`2T`) rates with fewer than 10 plays now show a quiet `*` marker and include total expected points in the hover tooltip so small-sample hot streaks are easy to spot.
+
 ## 2026-12-24 — Cleaner Full Match Recap
 
 - **Simpler full-screen match recap:** Opening any match now gives the recap room to breathe across the screen with a calm Simple layout by default. You see the final score, team rating averages, an upset indicator when the lower-rated team wins, and four color-coded Spike, Set, Pass, and Block comparison bars (green for the better side, red for negative, grey for trailing positive).
