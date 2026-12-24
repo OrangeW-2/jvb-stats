@@ -547,6 +547,7 @@ def threat_spatial_info(
     c: dict,
     snaps: list[list[Any]] | None,
     snap_ts: list[float],
+    use_floor_p: bool = True,
 ) -> tuple[list[float], list[tuple[str, float, float]]] | None:
     """Return `(feat8, elig_list)` for one threat contact using threat-contact snapshot, or None."""
     smap = r.get("_slot_map")
@@ -565,12 +566,17 @@ def threat_spatial_info(
     pred = predict_landing_xz(px, py, pz, vx, vy, vz, target_y=BALL_FLOOR_Y)
     fp = r.get("floor_p")
     spin = float(sn[8] or 0.0)
-    if abs(spin) >= _SPIN_LANDING_THRESH and isinstance(fp, (list, tuple)) and len(fp) == 3:
+    hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if r.get("mode") == "5v5" else 4, 7.0))
+    hl = float(r.get("half_l") or DEFAULT_COURT_HL.get(5 if r.get("mode") == "5v5" else 4, 12.8))
+    has_fp = use_floor_p and isinstance(fp, (list, tuple)) and len(fp) == 3
+    pred_oob = pred is not None and (abs(pred[0]) > hw or abs(pred[1]) > hl)
+    fp_in = has_fp and abs(float(fp[0])) <= hw + 0.5 and abs(float(fp[2])) <= hl + 0.5
+    if has_fp and (abs(spin) >= _SPIN_LANDING_THRESH or (pred_oob and fp_in)):
         lx, lz = float(fp[0]), float(fp[2])
         t_fl = pred[2] if pred is not None else 0.5
     elif pred is not None:
         lx, lz, t_fl = pred
-    elif isinstance(fp, (list, tuple)) and len(fp) == 3:
+    elif has_fp:
         lx, lz, t_fl = float(fp[0]), float(fp[2]), 0.5
     else:
         return None
@@ -590,8 +596,6 @@ def threat_spatial_info(
     ds = sorted(x[1] for x in elig)
     d1 = ds[0]
     d2 = ds[1] if len(ds) > 1 else d1 + 4.0
-    hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if r.get("mode") == "5v5" else 4, 7.0))
-    hl = float(r.get("half_l") or DEFAULT_COURT_HL.get(5 if r.get("mode") == "5v5" else 4, 12.8))
     spd = math.sqrt(vx * vx + vy * vy + vz * vz)
     flat = vy / max(math.hypot(vx, vz), 1e-4)
     feat8 = [spd, flat, py, abs(lx) / hw, abs(lz) / hl, min(t_fl, 2.5), d1, d2]
@@ -613,7 +617,7 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
         for j, c in enumerate(r.get("contacts") or ()):
             if c["kind"] not in _THREAT_KINDS:
                 continue
-            res = threat_spatial_info(r, c, snaps, snap_ts)
+            res = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(j == len(r["contacts"]) - 1))
             if res is not None:
                 feats[base + j] = res[0]
                 mask[base + j] = True
@@ -671,9 +675,28 @@ def attach_match_spatial_libero(
         rows = sheets.get(str(mi))
         if not sr_list or not rows:
             continue
-        p_sum: dict[str, float] = {}
-        p_wt: dict[str, float] = {}
-        p_unt: dict[str, float] = {}
+        p_sum: dict[tuple[int, str], float] = {}
+        p_wt: dict[tuple[int, str], float] = {}
+        p_unt: dict[tuple[int, str], float] = {}
+        unique_name_ident: dict[str, tuple[int, str]] = {}
+        dup_names: set[str] = set()
+        for row in rows:
+            nm_r = str(row[0])
+            ident_r = (int(row[1]), nm_r)
+            if nm_r in unique_name_ident and unique_name_ident[nm_r] != ident_r:
+                dup_names.add(nm_r)
+            else:
+                unique_name_ident[nm_r] = ident_r
+
+        def _ident(kp: str) -> tuple[int, str]:
+            nm_k = display_names.get(kp) or (f"Player …{kp[-4:]}" if kp.startswith("SID::") else kp.split("::", 1)[-1])
+            midx = mmr_key_to_idx.get(kp, -1)
+            if midx >= 0:
+                return (midx, nm_k)
+            if nm_k not in dup_names and nm_k in unique_name_ident:
+                return unique_name_ident[nm_k]
+            return (-1, nm_k)
+
         has_any = False
         for ri, r in sr_list:
             cs = r["contacts"]
@@ -684,6 +707,7 @@ def attach_match_spatial_libero(
             for j, c in enumerate(cs):
                 if c["kind"] not in _THREAT_KINDS:
                     continue
+                t_key: str | None = None
                 if j == L - 1:
                     if c["side"] != w:
                         continue
@@ -692,39 +716,41 @@ def attach_match_spatial_libero(
                     nx = cs[j + 1]
                     if nx["side"] != c["side"] and nx["kind"] != "block":
                         touched = 1
+                        t_key = nx.get("key")
                     else:
                         continue
                 p_est = tp_map.get((ri, j))
                 if p_est is None:
                     continue
-                info = threat_spatial_info(r, c, snaps, snap_ts)
+                info = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(touched == 0))
                 if info is None:
                     continue
                 _, elig = info
-                m0 = elig[0][2]
-                exps = [math.exp(-max(-20.0, min(20.0, (e[2] - m0) / tau))) for e in elig]
-                s_ex = sum(exps)
-                res = float(touched) - float(p_est)
                 has_any = True
-                for (kp, _, _), ev in zip(elig, exps):
-                    if kp.startswith("CPU::"):
-                        continue
-                    wt = ev / s_ex
-                    p_sum[kp] = p_sum.get(kp, 0.0) + wt * res
-                    p_wt[kp] = p_wt.get(kp, 0.0) + wt
-                    if touched == 0:
-                        p_unt[kp] = p_unt.get(kp, 0.0) + wt
+                if touched == 1:
+                    # Credit saves strictly to the player who reached the ball (no free-rider credit for teammate rescues).
+                    if t_key and not t_key.startswith("CPU::"):
+                        ik = _ident(t_key)
+                        p_sum[ik] = p_sum.get(ik, 0.0) + (1.0 - float(p_est))
+                        p_wt[ik] = p_wt.get(ik, 0.0) + 1.0
+                else:
+                    m0 = elig[0][2]
+                    exps = [math.exp(-max(-20.0, min(20.0, (e[2] - m0) / tau))) for e in elig]
+                    s_ex = sum(exps)
+                    for (kp, _, _), ev in zip(elig, exps):
+                        if kp.startswith("CPU::"):
+                            continue
+                        wt = ev / s_ex
+                        ik = _ident(kp)
+                        p_sum[ik] = p_sum.get(ik, 0.0) - wt * float(p_est)
+                        p_wt[ik] = p_wt.get(ik, 0.0) + wt
+                        p_unt[ik] = p_unt.get(ik, 0.0) + wt
         if not has_any:
             continue
-        by_ident: dict[tuple[int, str], tuple[float | None, float | None]] = {}
-        for kp, wt in p_wt.items():
-            if wt < 2.0:
-                continue
-            nm = display_names.get(kp) or (f"Player …{kp[-4:]}" if kp.startswith("SID::") else kp.split("::", 1)[-1])
-            by_ident[(mmr_key_to_idx.get(kp, -1), nm)] = (
-                round(100.0 * p_sum[kp] / wt, 1),
-                round(p_unt.get(kp, 0.0), 1),
-            )
+        by_ident: dict[tuple[int, str], tuple[float | None, float | None]] = {
+            ik: (round(100.0 * p_sum[ik] / wt, 1), round(p_unt.get(ik, 0.0), 1))
+            for ik, wt in p_wt.items() if wt >= 2.0
+        }
         for row in rows:
             # Show spatial threat coverage strictly on Libero-eligible rows (`r[9] is not None`).
             if len(row) > 10 and row[9] is not None:

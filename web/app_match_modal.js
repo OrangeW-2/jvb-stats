@@ -62,7 +62,7 @@
         if (v === null) return "-";
         const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined;
         const scTip = hasSc
-          ? `Spatial court coverage ${fmt(r[18], 1, true)} pts/100 threats (est. ${fmt(r[19], 1)} untouched balls in your zone)`
+          ? `Spatial coverage ${fmt(r[18], 1, true)} pts/100 (own saves vs est. ${fmt(r[19], 1)} untouched balls in your zone; no credit for teammate rescues)`
           : "";
         return `<span${scTip ? ` title="${esc(scTip)}"` : ""}>${fmt(v, 1, true)} <span class="muted">(${n})</span></span>${hasSc ? `<div class="muted" style="font-size:10px;line-height:1.15;">SC:${fmt(r[18], 1, true)} · u:${fmt(r[19], 1)}</div>` : ""}`;
       };
