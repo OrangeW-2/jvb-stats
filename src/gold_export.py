@@ -20,6 +20,7 @@ ELO_SCALE = 400.0
 CSS_FILES: tuple[str, ...] = (
     "app_base.css",
     "app_simple.css",
+    "app_match_modal.css",
 )
 
 UPLOAD_JS_FILES: tuple[str, ...] = (

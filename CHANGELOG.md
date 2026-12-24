@@ -1,10 +1,16 @@
 # What's New
 
+## 2026-12-24 — Cleaner Full Match Recap
+
+- **Simpler full-screen match recap:** Opening any match now gives the recap room to breathe across the screen with a calm Simple layout by default. You see the final score, team rating averages, an upset indicator when the lower-rated team wins, and four color-coded Spike, Set, Pass, and Block comparison bars (green for the better side, red for negative, grey for trailing positive).
+- **Lineups matched by role:** Both teams are now grouped side by side and ordered by role (Setter, Spikers, Libero) so you can scan head-to-head matchups at a glance, with a gold MVP marker on the winning side's top performer. Click any player row to peek at their skill scores and jump straight to their profile.
+- **Full numbers one click away:** Switch the toggle at the top to **Advanced** for the full table with team totals, setting and coverage splits, touch counts, and any mid-match fill-ins kept out of the core 4v4 or 5v5 lineup.
+
 ## 2026-12-24 — Block Column, Setter Splits & Spatial Match Recaps
 
 - **New Block column in Match Recaps:** Open any recorded match to see each player's blocking impact and block count in its own column, kept separate from Libero and Setter stats.
 - **Fairer Libero grades in Match Recaps:** Removed the bonus that inflated pass grades for routine digs while leaving untouched winners uncounted, so match-by-match Libero numbers stay balanced around average.
-- **Spatial defense built into Match Recap Libero scores:** Matches with replay snapshots now blend each defender's pass quality with their own saves and any unreturned balls dropped in their zone (with no credit for teammates rescuing a ball), while showing touch-only quality and untouched count underneath. Hover any line for plain-English context. Older matches without snapshots keep touch-only grades.
+- **Spatial defense, block speed adjustment & match-recap context:** Matches with replay snapshots now blend each defender's pass quality with their own saves and unreturned balls dropped in their zone (no credit for teammates rescuing a ball), speed-adjust Block EPA for harder incoming spikes, and show blocker coverage, set tempo/heights, incoming block speed, and team open-net rate on hover. Landing projections now model apex drop on tips/dumps and air drag on float serves. Older matches without snapshots keep touch-only grades and raw Block EPA.
 - **Setter Pure Set vs 2nd-Touch Offense split:** Setter tables and Match Recaps now break out regular setting from dumps and setter attacks, plus team attack assists as context, so playmaking and aggressive attacking are easy to read separately. Blocking numbers are no longer mixed onto Setter rows.
 - **Sharper block attribution & tracked coverage:** Replays now watch for the exact moment a player's block contact triggers near the ball instead of getting fooled by lingering flags from earlier plays, and match-recap coverage lines now factor in shot speed, landing depth, flight time, and nearby defender spacing on tracked matches (while overall Libero leaderboards stay on the full-corpus baseline for consistency).
 - **Cleaner player ratings & replay uploads:** Removed the outdated power and recency inputs from play-style groupings so ratings reflect real tendencies, and prepared replay uploads to capture compact key-moment court snapshots (positions and ball flight only).

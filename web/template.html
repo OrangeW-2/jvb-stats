@@ -760,15 +760,22 @@
 
   <!-- Match Recap Modal -->
   <div id="match-modal" class="modal-bg hidden" role="dialog" aria-modal="true" aria-labelledby="match-modal-title">
-    <div class="modal-box" style="max-width:680px;">
-      <div class="between" style="padding:16px 20px;border-bottom:1px solid var(--line);">
-        <h2 id="match-modal-title">match recap</h2>
-        <div class="row">
-          <button id="match-copy-link" type="button" class="btn btn-sm copy-link-btn">Copy Link</button>
-          <button id="close-match-modal" type="button" class="btn btn-sm">close</button>
+    <div class="modal-box mr-modal-box">
+      <div class="mr-hdr">
+        <div class="mr-hdr-left">
+          <h2 id="match-modal-title">Match recap</h2>
+          <span id="match-modal-meta" class="mr-meta"></span>
+        </div>
+        <div class="mr-hdr-right">
+          <div id="match-mode-switch" class="mr-seg hidden" role="tablist" aria-label="Recap detail level">
+            <button type="button" role="tab" aria-selected="true" class="is-active" data-mr-mode="simple">Simple</button>
+            <button type="button" role="tab" aria-selected="false" data-mr-mode="advanced">Advanced</button>
+          </div>
+          <button id="match-copy-link" type="button" class="mr-icon-btn is-wide copy-link-btn" aria-label="Copy link" title="Copy link"><svg class="mr-ic mr-ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Link</span></button>
+          <button id="close-match-modal" type="button" class="mr-icon-btn" aria-label="Close" title="Close"><svg class="mr-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
         </div>
       </div>
-      <div id="match-modal-body" class="upload-body"></div>
+      <div id="match-modal-body" class="mr-body"></div>
     </div>
   </div>
 
