@@ -312,7 +312,7 @@ def accumulate_main(
                 set_sh_arr[:, off + 1] += _bc(pm, delta_s[mask])
                 set_sh_arr[:, off + 2] += _bc(pm, delta_s_legacy[mask])
                 set_sh_arr[:, off + 3] += _bc(pm, is_attable_s[mask].astype(np.float64))
-        # att_pairs
+        # att_pairs (packed integer arrays for fast SparseGram hitter_adj_ridge_split_half)
         next_is_spk = next_att & spk_kind_mask[np.where(p.c_next_kind[idx_s] >= 0, p.c_next_kind[idx_s], 0)] & (p.c_next_kind[idx_s] >= 0)
         next_hum = np.zeros(idx_s.size, dtype=bool)
         valid_next = (p.c_pos[idx_s] < p.c_rlen[idx_s] - 1) & (idx_s + 1 < n_c)
@@ -323,20 +323,17 @@ def accumulate_main(
         aaidx = idx_s[att_pairs_mask]
         if aaidx.size:
             afold = c_fold[aaidx]
-            apb = rf._bins(afold, p.c_prev_kind[aaidx], p.c_prev_flt[aaidx], p.c_prev_pow[aaidx], tabs, serve_id)
-            asame = p.c_prev_side[aaidx] == p.c_side[aaidx]
-            aprev_kind = [types_kinds[int(x)] for x in p.c_prev_kind[aaidx]]
-            pb_names = fast_ml.MARKOV_BIN_NAMES
-            att_pairs = [
-                (
-                    int(p.c_rally[aaidx[k_n]]),
-                    p.pid_keys[int(p.c_pid[aaidx[k_n]])],
-                    p.pid_keys[int(p.c_pid[aaidx[k_n] + 1])],
-                    (bool(asame[k_n]), aprev_kind[k_n], pb_names[int(apb[k_n])]),
-                    float(std_epas_flat[aaidx[k_n] + 1]),
-                )
-                for k_n in range(aaidx.size)
-            ]
+            apb = rf._bins(afold, p.c_prev_kind[aaidx], p.c_prev_flt[aaidx], p.c_prev_pow[aaidx], tabs, serve_id).astype(np.int32)
+            asame = (p.c_prev_side[aaidx] == p.c_side[aaidx]).astype(np.int32)
+            actx = (asame * n_k + p.c_prev_kind[aaidx].astype(np.int32)) * 6 + apb
+            att_pairs = (
+                p.c_rally[aaidx].astype(np.int32),
+                p.c_pid[aaidx].astype(np.int32),
+                p.c_pid[aaidx + 1].astype(np.int32),
+                actx,
+                std_epas_flat[aaidx + 1].astype(np.float64),
+                p.pid_keys,
+            )
         else:
             att_pairs = []
     else:
@@ -360,19 +357,10 @@ def accumulate_main(
         att_pairs = []
         set_mod_res = sm.compute_setter_deltas_packed(p, np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int32))
 
-    # ---- Spiker events ----
+    # ---- Spiker events (sum_epa/rec_d/spk_sh/role_delta[idx_k] are overwritten by attack_grade) ----
     idx_k = _by_fold(np.flatnonzero(spk_ev))
     if idx_k.size:
         kpid = p.c_pid[idx_k]
-        fold_k = c_fold[idx_k]
-        pos_k = p.c_pos[idx_k]
-        t_k = p.c_cap[idx_k].astype(np.int64)
-        same_k = (pos_k > 0) & (p.c_prev_side[idx_k] == p.c_side[idx_k])
-        pk_k = np.where(pos_k > 0, p.c_prev_kind[idx_k], n_k).astype(np.int64)
-        v_c = tabs["spk_ctx"][fold_k, t_k, same_k.astype(np.int64), pk_k]
-        v_t = tabs["spk_t"][fold_k, t_k]
-        e_k = np.where(np.isnan(v_c), np.where(np.isnan(v_t), tabs["spk_h"][fold_k], v_t), v_c)
-        delta_k = std_epas_flat[idx_k].astype(np.float64) - e_k
         rem_k = p.c_rlen[idx_k] - 1 - p.c_pos[idx_k]
         opp_k = p.c_opp_after[idx_k]
         same_after_k = rem_k - opp_k
@@ -389,26 +377,17 @@ def accumulate_main(
         spk_n = kind_k == kind_to_id.get("attack", -1)
         tip_n = kind_k == kind_to_id.get("tip", -1)
         rec_k = r_is_rec[p.c_rally[idx_k]]
-        hit_k = is_tk.astype(np.float64) - is_ae.astype(np.float64)
         spk_att_n = _bc(kpid)
-        spk_sum_epa = _bc(kpid, delta_k)
+        spk_sum_epa = np.zeros(n_pid)
         spk_true_kills = _bc(kpid, is_tk.astype(np.float64))
         spk_att_err = _bc(kpid, is_ae.astype(np.float64))
         spk_att_n_kind = _bc(kpid, spk_n.astype(np.float64))
         spk_tip_n = _bc(kpid, tip_n.astype(np.float64))
-        spk_rec_d = _bc(kpid, delta_k * rec_k)
+        spk_rec_d = np.zeros(n_pid)
         spk_rec_n = _bc(kpid, rec_k.astype(np.float64))
-        spk_sum_d = float(delta_k.sum())
-        spk_sum_d2 = float(np.dot(delta_k, delta_k))
+        spk_sum_d = spk_sum_d2 = 0.0
         spk_n_d = int(idx_k.size)
-        is_odd_k = (p.c_rally[idx_k] & 1).astype(bool)
         spk_sh_arr = np.zeros((n_pid, 6), dtype=np.float64)
-        for off, mask in ((0, ~is_odd_k), (3, is_odd_k)):
-            if mask.any():
-                pm = kpid[mask]
-                spk_sh_arr[:, off] += _bc(pm, np.ones(int(mask.sum())))
-                spk_sh_arr[:, off + 1] += _bc(pm, delta_k[mask])
-                spk_sh_arr[:, off + 2] += _bc(pm, hit_k[mask])
     else:
         spk_att_n = np.zeros(n_pid)
         spk_sum_epa = np.zeros(n_pid)
@@ -422,7 +401,6 @@ def accumulate_main(
         spk_sum_d2 = 0.0
         spk_n_d = 0
         spk_sh_arr = np.zeros((n_pid, 6), dtype=np.float64)
-        hit_k = np.zeros(0)
 
     # ---- Per-player dictionaries ----
     def _lib_zero():
@@ -555,24 +533,33 @@ def accumulate_main(
     p_spk_blk_n = _counter(p_spk_blk_n)
     p_names: dict[str, str] = {}
 
-    # ---- Archetype packed events ----
-    def _events_for(idx_ev, deltas, labels):
-        if idx_ev.size == 0:
-            return _build_packed_events(p, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
-                                        np.empty(0), np.empty(0), np.empty((0, len(am.ARCH_NUM))), ([], [], []))
-        r_ev = p.c_rally[idx_ev]
-        num_mat, cats = style_features(
-            p, idx_ev, p.c_net_cross[idx_ev], p.c_prior_same[idx_ev], p.c_prior_opp[idx_ev],
-            r_is_rec[r_ev].astype(np.float64), p.r_is_5v5[r_ev].astype(np.float64),
+    # ---- Archetype packed events (setter ANOVA EB uses only codes/r_idx/delta; spiker uses C3 RAPM) ----
+    if idx_s.size:
+        s_pids = p.c_pid[idx_s]
+        active_s = pa.unique_sorted(s_pids)
+        active_s_sorted = sorted(active_s.tolist(), key=lambda pid: p.pid_keys[int(pid)])
+        s_lut = np.empty(n_pid, dtype=np.int32)
+        for ci_s, pid_s in enumerate(active_s_sorted):
+            s_lut[pid_s] = ci_s
+        set_arch_buf = am._PackedEvents(
+            [p.pid_keys[int(pid_s)] for pid_s in active_s_sorted],
+            s_lut[s_pids],
+            p.c_rally[idx_s].astype(np.int32),
+            np.asarray(delta_s, dtype=np.float64),
+            is_attable_s.astype(np.float64),
+            np.zeros((idx_s.size, 0), dtype=np.float64),
+            np.zeros((idx_s.size, 0), dtype=np.int32),
+            [],
         )
-        return _build_packed_events(
-            p, p.c_pid[idx_ev], r_ev, np.asarray(deltas, dtype=np.float64),
-            np.asarray(labels, dtype=np.float64), num_mat, cats,
+    else:
+        set_arch_buf = _build_packed_events(
+            p, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
+            np.empty(0), np.empty(0), np.empty((0, 0)), (),
         )
-
-    set_arch_buf = _events_for(idx_s, delta_s if idx_s.size else np.empty(0),
-                               is_attable_s.astype(np.float64) if idx_s.size else np.empty(0))
-    spk_arch_buf = _events_for(idx_k, delta_k if idx_k.size else np.empty(0), hit_k if idx_k.size else np.empty(0))
+    spk_arch_buf = _build_packed_events(
+        p, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
+        np.empty(0), np.empty(0), np.empty((0, 0)), (),
+    )
 
     # ---- Match-grade role deltas (flat per-contact arrays; Libero owned by libero_fast) ----
     role_code = np.zeros(n_c, dtype=np.int8)
@@ -582,7 +569,6 @@ def accumulate_main(
         role_delta[idx_s] = delta_s
     if idx_k.size:
         role_code[idx_k] = 3
-        role_delta[idx_k] = delta_k
 
     return {
         "v_pg_by_rally": v_pg_by_rally, "v_sg_by_fold": v_sg_by_fold,

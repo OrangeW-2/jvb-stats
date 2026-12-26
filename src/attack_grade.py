@@ -8,13 +8,16 @@ never fills missing coordinates with 0.0.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import math
+import os
 from typing import Any, Callable
 
 import numpy as np
 
 import fast_ml
 import pbp_arrays as pa
+import role_fast as rf
 
 N_FOLDS = 5
 FIXED_V_ATT: dict[str, float] = {
@@ -153,59 +156,59 @@ def classify_attack_grade(
     return _PG_TO_DUG.get(g1, "A_dug_g1_oos")
 
 
+_AG_NAMES = (
+    "A_kill_unt", "A_err_dir", "A_same_cont", "A_blk_tool_win", "A_stuff_blk",
+    "A_blk_cov_err", "A_blk_cov_g3", "A_blk_cov_oos",
+    "A_blk_opp_err", "A_blk_opp_g3", "A_blk_opp_set_neut", "A_blk_opp_oos",
+    "A_kill_defl", "A_opp_ovp_loss",
+    "A_dug_g3", "A_dug_g2_tip", "A_dug_g1_oos", "A_dug_carom", "A_dug_ovp", "A_dug_set_neut", "A_dug_blk_neut",
+)
+_AG_ID = {g: i for i, g in enumerate(_AG_NAMES)}
+_AG_FIXED_MASK = np.array([g in FIXED_V_ATT for g in _AG_NAMES], dtype=bool)
+_AG_FIXED_VALS = np.array([FIXED_V_ATT.get(g, 0.5) for g in _AG_NAMES], dtype=np.float64)
+_AG_NEUT_MASK = np.array([g in AG_NEUTRALIZED for g in _AG_NAMES], dtype=bool)
+_AG_DUG_BASE_MASK = np.array([g in AG_DUG_BASE for g in _AG_NAMES], dtype=bool)
+_PG_TO_DUG_ID = np.array([_AG_ID[_PG_TO_DUG.get(g, "A_dug_g1_oos")] for g in pa.PG_NAMES], dtype=np.int32)
+
+
+def classify_attack_grades_packed_ids(p, idx_k: np.ndarray) -> np.ndarray:
+    """Vectorized integer attack-grade classification over PackedRallies matching `_AG_NAMES`."""
+    idx_k = np.asarray(idx_k, dtype=np.int64)
+    n = int(idx_k.size)
+    if n == 0:
+        return np.empty(0, dtype=np.int32)
+    block_id = p.kind_to_id.get("block", -1)
+    n_c = p.n_c
+    side = p.c_side[idx_k]; won = p.c_won[idx_k] == 1.0
+    is_last = p.c_is_last[idx_k]; is_pen = p.c_is_penult[idx_k]
+    ns = p.c_next_side[idx_k]; nk = p.c_next_kind[idx_k]; n2s = p.c_next2_side[idx_k]
+    g1_pg = p.c_pg[np.minimum(idx_k + 1, n_c - 1)]
+    g2_pg = p.c_pg[np.minimum(idx_k + 2, n_c - 1)]
+    g0_id = pa.PG_ID["G0_err"]; g3_id = pa.PG_ID["G3_insys_att"]; g2sn_id = pa.PG_ID["G2_set_neutral"]
+
+    out = _PG_TO_DUG_ID[g1_pg].copy()
+    opp_nonblk = (~is_last) & (ns != side) & (nk != block_id)
+    out[opp_nonblk & is_pen] = np.where(won[opp_nonblk & is_pen], _AG_ID["A_kill_defl"], _AG_ID["A_opp_ovp_loss"])
+
+    opp_blk = (~is_last) & (ns != side) & (nk == block_id)
+    m_b2 = opp_blk & (~is_pen)
+    m_bcov = m_b2 & (n2s == side)
+    out[m_bcov] = np.where(g2_pg[m_bcov] == g0_id, _AG_ID["A_blk_cov_err"], np.where(g2_pg[m_bcov] == g3_id, _AG_ID["A_blk_cov_g3"], _AG_ID["A_blk_cov_oos"]))
+    m_bopp = m_b2 & (n2s != side)
+    out[m_bopp] = np.where(
+        g2_pg[m_bopp] == g0_id, _AG_ID["A_blk_opp_err"],
+        np.where(g2_pg[m_bopp] == g3_id, _AG_ID["A_blk_opp_g3"], np.where(g2_pg[m_bopp] == g2sn_id, _AG_ID["A_blk_opp_set_neut"], _AG_ID["A_blk_opp_oos"])),
+    )
+    out[opp_blk & is_pen] = np.where(won[opp_blk & is_pen], _AG_ID["A_blk_tool_win"], _AG_ID["A_stuff_blk"])
+    out[(~is_last) & (ns == side)] = _AG_ID["A_same_cont"]
+    out[is_last] = np.where(won[is_last], _AG_ID["A_kill_unt"], _AG_ID["A_err_dir"])
+    return out
+
+
 def classify_attack_grades_packed(p, idx_k: np.ndarray) -> list[str]:
     """Classify spiker swings in a PackedRallies table using guarded ``p.c_pg``."""
-    idx_k = np.asarray(idx_k, dtype=np.int64)
-    if idx_k.size == 0:
-        return []
-    block_id = p.kind_to_id.get("block", -1)
-    pg_names = pa.PG_NAMES
-    c_is_last = p.c_is_last
-    c_is_penult = p.c_is_penult
-    c_side = p.c_side
-    c_won = p.c_won
-    c_next_side = p.c_next_side
-    c_next_kind = p.c_next_kind
-    c_next2_side = p.c_next2_side
-    c_pg = p.c_pg
-    out: list[str] = []
-    for ci in idx_k.tolist():
-        side = int(c_side[ci])
-        won = c_won[ci] == 1.0
-        if c_is_last[ci]:
-            out.append("A_kill_unt" if won else "A_err_dir")
-            continue
-        if int(c_next_side[ci]) == side:
-            out.append("A_same_cont")
-            continue
-        if int(c_next_kind[ci]) == block_id:
-            if c_is_penult[ci]:
-                out.append("A_blk_tool_win" if won else "A_stuff_blk")
-                continue
-            g2 = pg_names[int(c_pg[ci + 2])]
-            if int(c_next2_side[ci]) == side:
-                if g2 == "G0_err":
-                    out.append("A_blk_cov_err")
-                elif g2 == "G3_insys_att":
-                    out.append("A_blk_cov_g3")
-                else:
-                    out.append("A_blk_cov_oos")
-            else:
-                if g2 == "G0_err":
-                    out.append("A_blk_opp_err")
-                elif g2 == "G3_insys_att":
-                    out.append("A_blk_opp_g3")
-                elif g2 == "G2_set_neutral":
-                    out.append("A_blk_opp_set_neut")
-                else:
-                    out.append("A_blk_opp_oos")
-            continue
-        if c_is_penult[ci]:
-            out.append("A_kill_defl" if won else "A_opp_ovp_loss")
-            continue
-        g1 = pg_names[int(c_pg[ci + 1])]
-        out.append(_PG_TO_DUG.get(g1, "A_dug_g1_oos"))
-    return out
+    ids = classify_attack_grades_packed_ids(p, idx_k)
+    return [_AG_NAMES[int(g)] for g in ids.tolist()]
 
 
 def _sh_from_maps(
@@ -299,169 +302,107 @@ def _cohort_means(arr: np.ndarray, has_coord: np.ndarray) -> dict[str, float]:
     return out
 
 
-def compute_spiker_upgrade(
-    rallies: list[dict[str, Any]],
-    sess_fold: dict[str, int],
-    desig_setters: set[tuple[str, str]],
-    desig_spikers: set[tuple[str, str]],
-    packed=None,
-    idx_k: np.ndarray | None = None,
-    check_invariants: bool = False,
+def _sh_vec_ids(pid_arr: np.ndarray, even_m: np.ndarray, vals: np.ndarray, n_p: int, min_each: int = 15) -> tuple[float, float, int] | None:
+    ce = np.bincount(pid_arr[even_m], minlength=n_p)
+    co = np.bincount(pid_arr[~even_m], minlength=n_p)
+    ks = np.flatnonzero((ce >= min_each) & (co >= min_each))
+    if ks.size < 3:
+        return None
+    se = np.bincount(pid_arr[even_m], weights=vals[even_m], minlength=n_p)
+    so = np.bincount(pid_arr[~even_m], weights=vals[~even_m], minlength=n_p)
+    a = se[ks] / ce[ks]; b = so[ks] / co[ks]
+    if a.std() < 1e-12 or b.std() < 1e-12:
+        return None
+    r = float(np.corrcoef(a, b)[0, 1])
+    sb = 2.0 * r / (1.0 + r) if r > -1.0 else 0.0
+    return round(r, 3), round(sb, 3), int(ks.size)
+
+
+def _sh_coef_vec(wa: np.ndarray, wb: np.ndarray, pid_arr: np.ndarray, even_m: np.ndarray, n_p: int, min_each: int = 15) -> tuple[float, float, int] | None:
+    ce = np.bincount(pid_arr[even_m], minlength=n_p)
+    co = np.bincount(pid_arr[~even_m], minlength=n_p)
+    ks = np.flatnonzero((ce >= min_each) & (co >= min_each))
+    if ks.size < 3:
+        return None
+    a = wa[ks]; b = wb[ks]
+    if a.std() < 1e-12 or b.std() < 1e-12:
+        return None
+    r = float(np.corrcoef(a, b)[0, 1])
+    sb = 2.0 * r / (1.0 + r) if r > -1.0 else 0.0
+    return round(r, 3), round(sb, 3), int(ks.size)
+
+
+def _build_rapm_mat_vec(
+    spk_idx: np.ndarray, set_idx: np.ndarray, opp_pad: np.ndarray, opp_valid: np.ndarray,
+    n_spk: int, n_set: int, n_opp: int, a_spk: float, a_set: float, a_opp: float, use_set: bool,
+) -> tuple[fast_ml.SparseMat, float, float, int, int]:
+    n_ev = int(spk_idx.size)
+    s_set = math.sqrt(a_spk / a_set) if (use_set and n_set > 0) else 0.0
+    s_opp = math.sqrt(a_spk / a_opp) if n_opp > 0 else 0.0
+    off_set = n_spk
+    off_opp = n_spk + (n_set if use_set else 0)
+    n_cols = off_opp + n_opp
+    max_o = opp_pad.shape[1]
+    width = 1 + (1 if use_set else 0) + max_o
+    cols_m = np.full((n_ev, width), -1, dtype=np.int32)
+    vals_m = np.zeros((n_ev, width), dtype=np.float64)
+    cols_m[:, 0] = spk_idx; vals_m[:, 0] = 1.0
+    col_o0 = 1
+    if use_set:
+        has_s = set_idx >= 0
+        cols_m[has_s, 1] = off_set + set_idx[has_s]
+        vals_m[has_s, 1] = s_set
+        col_o0 = 2
+    if n_opp > 0 and opp_valid.any():
+        opp_cnt = np.maximum(1, opp_valid.sum(axis=1))
+        wo = -s_opp / opp_cnt
+        oc = cols_m[:, col_o0:col_o0 + max_o]; ov = vals_m[:, col_o0:col_o0 + max_o]
+        oc[opp_valid] = off_opp + opp_pad[opp_valid]
+        ov[opp_valid] = np.broadcast_to(wo[:, None], opp_valid.shape)[opp_valid]
+    vm = cols_m >= 0
+    rows_a = np.repeat(np.arange(n_ev, dtype=np.int32), vm.sum(axis=1))
+    return fast_ml.SparseMat(n_ev, n_cols, rows_a, cols_m[vm], vals_m[vm]), s_set, s_opp, off_set, off_opp
+
+
+def _compute_spiker_upgrade_packed(
+    p, sess_fold: dict[str, int], desig_setters: set[tuple[str, str]], desig_spikers: set[tuple[str, str]],
+    check_invariants: bool, build_delta_map: bool = False,
 ) -> dict[str, Any]:
-    """Compute V_att_neut, cohort-aware pre-swing residuals, C3 Attack RAPM, and 3rd-touch free-ball%."""
-    desig_spk_by_s: dict[str, set[str]] = defaultdict(set)
-    for s, k in desig_spikers:
-        desig_spk_by_s[s].add(k)
-    desig_set_by_s: dict[str, set[str]] = defaultdict(set)
-    for s, k in desig_setters:
-        desig_set_by_s[s].add(k)
-    empty_s: set[str] = set()
-    sess_to_id = {s: i for i, s in enumerate(sorted({r["session"] for r in rallies}))}
+    pid_hum = rf.human_pid_mask(p)
+    n_pid = p.n_pid; n_c = p.n_c; n_r = p.n_r
+    set_mat, spk_mat = rf._designation_matrices(p, desig_setters, desig_spikers)
+    c_hum = (p.c_pid >= 0) & pid_hum[np.clip(p.c_pid, 0, max(n_pid - 1, 0))] if n_c else np.zeros(0, dtype=bool)
+    c_sess = p.r_sess[p.c_rally] if n_c else np.empty(0, dtype=np.int32)
+    c_is_spk = np.zeros(n_c, dtype=bool)
+    if c_hum.any():
+        c_is_spk[c_hum] = spk_mat[c_sess[c_hum], p.c_pid[c_hum]]
+    k2i = p.kind_to_id
+    spk_kind_mask = np.zeros(len(p.kinds), dtype=bool)
+    for kn in pa.SPIKER_KINDS:
+        if kn in k2i:
+            spk_kind_mask[k2i[kn]] = True
 
-    ev_keys: list[str] = []
-    ev_ri: list[int] = []
-    ev_ci_rel: list[int] = []
-    ev_si: list[int] = []
-    ev_fold: list[int] = []
-    ev_has_coord: list[bool] = []
-    ev_won: list[float] = []
-    ev_phase: list[str] = []
-    ev_grade: list[str] = []
-    ev_setter: list[str | None] = []
-    ev_opps: list[list[str]] = []
-    ev_pre: list[list[float]] = []
+    # 3rd-touch free-ball%
+    fb3_ci = np.flatnonzero(c_is_spk & (p.c_touch == 3))
+    if fb3_ci.size:
+        fb_pid = p.c_pid[fb3_ci]; fb_ri = p.c_rally[fb3_ci]
+        fb_val = (~spk_kind_mask[p.c_kind[fb3_ci]]).astype(np.float64)
+        fb_tot_a = np.bincount(fb_pid, minlength=n_pid)
+        fb_free_a = np.bincount(fb_pid, weights=fb_val, minlength=n_pid)
+        fb3_by_key = {
+            p.pid_keys[int(pid)]: (int(fb_free_a[pid]), int(fb_tot_a[pid]), 100.0 * float(fb_free_a[pid]) / int(fb_tot_a[pid]))
+            for pid in np.flatnonzero(fb_tot_a > 0).tolist()
+        }
+        fb3_sh = _sh_vec_ids(fb_pid, (fb_ri & 1) == 0, fb_val, n_pid, 15)
+    else:
+        fb3_by_key, fb3_sh = {}, None
 
-    fb3_free: Counter[str] = Counter()
-    fb3_tot: Counter[str] = Counter()
-    fb3_ev: list[tuple[int, str, float]] = []
-
-    use_packed = packed is not None
-    packed_grades_map: dict[tuple[int, int], str] = {}
-    if use_packed and idx_k is not None and idx_k.size:
-        p_grades = classify_attack_grades_packed(packed, idx_k)
-        for ci, g_s in zip(idx_k.tolist(), p_grades):
-            ri_c = int(packed.c_rally[ci])
-            pos_c = int(packed.c_pos[ci])
-            packed_grades_map[(ri_c, pos_c)] = g_s
-
-    for ri, r in enumerate(rallies):
-        sess = r["session"]
-        si = sess_to_id[sess]
-        fold = int(sess_fold.get(sess, 0))
-        s_spk = desig_spk_by_s.get(sess, empty_s)
-        s_set = desig_set_by_s.get(sess, empty_s)
-        cs = r["contacts"]
-        w = r["winner_side"]
-        is_5v5 = 1.0 if r.get("mode") == "5v5" else 0.0
-        is_vbr = 1.0 if r.get("src", "archive") == "vbr" else 0.0
-        z_sgn = r.get("_z_pos_sgn")
-        tp_h = [k for k in r["team_pos"] if k and not k.startswith("CPU::")]
-        tn_h = [k for k in r["team_neg"] if k and not k.startswith("CPU::")]
-        base = int(packed.r_starts[ri]) if use_packed else -1
-
-        nc = 0
-        prev_s = None
-        prior_t: Counter[str] = Counter()
-        for i, c in enumerate(cs):
-            s = c["side"]
-            if prev_s is not None and s != prev_s:
-                nc += 1
-            prev_s = s
-            k = c.get("key")
-            ck = c["kind"]
-            if k in s_spk and c["touch_no"] == 3:
-                is_fb = 0.0 if ck in pa.SPIKER_KINDS else 1.0
-                fb3_tot[k] += 1
-                if is_fb:
-                    fb3_free[k] += 1
-                fb3_ev.append((ri, k, is_fb))
-
-            if ck in pa.SPIKER_KINDS and k in s_spk:
-                ph = rally_phase(nc)
-                gr = packed_grades_map.get((ri, i)) if use_packed else None
-                if gr is None:
-                    gr = classify_attack_grade(cs, i, w, z_pos_sgn=z_sgn)
-                won = 1.0 if s == w else 0.0
-                setter_k: str | None = None
-                p1_same = p1_is_desig_set = p1_pow = p2_same = self_dig = 0.0
-                p1_oh = [0.0] * len(_PK_LIST)
-                p2_oh = [0.0] * len(_PK_LIST)
-                if i > 0:
-                    p1 = cs[i - 1]
-                    p1_same = 1.0 if p1["side"] == s else 0.0
-                    pk1 = _PK_MAP.get(p1["kind"])
-                    if pk1 is not None:
-                        p1_oh[pk1] = 1.0
-                    p1_pow = float(p1.get("power") or 0.0)
-                    if p1_same:
-                        p1k = p1.get("key")
-                        if p1k and not p1k.startswith("CPU::"):
-                            setter_k = p1k
-                            if p1k in s_set:
-                                p1_is_desig_set = 1.0
-                    if i > 1:
-                        p2 = cs[i - 2]
-                        p2_same = 1.0 if p2["side"] == s else 0.0
-                        pk2 = _PK_MAP.get(p2["kind"])
-                        if pk2 is not None:
-                            p2_oh[pk2] = 1.0
-                        if p2_same and p2.get("key") == k:
-                            self_dig = 1.0
-
-                if use_packed:
-                    has_c = bool(packed.c_has_coord[base + i])
-                else:
-                    pv = c.get("p")
-                    dv = c.get("d")
-                    has_c = (
-                        isinstance(pv, (list, tuple)) and len(pv) == 3
-                        and isinstance(dv, (list, tuple)) and len(dv) == 3
-                        and all(math.isfinite(float(x)) for x in pv)
-                        and all(math.isfinite(float(x)) for x in dv)
-                    )
-                tn = min(max(int(c["touch_no"]), 1), 3)
-                ph_i = _PH_MAP[ph]
-                ph_oh = [1.0 if ph_i == j else 0.0 for j in range(4)]
-                pre_f = [
-                    1.0 if tn == 1 else 0.0, 1.0 if tn == 2 else 0.0, 1.0 if tn == 3 else 0.0,
-                    p1_same, p1_is_desig_set, p1_pow, p1_pow * p1_pow,
-                    1.0 if (0.30 <= p1_pow < 0.70) else 0.0, 1.0 if p1_pow >= 0.70 else 0.0,
-                    p1_pow * is_vbr, p2_same, self_dig, is_5v5, is_vbr,
-                    1.0 if has_c else 0.0,
-                    math.log1p(min(nc, 15)), min(prior_t[k], 6) / 6.0,
-                    *ph_oh, *p1_oh, *p2_oh,
-                ]
-                ev_keys.append(k)
-                ev_ri.append(ri)
-                ev_ci_rel.append(i)
-                ev_si.append(si)
-                ev_fold.append(fold)
-                ev_has_coord.append(has_c)
-                ev_won.append(won)
-                ev_phase.append(ph)
-                ev_grade.append(gr)
-                ev_setter.append(setter_k)
-                ev_opps.append(tn_h if s == 1 else tp_h)
-                ev_pre.append(pre_f)
-            if k and not k.startswith("CPU::"):
-                prior_t[k] += 1
-
-    n_ev = len(ev_keys)
-    fb3_by_key = {k: (fb3_free[k], fb3_tot[k], 100.0 * fb3_free[k] / fb3_tot[k]) for k in fb3_tot if fb3_tot[k] > 0}
-    fb3_es, fb3_en, fb3_os, fb3_on = defaultdict(float), Counter(), defaultdict(float), Counter()
-    for ri_f, kf, vf in fb3_ev:
-        if (ri_f & 1) == 0:
-            fb3_es[kf] += vf; fb3_en[kf] += 1
-        else:
-            fb3_os[kf] += vf; fb3_on[kf] += 1
-    fb3_sh = _sh_from_maps(
-        {k: fb3_es[k] / fb3_en[k] for k in fb3_en}, fb3_en,
-        {k: fb3_os[k] / fb3_on[k] for k in fb3_on}, fb3_on, 15,
-    )
-
+    ev_ci = np.flatnonzero(c_is_spk & spk_kind_mask[p.c_kind])
+    n_ev = int(ev_ci.size)
     if n_ev == 0:
         return {
             "ev_keys": [], "ev_ri": np.empty(0, dtype=np.int32), "ev_ci_rel": np.empty(0, dtype=np.int32),
+            "ev_ci": np.empty(0, dtype=np.int64), "ev_pid": np.empty(0, dtype=np.int32),
             "v_att": np.empty(0), "e_pre_coh": np.empty(0), "r_vatt_coh": np.empty(0),
             "r_vatt_coh_oa": np.empty(0), "has_coord": np.empty(0, dtype=bool),
             "delta_by_rc": {}, "grades": [], "c3_ratings": {}, "c3_se": {}, "c3_lam": {},
@@ -470,169 +411,271 @@ def compute_spiker_upgrade(
             "centering": {"coh": {"all": 0.0, "coord": 0.0, "no_coord": 0.0}, "coh_oa": {"all": 0.0, "coord": 0.0, "no_coord": 0.0}},
         }
 
-    folds = np.asarray(ev_fold, dtype=np.int32)
-    r_idxs = np.asarray(ev_ri, dtype=np.int32)
-    ci_rels = np.asarray(ev_ci_rel, dtype=np.int32)
-    sess_ids = np.asarray(ev_si, dtype=np.int32)
-    has_coord = np.asarray(ev_has_coord, dtype=bool)
-    y_win = np.asarray(ev_won, dtype=np.float64)
-    x_pre = np.asarray(ev_pre, dtype=np.float64)
+    # Prior touches of same player in same rally before contact ci
+    prior_t_all = np.zeros(n_c, dtype=np.int32)
+    h_idx = np.flatnonzero(c_hum)
+    if h_idx.size:
+        order = np.lexsort((p.c_pos[h_idx], p.c_pid[h_idx], p.c_rally[h_idx]))
+        key_h = p.c_rally[h_idx[order]].astype(np.int64) * n_pid + p.c_pid[h_idx[order]]
+        bounds = np.flatnonzero(np.diff(key_h)) + 1
+        starts = np.concatenate(([0], bounds))
+        ends = np.concatenate((bounds, [key_h.size]))
+        rank = np.empty(h_idx.size, dtype=np.int32)
+        rank[order] = (np.arange(h_idx.size) - np.repeat(starts, ends - starts)).astype(np.int32)
+        prior_t_all[h_idx] = rank
 
-    # 1. Phase-stratified setter-neutralized V_att_neut (5-fold session OOF)
+    r_idxs = p.c_rally[ev_ci].astype(np.int32)
+    ci_rels = p.c_pos[ev_ci].astype(np.int32)
+    sess_ids = p.r_sess[r_idxs].astype(np.int32)
+    fold_of_sess = np.array([int(sess_fold.get(s, 0)) for s in p.sess_names], dtype=np.int32)
+    folds = fold_of_sess[sess_ids]
+    ev_pid = p.c_pid[ev_ci].astype(np.int32)
+    has_coord = p.c_has_coord[ev_ci]
+    y_win = p.c_won[ev_ci].astype(np.float64)
+    side = p.c_side[ev_ci]
+    nc = p.c_net_cross[ev_ci]
+    ph_ids = np.where(nc <= 1, 0, np.where(nc == 2, 1, np.where(nc == 3, 2, 3))).astype(np.int32)
+    gr_ids = classify_attack_grades_packed_ids(p, ev_ci)
+
+    # Pre-swing dense feature matrix x_pre (n_ev x 41)
+    tn = np.clip(p.c_touch[ev_ci], 1, 3)
+    has_p1 = ci_rels > 0
+    ci1 = np.maximum(ev_ci - 1, 0)
+    p1_same = has_p1 & (p.c_prev_side[ev_ci] == side)
+    p1_k = np.where(has_p1, p.c_prev_kind[ev_ci], -1)
+    p1_pow = np.where(has_p1, p.c_prev_pow[ev_ci], 0.0)
+    p1_pow = np.where(np.isfinite(p1_pow), p1_pow, 0.0)
+    p1_pid_raw = np.where(p1_same, p.c_pid[ci1], -1)
+    p1_hum = p1_same & (p1_pid_raw >= 0) & pid_hum[np.clip(p1_pid_raw, 0, max(n_pid - 1, 0))]
+    setter_pid = np.where(p1_hum, p1_pid_raw, -1).astype(np.int32)
+    p1_is_desig_set = p1_hum & set_mat[sess_ids, np.clip(p1_pid_raw, 0, max(n_pid - 1, 0))]
+
+    has_p2 = ci_rels > 1
+    ci2 = np.maximum(ev_ci - 2, 0)
+    p2_same = has_p2 & (p.c_side[ci2] == side)
+    p2_k = np.where(has_p2, p.c_kind[ci2], -1)
+    self_dig = p2_same & (p.c_pid[ci2] == ev_pid)
+
+    is_5v5 = p.r_is_5v5[r_idxs].astype(np.float64)
+    is_vbr = p.r_is_vbr[r_idxs].astype(np.float64)
+    pk_lut = np.full(len(p.kinds), -1, dtype=np.int32)
+    for ki, kn in enumerate(p.kinds):
+        if kn in _PK_MAP:
+            pk_lut[ki] = _PK_MAP[kn]
+    p1_oh_i = np.where(p1_k >= 0, pk_lut[np.maximum(p1_k, 0)], -1)
+    p2_oh_i = np.where(p2_k >= 0, pk_lut[np.maximum(p2_k, 0)], -1)
+
+    n_pk = len(_PK_LIST)
+    x_pre = np.zeros((n_ev, 17 + 4 + 2 * n_pk), dtype=np.float64)
+    rows_e = np.arange(n_ev, dtype=np.int32)
+    x_pre[rows_e, tn - 1] = 1.0
+    x_pre[:, 3] = p1_same; x_pre[:, 4] = p1_is_desig_set; x_pre[:, 5] = p1_pow; x_pre[:, 6] = p1_pow * p1_pow
+    x_pre[:, 7] = (p1_pow >= 0.30) & (p1_pow < 0.70); x_pre[:, 8] = p1_pow >= 0.70
+    x_pre[:, 9] = p1_pow * is_vbr; x_pre[:, 10] = p2_same; x_pre[:, 11] = self_dig
+    x_pre[:, 12] = is_5v5; x_pre[:, 13] = is_vbr; x_pre[:, 14] = has_coord
+    x_pre[:, 15] = np.log1p(np.minimum(nc, 15)); x_pre[:, 16] = np.minimum(prior_t_all[ev_ci], 6) * (1.0 / 6.0)
+    x_pre[rows_e, 17 + ph_ids] = 1.0
+    m_p1 = p1_oh_i >= 0
+    if m_p1.any():
+        x_pre[rows_e[m_p1], 21 + p1_oh_i[m_p1]] = 1.0
+    m_p2 = p2_oh_i >= 0
+    if m_p2.any():
+        x_pre[rows_e[m_p2], 21 + n_pk + p2_oh_i[m_p2]] = 1.0
+
+    # 1. Phase-stratified setter-neutralized V_att_neut (5-fold session OOF via fold-subtracted bincount)
+    n_ag = len(_AG_NAMES)
+    gp_code = gr_ids * 4 + ph_ids
+    g_n_f = np.bincount(folds * n_ag + gr_ids, minlength=N_FOLDS * n_ag).reshape(N_FOLDS, n_ag).astype(np.float64)
+    g_w_f = np.bincount(folds * n_ag + gr_ids, weights=y_win, minlength=N_FOLDS * n_ag).reshape(N_FOLDS, n_ag)
+    gp_n_f = np.bincount(folds * (n_ag * 4) + gp_code, minlength=N_FOLDS * n_ag * 4).reshape(N_FOLDS, n_ag, 4).astype(np.float64)
+    gp_w_f = np.bincount(folds * (n_ag * 4) + gp_code, weights=y_win, minlength=N_FOLDS * n_ag * 4).reshape(N_FOLDS, n_ag, 4)
+    dug_m = _AG_DUG_BASE_MASK[gr_ids]
+    dn_f = np.bincount(folds[dug_m], minlength=N_FOLDS).astype(np.float64)
+    dw_f = np.bincount(folds[dug_m], weights=y_win[dug_m], minlength=N_FOLDS)
+    tot_gn, tot_gw = g_n_f.sum(axis=0), g_w_f.sum(axis=0)
+    tot_gpn, tot_gpw = gp_n_f.sum(axis=0), gp_w_f.sum(axis=0)
+    tot_dn, tot_dw = float(dn_f.sum()), float(dw_f.sum())
+    fold_n = np.bincount(folds, minlength=N_FOLDS)
+
     v_att = np.zeros(n_ev, dtype=np.float64)
     for f in range(N_FOLDS):
-        va = folds == f
-        if not va.any():
+        if fold_n[f] == 0:
             continue
-        tr = ~va
-        if not tr.any():
-            tr = np.ones(n_ev, dtype=bool)
-        gw: dict[str, float] = defaultdict(float)
-        gn: Counter[str] = Counter()
-        gpw: dict[tuple[str, str], float] = defaultdict(float)
-        gpn: Counter[tuple[str, str]] = Counter()
-        dw = 0.0
-        dn = 0
-        for idx in np.flatnonzero(tr).tolist():
-            g, ph, yw = ev_grade[idx], ev_phase[idx], float(y_win[idx])
-            gw[g] += yw; gn[g] += 1
-            gpw[(g, ph)] += yw; gpn[(g, ph)] += 1
-            if g in AG_DUG_BASE:
-                dw += yw; dn += 1
-        vsneut = (dw / dn) if dn else 0.5
-        vg = {g: FIXED_V_ATT[g] if g in FIXED_V_ATT else (gw[g] + AG_GRADE_PRIOR_M * 0.5) / (gn[g] + AG_GRADE_PRIOR_M) for g in gn}
-        vgp = {
-            (g, ph): FIXED_V_ATT[g] if g in FIXED_V_ATT else (gpw[(g, ph)] + AG_PHASE_PRIOR_M * vg[g]) / (nn + AG_PHASE_PRIOR_M)
-            for (g, ph), nn in gpn.items()
-        }
-        for idx in np.flatnonzero(va).tolist():
-            g, ph = ev_grade[idx], ev_phase[idx]
-            v_att[idx] = vsneut if g in AG_NEUTRALIZED else vgp.get((g, ph), vg.get(g, 0.5))
+        va = folds == f; has_tr = int(fold_n[f]) < n_ev
+        gn = (tot_gn - g_n_f[f]) if has_tr else tot_gn; gw = (tot_gw - g_w_f[f]) if has_tr else tot_gw
+        gpn = (tot_gpn - gp_n_f[f]) if has_tr else tot_gpn; gpw = (tot_gpw - gp_w_f[f]) if has_tr else tot_gpw
+        dn = (tot_dn - dn_f[f]) if has_tr else tot_dn; dw = (tot_dw - dw_f[f]) if has_tr else tot_dw
+        vsneut = (dw / dn) if dn > 0.0 else 0.5
+        vg = np.where(_AG_FIXED_MASK, _AG_FIXED_VALS, (gw + AG_GRADE_PRIOR_M * 0.5) / (gn + AG_GRADE_PRIOR_M))
+        vg = np.where(gn > 0.0, vg, 0.5)
+        vgp = np.where(_AG_FIXED_MASK[:, None], _AG_FIXED_VALS[:, None], (gpw + AG_PHASE_PRIOR_M * vg[:, None]) / (gpn + AG_PHASE_PRIOR_M))
+        vgp = np.where(gpn > 0.0, vgp, vg[:, None])
+        g_va = gr_ids[va]
+        v_att[va] = np.where(_AG_NEUT_MASK[g_va], vsneut, vgp[g_va, ph_ids[va]])
 
-    # 2. Cohort-aware pre-swing expectation E_pre(X_pre) via 5-fold session-OOF Ridge
-    e_pre = np.zeros(n_ev, dtype=np.float64)
+    # 2. Cohort-aware pre-swing expectation E_pre(X_pre) via 5-fold fold-subtracted 41x41 Gram Ridge
+    n_feat = x_pre.shape[1]
+    f_xtx = np.zeros((N_FOLDS, n_feat, n_feat), dtype=np.float64)
+    f_xsum = np.zeros((N_FOLDS, n_feat), dtype=np.float64)
+    f_xsq = np.zeros((N_FOLDS, n_feat), dtype=np.float64)
     for f in range(N_FOLDS):
-        va = folds == f
-        if not va.any():
+        if fold_n[f] == 0:
             continue
-        tr = ~va
-        if not tr.any():
-            tr = np.ones(n_ev, dtype=bool)
-        mu = x_pre[tr].mean(axis=0)
-        sd = np.maximum(x_pre[tr].std(axis=0), 1e-4)
-        x_tr = (x_pre[tr] - mu) / sd
-        x_va = (x_pre[va] - mu) / sd
-        w_r, b_r = fast_ml.ridge_solve_dense(x_tr, v_att[tr], PRE_SWING_RIDGE_ALPHA, fit_intercept=True)
-        e_pre[va] = x_va @ w_r + b_r
+        xf = x_pre[folds == f]
+        f_xtx[f] = xf.T @ xf; f_xsum[f] = xf.sum(axis=0); f_xsq[f] = np.einsum("ij,ij->j", xf, xf)
+    tot_xtx = f_xtx.sum(axis=0); tot_xsum = f_xsum.sum(axis=0); tot_xsq = f_xsq.sum(axis=0)
+    e_pre = np.zeros(n_ev, dtype=np.float64)
+    eye_pen = PRE_SWING_RIDGE_ALPHA * np.eye(n_feat, dtype=np.float64)
+    for f in range(N_FOLDS):
+        if fold_n[f] == 0:
+            continue
+        va = folds == f; has_tr = int(fold_n[f]) < n_ev
+        tr = (~va) if has_tr else np.ones(n_ev, dtype=bool)
+        n_tr = float(n_ev - fold_n[f]) if has_tr else float(n_ev)
+        xs_tr = (tot_xsum - f_xsum[f]) if has_tr else tot_xsum
+        xsq_tr = (tot_xsq - f_xsq[f]) if has_tr else tot_xsq
+        xtx_tr = (tot_xtx - f_xtx[f]) if has_tr else tot_xtx
+        mu = xs_tr / n_tr
+        sd = np.maximum(np.sqrt(np.maximum(0.0, xsq_tr / n_tr - mu * mu)), 1e-4)
+        inv_sd = 1.0 / sd
+        yv_tr = v_att[tr]; ym_tr = float(yv_tr.mean())
+        xty_tr = x_pre[tr].T @ yv_tr
+        a_mat = (xtx_tr - n_tr * np.outer(mu, mu)) * np.outer(inv_sd, inv_sd) + eye_pen
+        w_r = np.linalg.solve(a_mat, (xty_tr - xs_tr * ym_tr) * inv_sd)
+        e_pre[va] = ((x_pre[va] - mu) * inv_sd) @ w_r + ym_tr
     r_vatt_coh = v_att - e_pre
 
-    # 3. Index players for sparse multi-penalty Attack RAPM
-    spk_list = sorted(set(ev_keys))
-    set_list = sorted({x for x in ev_setter if x is not None})
-    opp_list = sorted({o for lst in ev_opps for o in lst})
-    spk_m = {k: i for i, k in enumerate(spk_list)}
-    set_m = {k: i for i, k in enumerate(set_list)}
-    opp_m = {k: i for i, k in enumerate(opp_list)}
-    spk_idx_arr = np.fromiter((spk_m[k] for k in ev_keys), dtype=np.int32, count=n_ev)
-    set_idx_arr = np.fromiter((-1 if s is None else set_m[s] for s in ev_setter), dtype=np.int32, count=n_ev)
-    opp_rows = [[opp_m[o] for o in lst] for lst in ev_opps]
+    # 3. Index spikers, setters, and opponent defenders for vectorized SparseGram RAPM
+    def _remap(pids_arr: np.ndarray) -> tuple[list[str], np.ndarray]:
+        if pids_arr.size == 0:
+            return [], np.full(n_pid, -1, dtype=np.int32)
+        u = pa.unique_sorted(pids_arr)
+        u_s = sorted(u.tolist(), key=lambda pid: p.pid_keys[int(pid)])
+        lut = np.full(n_pid, -1, dtype=np.int32)
+        for i, pid in enumerate(u_s):
+            lut[pid] = i
+        return [p.pid_keys[int(pid)] for pid in u_s], lut
+
+    spk_list, spk_lut = _remap(ev_pid)
+    set_list, set_lut = _remap(setter_pid[setter_pid >= 0])
+    s_is1 = (side == 1)[:, None]
+    opp_raw = np.where(s_is1, p.tn_pad[r_idxs], p.tp_pad[r_idxs])
+    opp_len = np.where(side == 1, p.tn_len_pad[r_idxs], p.tp_len_pad[r_idxs])
+    sids = np.arange(opp_raw.shape[1], dtype=np.int32)[None, :]
+    opp_valid = (sids < opp_len[:, None]) & pid_hum[opp_raw]
+    opp_list, opp_lut = _remap(opp_raw[opp_valid])
     n_spk, n_set, n_opp = len(spk_list), len(set_list), len(opp_list)
 
-    # OOF opponent + setter adjusted cohort-aware residual r_vatt_coh_oa
-    r_vatt_coh_oa = np.zeros(n_ev, dtype=np.float64)
+    spk_idx_arr = spk_lut[ev_pid]
+    set_idx_arr = np.where(setter_pid >= 0, set_lut[np.maximum(setter_pid, 0)], -1).astype(np.int32)
+    opp_pad_idx = np.where(opp_valid, opp_lut[opp_raw], -1).astype(np.int32)
+    opp_cnt_f = np.maximum(1, opp_valid.sum(axis=1)).astype(np.float64)
+
     y_coh_100 = r_vatt_coh * 100.0
-    for f in range(N_FOLDS):
-        va = folds == f
-        if not va.any():
-            continue
-        tr = ~va
-        if not tr.any():
-            tr = np.ones(n_ev, dtype=bool)
-        _, sm, om, _ = _solve_weighted_rapm(
-            y_coh_100, tr, spk_idx_arr, set_idx_arr, opp_rows,
-            n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-            a_spk=OA_ALPHA_SPK, a_set=OA_ALPHA_SET, a_opp=OA_ALPHA_OPP,
-            use_set=True, use_opp=True, fit_intercept=True,
-        )
-        tr_idx = np.flatnonzero(tr)
-        adj_tr = np.empty(tr_idx.size, dtype=np.float64)
-        for j, idx in enumerate(tr_idx.tolist()):
-            sk = ev_setter[idx]
-            sa = sm.get(sk, 0.0) if sk is not None else 0.0
-            opps = ev_opps[idx]
-            oa = float(sum(om.get(ok, 0.0) for ok in opps) / len(opps)) if opps else 0.0
-            adj_tr[j] = (sa - oa) / 100.0
-        mu_adj = float(adj_tr.mean()) if adj_tr.size else 0.0
-        for idx in np.flatnonzero(va).tolist():
-            sk = ev_setter[idx]
-            sa = sm.get(sk, 0.0) if sk is not None else 0.0
-            opps = ev_opps[idx]
-            oa = float(sum(om.get(ok, 0.0) for ok in opps) / len(opps)) if opps else 0.0
-            r_vatt_coh_oa[idx] = r_vatt_coh[idx] - ((sa - oa) / 100.0 - mu_adj)
-
-    # 4. Global Spiker Core: C3 (Pure Multi-Penalty Causal Attack RAPM, ZERO process features)
-    all_mask = np.ones(n_ev, dtype=bool)
-    c3_ratings, _, _, _ = _solve_weighted_rapm(
-        y_coh_100, all_mask, spk_idx_arr, set_idx_arr, opp_rows,
-        n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-        a_spk=C3_ALPHA_SPK, a_opp=C3_ALPHA_OPP, use_set=False, use_opp=True, fit_intercept=True,
+    x_oa, s_set_oa, s_opp_oa, off_set_oa, off_opp_oa = _build_rapm_mat_vec(
+        spk_idx_arr, set_idx_arr, opp_pad_idx, opp_valid, n_spk, n_set, n_opp,
+        OA_ALPHA_SPK, OA_ALPHA_SET, OA_ALPHA_OPP, use_set=True,
     )
-    att_cnt = Counter(ev_keys)
-    res_var_100 = float(np.var(y_coh_100)) if n_ev > 1 else 0.0
-    c3_se = {k: math.sqrt(max(0.0, res_var_100 / (att_cnt[k] + C3_ALPHA_SPK))) for k in spk_list}
-    c3_lam = {k: float(att_cnt[k]) / (att_cnt[k] + C3_ALPHA_SPK) for k in spk_list}
+    x_c3, _, _, _, _ = _build_rapm_mat_vec(
+        spk_idx_arr, set_idx_arr, opp_pad_idx, opp_valid, n_spk, n_set, n_opp,
+        C3_ALPHA_SPK, OA_ALPHA_SET, C3_ALPHA_OPP, use_set=False,
+    )
 
-    # Split-half reliability checks (C3 event + session parity, and r_vatt_coh_oa event parity)
     ev_even = (r_idxs & 1) == 0
-    c3_sh_ev = None
-    c3_sh_ses = None
-    vatt_sh_ev = None
-    if n_ev >= 40 and ev_even.any() and (~ev_even).any():
-        re_c3, _, _, _ = _solve_weighted_rapm(
-            y_coh_100, ev_even, spk_idx_arr, set_idx_arr, opp_rows,
-            n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-            a_spk=C3_ALPHA_SPK * 0.5, a_opp=C3_ALPHA_OPP * 0.5, use_set=False, use_opp=True, fit_intercept=True,
-        )
-        ro_c3, _, _, _ = _solve_weighted_rapm(
-            y_coh_100, ~ev_even, spk_idx_arr, set_idx_arr, opp_rows,
-            n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-            a_spk=C3_ALPHA_SPK * 0.5, a_opp=C3_ALPHA_OPP * 0.5, use_set=False, use_opp=True, fit_intercept=True,
-        )
-        ne_ev = Counter(ev_keys[i] for i in np.flatnonzero(ev_even).tolist())
-        no_ev = Counter(ev_keys[i] for i in np.flatnonzero(~ev_even).tolist())
-        c3_sh_ev = _sh_from_maps(re_c3, ne_ev, ro_c3, no_ev, 15)
+    do_sh = n_ev >= 40 and bool(ev_even.any()) and bool((~ev_even).any())
+    ses_even = None
+    if do_sh:
+        n_s = len(p.sess_names)
+        ps_key = spk_idx_arr.astype(np.int64) * n_s + sess_ids
+        uniq_ps = pa.unique_sorted(ps_key)
+        u_sp = (uniq_ps // n_s).astype(np.int32)
+        first_p = np.searchsorted(u_sp, u_sp, side="left")
+        u_even = ((np.arange(uniq_ps.size) - first_p) & 1) == 0
+        ses_even = u_even[np.searchsorted(uniq_ps, ps_key)]
+        if not (ses_even.any() and (~ses_even).any()):
+            ses_even = None
 
-        p_s: dict[str, set[int]] = defaultdict(set)
-        for k, si in zip(ev_keys, sess_ids.tolist()):
-            p_s[k].add(si)
-        p_sp = {k: {si: idx & 1 for idx, si in enumerate(sorted(ss))} for k, ss in p_s.items()}
-        ses_even = np.array([p_sp[k][si] == 0 for k, si in zip(ev_keys, sess_ids.tolist())], dtype=bool)
-        if ses_even.any() and (~ses_even).any():
-            rse, _, _, _ = _solve_weighted_rapm(
-                y_coh_100, ses_even, spk_idx_arr, set_idx_arr, opp_rows,
-                n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-                a_spk=C3_ALPHA_SPK * 0.5, a_opp=C3_ALPHA_OPP * 0.5, use_set=False, use_opp=True, fit_intercept=True,
-            )
-            rso, _, _, _ = _solve_weighted_rapm(
-                y_coh_100, ~ses_even, spk_idx_arr, set_idx_arr, opp_rows,
-                n_spk, n_set, n_opp, spk_list, set_list, opp_list,
-                a_spk=C3_ALPHA_SPK * 0.5, a_opp=C3_ALPHA_OPP * 0.5, use_set=False, use_opp=True, fit_intercept=True,
-            )
-            nse = Counter(ev_keys[i] for i in np.flatnonzero(ses_even).tolist())
-            nso = Counter(ev_keys[i] for i in np.flatnonzero(~ses_even).tolist())
-            c3_sh_ses = _sh_from_maps(rse, nse, rso, nso, 15)
+    n_workers = max(1, min(4, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=n_workers) as ex:
+        oa_gfuts = {
+            f: ex.submit(fast_ml.build_sparse_gram, x_oa.subset_rows(np.flatnonzero(folds == f)), y_coh_100[folds == f])
+            for f in range(N_FOLDS) if fold_n[f] > 0
+        }
+        c3_gfuts: dict[str, Any] = {}
+        if do_sh:
+            c3_gfuts["ev_e"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(ev_even)), y_coh_100[ev_even])
+            c3_gfuts["ev_o"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(~ev_even)), y_coh_100[~ev_even])
+            if ses_even is not None:
+                c3_gfuts["se_e"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(ses_even)), y_coh_100[ses_even])
+        else:
+            c3_gfuts["full"] = ex.submit(fast_ml.build_sparse_gram, x_c3, y_coh_100)
 
-        se_d: dict[str, float] = defaultdict(float)
-        so_d: dict[str, float] = defaultdict(float)
-        for i in range(n_ev):
-            if ev_even[i]:
-                se_d[ev_keys[i]] += float(r_vatt_coh_oa[i])
+        oa_gs = {f: fut.result() for f, fut in oa_gfuts.items()}
+        oa_g_full = fast_ml.merge_sparse_grams([v[0] for v in oa_gs.values()])
+        oa_xty_full = sum((v[1] for v in oa_gs.values()), np.zeros(x_oa.n_cols, dtype=np.float64))
+        oa_ys_full = float(sum(v[2] for v in oa_gs.values()))
+
+        c3_gs = {k: fut.result() for k, fut in c3_gfuts.items()}
+        if do_sh:
+            c3_g_full = fast_ml.merge_sparse_grams([c3_gs["ev_e"][0], c3_gs["ev_o"][0]])
+            c3_xty_full = c3_gs["ev_e"][1] + c3_gs["ev_o"][1]
+            c3_ys_full = c3_gs["ev_e"][2] + c3_gs["ev_o"][2]
+        else:
+            c3_g_full, c3_xty_full, c3_ys_full = c3_gs["full"]
+
+        oa_sfuts = {}
+        for f, (gvf, xvf, yvf) in oa_gs.items():
+            if int(fold_n[f]) < n_ev:
+                oa_sfuts[f] = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, None, 1e-8, 250, gvf, xvf, yvf)
             else:
-                so_d[ev_keys[i]] += float(r_vatt_coh_oa[i])
-        vatt_sh_ev = _sh_from_maps(
-            {k: se_d[k] / ne_ev[k] for k in ne_ev}, ne_ev,
-            {k: so_d[k] / no_ev[k] for k in no_ev}, no_ev, 15,
-        )
+                oa_sfuts[f] = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, None, 1e-8, 250)
+
+        c3_sfuts = {
+            "full": ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK, True, None, 1e-8, 250),
+        }
+        if do_sh:
+            ge, xe, ye = c3_gs["ev_e"]; go, xo, yo = c3_gs["ev_o"]
+            c3_sfuts["ev_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, ge, xe, ye, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
+            c3_sfuts["ev_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, go, xo, yo, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
+            if ses_even is not None:
+                gse, xse, yse = c3_gs["se_e"]
+                c3_sfuts["se_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gse, xse, yse, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
+                c3_sfuts["se_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250, gse, xse, yse)
+
+        oa_sols = {f: fut.result()[0] for f, fut in oa_sfuts.items()}
+        c3_sols = {k: fut.result()[0] for k, fut in c3_sfuts.items()}
+
+    # Vectorized OOF opponent + setter adjustment
+    r_vatt_coh_oa = np.zeros(n_ev, dtype=np.float64)
+    has_setter = set_idx_arr >= 0
+    has_opp_row = opp_valid.any(axis=1)
+    opp_idx_clip = np.maximum(opp_pad_idx, 0)
+    for f, coef in oa_sols.items():
+        va = folds == f; tr = (~va) if int(fold_n[f]) < n_ev else np.ones(n_ev, dtype=bool)
+        set_v = coef[off_set_oa:off_set_oa + n_set] * s_set_oa
+        opp_v = coef[off_opp_oa:off_opp_oa + n_opp] * s_opp_oa
+        sa_all = np.where(has_setter, set_v[np.maximum(set_idx_arr, 0)], 0.0) if n_set else np.zeros(n_ev, dtype=np.float64)
+        if n_opp:
+            oa_all = np.where(has_opp_row, np.sum(np.where(opp_valid, opp_v[opp_idx_clip], 0.0), axis=1) / opp_cnt_f, 0.0)
+        else:
+            oa_all = np.zeros(n_ev, dtype=np.float64)
+        adj_all = (sa_all - oa_all) * 0.01
+        mu_adj = float(adj_all[tr].mean()) if tr.any() else 0.0
+        r_vatt_coh_oa[va] = r_vatt_coh[va] - (adj_all[va] - mu_adj)
+
+    w_c3 = c3_sols["full"]
+    c3_ratings = {k: float(w_c3[i]) for i, k in enumerate(spk_list)}
+    spk_cnts = np.bincount(spk_idx_arr, minlength=n_spk)
+    res_var_100 = float(np.var(y_coh_100)) if n_ev > 1 else 0.0
+    c3_se = {k: math.sqrt(max(0.0, res_var_100 / (int(spk_cnts[i]) + C3_ALPHA_SPK))) for i, k in enumerate(spk_list)}
+    c3_lam = {k: float(spk_cnts[i]) / (int(spk_cnts[i]) + C3_ALPHA_SPK) for i, k in enumerate(spk_list)}
+
+    c3_sh_ev = c3_sh_ses = vatt_sh_ev = None
+    if do_sh:
+        c3_sh_ev = _sh_coef_vec(c3_sols["ev_e"][:n_spk], c3_sols["ev_o"][:n_spk], spk_idx_arr, ev_even, n_spk, 15)
+        if ses_even is not None:
+            c3_sh_ses = _sh_coef_vec(c3_sols["se_e"][:n_spk], c3_sols["se_o"][:n_spk], spk_idx_arr, ses_even, n_spk, 15)
+        vatt_sh_ev = _sh_vec_ids(spk_idx_arr, ev_even, r_vatt_coh_oa, n_spk, 15)
 
     coh_means = _cohort_means(r_vatt_coh, has_coord)
     coh_oa_means = _cohort_means(r_vatt_coh_oa, has_coord)
@@ -645,28 +688,42 @@ def compute_spiker_upgrade(
         if (~has_coord).any():
             assert abs(coh_oa_means["no_coord"]) < 0.35, f"Spiker no-coord OOF drift too high: {coh_oa_means}"
 
-    delta_by_rc = {(int(r_idxs[i]), int(ci_rels[i])): float(r_vatt_coh_oa[i]) for i in range(n_ev)}
+    delta_by_rc = (
+        {(int(r_idxs[i]), int(ci_rels[i])): float(r_vatt_coh_oa[i]) for i in range(n_ev)}
+        if build_delta_map else {}
+    )
     return {
-        "ev_keys": ev_keys,
-        "ev_ri": r_idxs,
-        "ev_ci_rel": ci_rels,
-        "v_att": v_att,
-        "e_pre_coh": e_pre,
-        "r_vatt_coh": r_vatt_coh,
-        "r_vatt_coh_oa": r_vatt_coh_oa,
-        "has_coord": has_coord,
-        "delta_by_rc": delta_by_rc,
-        "grades": ev_grade,
-        "c3_ratings": c3_ratings,
-        "c3_se": c3_se,
-        "c3_lam": c3_lam,
-        "c3_sh_ev": c3_sh_ev,
-        "c3_sh_ses": c3_sh_ses,
-        "vatt_sh_ev": vatt_sh_ev,
-        "fb3_by_key": fb3_by_key,
-        "fb3_sh": fb3_sh,
+        "ev_keys": [p.pid_keys[int(pid)] for pid in ev_pid.tolist()],
+        "ev_ri": r_idxs, "ev_ci_rel": ci_rels, "ev_ci": ev_ci, "ev_pid": ev_pid,
+        "v_att": v_att, "e_pre_coh": e_pre, "r_vatt_coh": r_vatt_coh,
+        "r_vatt_coh_oa": r_vatt_coh_oa, "has_coord": has_coord,
+        "delta_by_rc": delta_by_rc, "grades": [_AG_NAMES[int(g)] for g in gr_ids.tolist()],
+        "c3_ratings": c3_ratings, "c3_se": c3_se, "c3_lam": c3_lam,
+        "c3_sh_ev": c3_sh_ev, "c3_sh_ses": c3_sh_ses, "vatt_sh_ev": vatt_sh_ev,
+        "fb3_by_key": fb3_by_key, "fb3_sh": fb3_sh,
         "centering": {"coh": coh_means, "coh_oa": coh_oa_means},
     }
+
+
+def compute_spiker_upgrade(
+    rallies: list[dict[str, Any]],
+    sess_fold: dict[str, int],
+    desig_setters: set[tuple[str, str]],
+    desig_spikers: set[tuple[str, str]],
+    packed=None,
+    idx_k: np.ndarray | None = None,
+    check_invariants: bool = False,
+) -> dict[str, Any]:
+    """Compute V_att_neut, cohort-aware pre-swing residuals, C3 Attack RAPM, and 3rd-touch free-ball%."""
+    del idx_k
+    if packed is None:
+        packed = pa.pack_rallies(rallies)
+        return _compute_spiker_upgrade_packed(
+            packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=True
+        )
+    return _compute_spiker_upgrade_packed(
+        packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=False
+    )
 
 
 def apply_spiker_upgrade(
@@ -680,20 +737,57 @@ def apply_spiker_upgrade(
     role_delta: np.ndarray | None = None,
 ) -> tuple[dict[str, list[Any]], float, float, int]:
     """Overwrite spiker accumulators, split-half buffers, and match deltas with V_att_neut residuals."""
-    spk_delta_map = spk_up["delta_by_rc"]
     for ska in spk_acc.values():
         ska["sum_epa"] = 0.0
         ska["rec_d"] = 0.0
-    spk_sh: dict[str, list[Any]] = {}
+    r_oa = spk_up["r_vatt_coh_oa"]
+    spk_n_d = int(r_oa.size)
+    if packed is not None and "ev_ci" in spk_up:
+        if spk_n_d == 0:
+            return {}, 0.0, 0.0, 0
+        ev_ci = spk_up["ev_ci"]
+        ev_pid = spk_up["ev_pid"]
+        ev_ri = spk_up["ev_ri"]
+        n_pid = packed.n_pid
+        sum_epa = np.bincount(ev_pid, weights=r_oa, minlength=n_pid)
+        rec_m = packed.r_ts[ev_ri] >= rec_cutoff
+        rec_d = np.bincount(ev_pid[rec_m], weights=r_oa[rec_m], minlength=n_pid) if rec_m.any() else np.zeros(n_pid)
+        block_id = packed.kind_to_id.get("block", -1)
+        rem_k = packed.c_rlen[ev_ci] - 1 - packed.c_pos[ev_ci]
+        opp_k = packed.c_opp_after[ev_ci]
+        won_k = packed.c_won[ev_ci] == 1.0
+        tk_k = ((rem_k - opp_k) == 0) & (opp_k <= 1) & won_k
+        ae_k = ((rem_k == 0) & (~won_k)) | ((rem_k == 1) & (packed.c_next_side[ev_ci] != packed.c_side[ev_ci]) & (packed.c_next_kind[ev_ci] == block_id) & (~won_k))
+        hit_k = tk_k.astype(np.float64) - ae_k.astype(np.float64)
+        is_odd = (ev_ri & 1).astype(bool)
+        sh_arr = np.zeros((n_pid, 6), dtype=np.float64)
+        for off, m in ((0, ~is_odd), (3, is_odd)):
+            if m.any():
+                pm = ev_pid[m]
+                sh_arr[:, off] = np.bincount(pm, minlength=n_pid)
+                sh_arr[:, off + 1] = np.bincount(pm, weights=r_oa[m], minlength=n_pid)
+                sh_arr[:, off + 2] = np.bincount(pm, weights=hit_k[m], minlength=n_pid)
+        spk_sh: dict[str, list[Any]] = {}
+        for pid in np.flatnonzero((sh_arr[:, 0] + sh_arr[:, 3]) > 0).tolist():
+            k = packed.pid_keys[pid]
+            ska = spk_acc[k]
+            ska["sum_epa"] = float(sum_epa[pid])
+            ska["rec_d"] = float(rec_d[pid])
+            row = sh_arr[pid]
+            spk_sh[k] = [int(row[0]), float(row[1]), float(row[2]), int(row[3]), float(row[4]), float(row[5])]
+        if role_delta is not None:
+            role_delta[ev_ci] = r_oa
+        return spk_sh, float(r_oa.sum()), float(np.dot(r_oa, r_oa)), spk_n_d
+
+    spk_delta_map = spk_up["delta_by_rc"]
+    spk_sh = {}
     spk_sum_d = spk_sum_d2 = 0.0
     ev_keys = spk_up["ev_keys"]
-    ev_ri = spk_up["ev_ri"].tolist()
+    ev_ri_l = spk_up["ev_ri"].tolist()
     ev_ci_rel = spk_up["ev_ci_rel"].tolist()
-    r_oa = spk_up["r_vatt_coh_oa"]
-    spk_n_d = len(ev_keys)
     for j in range(spk_n_d):
         k = ev_keys[j]
-        ri_j = int(ev_ri[j])
+        ri_j = int(ev_ri_l[j])
         ci_rel = int(ev_ci_rel[j])
         d_j = float(r_oa[j])
         ska = spk_acc[k]

@@ -980,6 +980,9 @@ def _compute_match_grade_sheets_packed(
     m2s_names = {mi: p.sess_names[si] for mi, si in match_to_sess.items()}
     if lib_threat_p:
         import vbr_spatial
-        vbr_spatial.attach_match_spatial_libero(sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names)
+        desig_set, _ = rf.find_designated_sets(p)
+        vbr_spatial.attach_match_spatial_libero(
+            sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names, desig_setters=desig_set
+        )
     attach_match_box_counts_packed(sheets, m2s_names, matches, p, mmr_key_to_idx, display_names)
     return sheets
