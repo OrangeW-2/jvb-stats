@@ -139,76 +139,114 @@ def _sh_from_maps(
 
 
 def _fit_oof_setter_deltas(
-    grades: list[str],
-    phases: list[str],
+    grades: list[str] | np.ndarray,
+    phases: list[str] | np.ndarray,
     y_won: np.ndarray,
     x_ctx: np.ndarray,
     folds: np.ndarray,
     has_snap: np.ndarray,
-    keys: list[str],
+    keys: list[str] | np.ndarray,
     r_idxs: np.ndarray,
     sess_ids: np.ndarray,
     check_invariants: bool = False,
+    n_players: int | None = None,
 ) -> dict[str, Any]:
-    n = len(grades)
+    n = int(y_won.size)
     if n == 0:
         return {
-            "v_new": np.empty(0, dtype=np.float64),
-            "e_ctx": np.empty(0, dtype=np.float64),
-            "delta": np.empty(0, dtype=np.float64),
-            "has_snap": np.empty(0, dtype=bool),
-            "centering": {"all": 0.0, "coord": 0.0, "no_coord": 0.0},
-            "sh_ev": None,
-            "sh_ses": None,
+            "v_new": np.empty(0, dtype=np.float64), "e_ctx": np.empty(0, dtype=np.float64),
+            "delta": np.empty(0, dtype=np.float64), "has_snap": np.empty(0, dtype=bool),
+            "centering": {"all": 0.0, "coord": 0.0, "no_coord": 0.0}, "sh_ev": None, "sh_ses": None,
         }
 
-    # 1. 5-fold session-OOF phase-stratified refined setter grade values
+    # Normalize grade/phase codes to dense int arrays (supports both dict str lists and packed int arrays)
+    if isinstance(grades, np.ndarray) and np.issubdtype(grades.dtype, np.integer):
+        sg_id_arr = grades.astype(np.int32, copy=False)
+        sg_names = pa.SG_NAMES
+    else:
+        sg_names = pa.SG_NAMES
+        sg_to_i = dict(pa.SG_ID)
+        extra_sg: list[str] = []
+        ids_l: list[int] = []
+        for g in grades:
+            gi = sg_to_i.get(g)
+            if gi is None:
+                gi = len(sg_names) + len(extra_sg)
+                sg_to_i[g] = gi
+                extra_sg.append(g)
+            ids_l.append(gi)
+        sg_names = tuple(sg_names) + tuple(extra_sg)
+        sg_id_arr = np.asarray(ids_l, dtype=np.int32)
+    n_sg = len(sg_names)
+    fixed_mask = np.array([g in FIXED_SG for g in sg_names], dtype=bool)
+    fixed_vals = np.array([FIXED_SG.get(g, 0.5) for g in sg_names], dtype=np.float64)
+
+    if isinstance(phases, np.ndarray) and np.issubdtype(phases.dtype, np.integer):
+        ph_id_arr = phases.astype(np.int32, copy=False)
+    else:
+        ph_id_arr = np.fromiter((_PHASE_MAP.get(ph, 3) for ph in phases), dtype=np.int32, count=n)
+
+    # 1. 5-fold session-OOF phase-stratified refined setter grade values via fold-subtracted bincount
+    gp_code = sg_id_arr * 4 + ph_id_arr
+    g_n_f = np.bincount(folds * n_sg + sg_id_arr, minlength=N_FOLDS * n_sg).reshape(N_FOLDS, n_sg).astype(np.float64)
+    g_w_f = np.bincount(folds * n_sg + sg_id_arr, weights=y_won, minlength=N_FOLDS * n_sg).reshape(N_FOLDS, n_sg)
+    gp_n_f = np.bincount(folds * (n_sg * 4) + gp_code, minlength=N_FOLDS * n_sg * 4).reshape(N_FOLDS, n_sg, 4).astype(np.float64)
+    gp_w_f = np.bincount(folds * (n_sg * 4) + gp_code, weights=y_won, minlength=N_FOLDS * n_sg * 4).reshape(N_FOLDS, n_sg, 4)
+    tot_gn = g_n_f.sum(axis=0); tot_gw = g_w_f.sum(axis=0)
+    tot_gpn = gp_n_f.sum(axis=0); tot_gpw = gp_w_f.sum(axis=0)
+    fold_n = np.bincount(folds, minlength=N_FOLDS)
+
     v_new = np.zeros(n, dtype=np.float64)
     for f in range(N_FOLDS):
-        va = folds == f
-        if not va.any():
+        if fold_n[f] == 0:
             continue
-        tr = ~va
-        if not tr.any():
-            tr = np.ones(n, dtype=bool)
-        g_cnt: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
-        gp_cnt: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
-        for idx in np.flatnonzero(tr).tolist():
-            g, ph, wv = grades[idx], phases[idx], float(y_won[idx])
-            gc = g_cnt[g]
-            gc[0] += wv; gc[1] += 1.0
-            gpc = gp_cnt[(g, ph)]
-            gpc[0] += wv; gpc[1] += 1.0
-        vg = dict(FIXED_SG)
-        for g, (ws, ns) in g_cnt.items():
-            if g not in vg:
-                vg[g] = (ws + SETTER_GRADE_PRIOR_M * 0.5) / (ns + SETTER_GRADE_PRIOR_M)
-        vgp: dict[tuple[str, str], float] = {}
-        for g in set(g_cnt) | set(FIXED_SG):
-            for ph in PHASES:
-                if g in FIXED_SG:
-                    vgp[(g, ph)] = FIXED_SG[g]
-                else:
-                    ws, ns = gp_cnt.get((g, ph), (0.0, 0.0))
-                    vgp[(g, ph)] = (ws + SETTER_PHASE_PRIOR_M * vg[g]) / (ns + SETTER_PHASE_PRIOR_M)
-        for idx in np.flatnonzero(va).tolist():
-            v_new[idx] = vgp.get((grades[idx], phases[idx]), vg.get(grades[idx], 0.5))
+        va = folds == f
+        has_tr = int(fold_n[f]) < n
+        gn = (tot_gn - g_n_f[f]) if has_tr else tot_gn
+        gw = (tot_gw - g_w_f[f]) if has_tr else tot_gw
+        gpn = (tot_gpn - gp_n_f[f]) if has_tr else tot_gpn
+        gpw = (tot_gpw - gp_w_f[f]) if has_tr else tot_gpw
+        vg = np.where(fixed_mask, fixed_vals, (gw + SETTER_GRADE_PRIOR_M * 0.5) / (gn + SETTER_GRADE_PRIOR_M))
+        vgp = np.where(fixed_mask[:, None], fixed_vals[:, None], (gpw + SETTER_PHASE_PRIOR_M * vg[:, None]) / (gpn + SETTER_PHASE_PRIOR_M))
+        v_new[va] = vgp[sg_id_arr[va], ph_id_arr[va]]
 
-    # 2. Threat-aware contact expectation via 5-fold session-OOF Ridge (pure NumPy)
-    e_ctx = np.zeros(n, dtype=np.float64)
+    # 2. Threat-aware contact expectation via 5-fold session-OOF Ridge (fold-subtracted 28x28 Gram)
+    n_feat = x_ctx.shape[1]
+    f_xtx = np.zeros((N_FOLDS, n_feat, n_feat), dtype=np.float64)
+    f_xsum = np.zeros((N_FOLDS, n_feat), dtype=np.float64)
+    f_xsq = np.zeros((N_FOLDS, n_feat), dtype=np.float64)
     for f in range(N_FOLDS):
-        va = folds == f
-        if not va.any():
+        if fold_n[f] == 0:
             continue
-        tr = ~va
-        if not tr.any():
-            tr = np.ones(n, dtype=bool)
-        mu = x_ctx[tr].mean(axis=0)
-        sd = np.maximum(x_ctx[tr].std(axis=0), 1e-4)
-        x_tr = (x_ctx[tr] - mu) / sd
-        x_va = (x_ctx[va] - mu) / sd
-        w_r, b_r = fast_ml.ridge_solve_dense(x_tr, v_new[tr], SETTER_CTX_RIDGE_ALPHA, fit_intercept=True)
-        e_ctx[va] = x_va @ w_r + b_r
+        xf = x_ctx[folds == f]
+        f_xtx[f] = xf.T @ xf
+        f_xsum[f] = xf.sum(axis=0)
+        f_xsq[f] = np.einsum("ij,ij->j", xf, xf)
+    tot_xtx = f_xtx.sum(axis=0); tot_xsum = f_xsum.sum(axis=0); tot_xsq = f_xsq.sum(axis=0)
+
+    e_ctx = np.zeros(n, dtype=np.float64)
+    eye_pen = SETTER_CTX_RIDGE_ALPHA * np.eye(n_feat, dtype=np.float64)
+    for f in range(N_FOLDS):
+        if fold_n[f] == 0:
+            continue
+        va = folds == f
+        has_tr = int(fold_n[f]) < n
+        tr = (~va) if has_tr else np.ones(n, dtype=bool)
+        n_tr = float(n - fold_n[f]) if has_tr else float(n)
+        xs_tr = (tot_xsum - f_xsum[f]) if has_tr else tot_xsum
+        xsq_tr = (tot_xsq - f_xsq[f]) if has_tr else tot_xsq
+        xtx_tr = (tot_xtx - f_xtx[f]) if has_tr else tot_xtx
+        mu = xs_tr / n_tr
+        sd = np.maximum(np.sqrt(np.maximum(0.0, xsq_tr / n_tr - mu * mu)), 1e-4)
+        inv_sd = 1.0 / sd
+        yv_tr = v_new[tr]
+        ym_tr = float(yv_tr.mean())
+        xty_tr = x_ctx[tr].T @ yv_tr
+        cov_x = xtx_tr - n_tr * np.outer(mu, mu)
+        a_mat = cov_x * np.outer(inv_sd, inv_sd) + eye_pen
+        b_vec = (xty_tr - xs_tr * ym_tr) * inv_sd
+        w_r = np.linalg.solve(a_mat, b_vec)
+        e_ctx[va] = ((x_ctx[va] - mu) * inv_sd) @ w_r + ym_tr
 
     delta = v_new - e_ctx
     centering = {
@@ -225,48 +263,44 @@ def _fit_oof_setter_deltas(
         if (~has_snap).any():
             assert abs(centering["no_coord"]) < 0.35, f"Setter no-coord OOF drift too high: {centering}"
 
-    ev_even = (r_idxs & 1) == 0
-    se_d: dict[str, float] = defaultdict(float)
-    so_d: dict[str, float] = defaultdict(float)
-    ne_d: Counter[str] = Counter()
-    no_d: Counter[str] = Counter()
-    for i in range(n):
-        if ev_even[i]:
-            se_d[keys[i]] += float(delta[i]); ne_d[keys[i]] += 1
-        else:
-            so_d[keys[i]] += float(delta[i]); no_d[keys[i]] += 1
-    sh_ev = _sh_from_maps(
-        {k: se_d[k] / ne_d[k] for k in ne_d}, ne_d,
-        {k: so_d[k] / no_d[k] for k in no_d}, no_d, 15,
-    )
+    # Vectorized split-half correlations (event-parity and session-parity)
+    if isinstance(keys, np.ndarray) and np.issubdtype(keys.dtype, np.integer):
+        pid_arr = keys.astype(np.int32, copy=False)
+        n_p = int(n_players) if n_players is not None else (int(pid_arr.max()) + 1)
+    else:
+        u_keys = sorted(set(keys))
+        k2i = {k: i for i, k in enumerate(u_keys)}
+        pid_arr = np.fromiter((k2i[k] for k in keys), dtype=np.int32, count=n)
+        n_p = len(u_keys)
 
-    p_s: dict[str, set[int]] = defaultdict(set)
-    for k, si in zip(keys, sess_ids.tolist()):
-        p_s[k].add(si)
-    p_sp = {k: {si: idx & 1 for idx, si in enumerate(sorted(ss))} for k, ss in p_s.items()}
-    sse_d: dict[str, float] = defaultdict(float)
-    sso_d: dict[str, float] = defaultdict(float)
-    nse_d: Counter[str] = Counter()
-    nso_d: Counter[str] = Counter()
-    for i, si in enumerate(sess_ids.tolist()):
-        k = keys[i]
-        if p_sp[k][si] == 0:
-            sse_d[k] += float(delta[i]); nse_d[k] += 1
-        else:
-            sso_d[k] += float(delta[i]); nso_d[k] += 1
-    sh_ses = _sh_from_maps(
-        {k: sse_d[k] / nse_d[k] for k in nse_d}, nse_d,
-        {k: sso_d[k] / nso_d[k] for k in nso_d}, nso_d, 15,
-    )
+    def _sh_vec(even_m: np.ndarray, min_each: int = 15) -> tuple[float, float, int] | None:
+        ce = np.bincount(pid_arr[even_m], minlength=n_p)
+        co = np.bincount(pid_arr[~even_m], minlength=n_p)
+        ks = np.flatnonzero((ce >= min_each) & (co >= min_each))
+        if ks.size < 3:
+            return None
+        se = np.bincount(pid_arr[even_m], weights=delta[even_m], minlength=n_p)
+        so = np.bincount(pid_arr[~even_m], weights=delta[~even_m], minlength=n_p)
+        a = se[ks] / ce[ks]; b = so[ks] / co[ks]
+        if a.std() < 1e-12 or b.std() < 1e-12:
+            return None
+        r = float(np.corrcoef(a, b)[0, 1])
+        sb = 2.0 * r / (1.0 + r) if r > -1.0 else 0.0
+        return round(r, 3), round(sb, 3), int(ks.size)
+
+    sh_ev = _sh_vec((r_idxs & 1) == 0, 15)
+    n_sess = int(sess_ids.max()) + 1 if n else 1
+    ps_key = pid_arr.astype(np.int64) * n_sess + sess_ids
+    uniq_ps = pa.unique_sorted(ps_key)
+    u_pid = (uniq_ps // n_sess).astype(np.int32)
+    first_of_p = np.searchsorted(u_pid, u_pid, side="left")
+    u_ses_even = ((np.arange(uniq_ps.size) - first_of_p) & 1) == 0
+    ses_even = u_ses_even[np.searchsorted(uniq_ps, ps_key)]
+    sh_ses = _sh_vec(ses_even, 15)
 
     return {
-        "v_new": v_new,
-        "e_ctx": e_ctx,
-        "delta": delta,
-        "has_snap": has_snap,
-        "centering": centering,
-        "sh_ev": sh_ev,
-        "sh_ses": sh_ses,
+        "v_new": v_new, "e_ctx": e_ctx, "delta": delta, "has_snap": has_snap,
+        "centering": centering, "sh_ev": sh_ev, "sh_ses": sh_ses,
     }
 
 
@@ -278,62 +312,77 @@ def compute_setter_deltas_packed(
 ) -> dict[str, Any]:
     """Compute threat-aware OOF contact setter deltas for packed setter indices ``idx_s``."""
     idx_s = np.asarray(idx_s, dtype=np.int64)
-    n = idx_s.size
+    n = int(idx_s.size)
     if n == 0:
         return _fit_oof_setter_deltas(
-            [], [], np.empty(0), np.empty((0, 0)), np.empty(0, dtype=np.int32),
-            np.empty(0, dtype=bool), [], np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0), np.empty((0, 0)),
+            np.empty(0, dtype=np.int32), np.empty(0, dtype=bool), np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
         )
-    r_has_snap = np.array([bool(r.get("_snaps") and r.get("_slot_map")) for r in p.rallies], dtype=bool)
-    sg_names = pa.SG_NAMES
-    kinds = p.kinds
-    grades: list[str] = []
-    phases: list[str] = []
-    keys: list[str] = []
-    rows: list[list[float]] = []
-    has_snap = np.zeros(n, dtype=bool)
-    y_won = np.empty(n, dtype=np.float64)
-    folds = np.empty(n, dtype=np.int32)
-    r_idxs = np.empty(n, dtype=np.int32)
-    sess_ids = np.empty(n, dtype=np.int32)
+    r_has_snap = np.fromiter((bool(r.get("_snaps") and r.get("_slot_map")) for r in p.rallies), dtype=bool, count=p.n_r)
+    ri = p.c_rally[idx_s].astype(np.int32)
+    pos = p.c_pos[idx_s]
+    side = p.c_side[idx_s]
+    sg_ids = p.c_sg[idx_s].astype(np.int32)
+    nc = p.c_net_cross[idx_s]
+    ph_ids = np.where(nc <= 1, 0, np.where(nc == 2, 1, np.where(nc == 3, 2, 3))).astype(np.int32)
+    is_vbr = p.r_is_vbr[ri]
+    is_5v5 = p.r_is_5v5[ri]
+    has_snap = r_has_snap[ri]
 
-    for j, ci in enumerate(idx_s.tolist()):
-        ri = int(p.c_rally[ci])
-        pos = int(p.c_pos[ci])
-        side = int(p.c_side[ci])
-        sg = sg_names[int(p.c_sg[ci])]
-        ph = rally_phase(int(p.c_net_cross[ci]))
-        is_vbr = bool(p.r_is_vbr[ri])
-        is_5v5 = bool(p.r_is_5v5[ri])
-        hs = bool(r_has_snap[ri])
-        prev_same = (pos > 0) and (int(p.c_prev_side[ci]) == side)
-        pk_id = int(p.c_prev_kind[ci]) if pos > 0 else -1
-        pk_raw = kinds[pk_id] if pk_id >= 0 else "none"
-        prev_pow = float(p.c_prev_pow[ci]) if pos > 0 else 0.0
-        if not math.isfinite(prev_pow):
-            prev_pow = 0.0
-        if pos > 1 and int(p.c_side[ci - 2]) != side:
-            tk_id = int(p.c_kind[ci - 2])
-            t_kind = kinds[tk_id] if tk_id >= 0 else "none"
-            t_pow = float(p.c_pow[ci - 2])
-            if not math.isfinite(t_pow):
-                t_pow = 0.0
-            t_flt = bool(p.c_is_flt[ci - 2])
-        else:
-            t_kind, t_pow, t_flt = "none", 0.0, False
-        grades.append(sg)
-        phases.append(ph)
-        keys.append(p.pid_keys[int(p.c_pid[ci])])
-        rows.append(_ctx_row(prev_same, is_5v5, t_kind, t_pow, t_flt, pk_raw, prev_pow, is_vbr, hs, ph))
-        has_snap[j] = hs
-        y_won[j] = float(p.c_won[ci])
-        folds[j] = int(c_fold[ci])
-        r_idxs[j] = ri
-        sess_ids[j] = int(p.r_sess[ri])
+    has_p1 = pos > 0
+    prev_same = has_p1 & (p.c_prev_side[idx_s] == side)
+    pk_id = np.where(has_p1, p.c_prev_kind[idx_s], -1)
+    prev_pow = np.where(has_p1, p.c_prev_pow[idx_s], 0.0)
+    prev_pow = np.where(np.isfinite(prev_pow), prev_pow, 0.0)
+
+    k2i = p.kind_to_id
+    shank_id = k2i.get("shank", -1)
+    carom_id = k2i.get("carom", -1)
+    clean_ids = [k2i[k] for k in _CLEAN_PASS_KINDS if k in k2i]
+    clean_k_mask = np.zeros(len(p.kinds) + 1, dtype=bool)
+    for cid in clean_ids:
+        clean_k_mask[cid] = True
+    pk_is_shank = pk_id == shank_id
+    pk_is_carom = pk_id == carom_id
+    pk_is_clean = (pk_id >= 0) & clean_k_mask[np.maximum(pk_id, 0)]
+
+    has_p2 = (pos > 1) & (p.c_side[np.maximum(idx_s - 2, 0)] != side)
+    ci2 = np.maximum(idx_s - 2, 0)
+    tk_raw = np.where(has_p2, p.c_kind[ci2], -1)
+    t_pow = np.where(has_p2, p.c_pow[ci2], 0.0)
+    t_pow = np.where(np.isfinite(t_pow), t_pow, 0.0)
+    t_flt = has_p2 & p.c_is_flt[ci2]
+
+    none_ti = len(THREAT_KINDS) - 1
+    kind_to_ti = np.full(len(p.kinds), none_ti, dtype=np.int32)
+    for ki, kn in enumerate(p.kinds):
+        kind_to_ti[ki] = _THREAT_MAP.get(kn, none_ti)
+    ti_arr = np.where(tk_raw >= 0, kind_to_ti[np.maximum(tk_raw, 0)], none_ti)
+
+    n_ph = len(PHASES)
+    n_tk = len(THREAT_KINDS)
+    x_ctx = np.zeros((n, 12 + n_ph + n_tk), dtype=np.float64)
+    x_ctx[:, 0] = prev_same
+    x_ctx[:, 1] = is_5v5
+    x_ctx[:, 2] = t_pow
+    x_ctx[:, 3] = t_pow * t_pow
+    x_ctx[:, 4] = t_flt
+    x_ctx[:, 5] = pk_is_shank
+    x_ctx[:, 6] = pk_is_carom
+    x_ctx[:, 7] = pk_is_clean
+    x_ctx[:, 8] = np.where(is_vbr, 0.2, prev_pow)
+    x_ctx[:, 9] = is_vbr
+    x_ctx[:, 10] = has_snap
+    x_ctx[:, 11] = is_vbr & pk_is_shank
+    rows_n = np.arange(n, dtype=np.int32)
+    x_ctx[rows_n, 12 + ph_ids] = 1.0
+    x_ctx[rows_n, 12 + n_ph + ti_arr] = 1.0
 
     return _fit_oof_setter_deltas(
-        grades, phases, y_won, np.asarray(rows, dtype=np.float64), folds, has_snap,
-        keys, r_idxs, sess_ids, check_invariants=check_invariants,
+        sg_ids, ph_ids, p.c_won[idx_s].astype(np.float64), x_ctx, c_fold[idx_s].astype(np.int32),
+        has_snap, p.c_pid[idx_s].astype(np.int32), ri, p.r_sess[ri].astype(np.int32),
+        check_invariants=check_invariants, n_players=p.n_pid,
     )
 
 

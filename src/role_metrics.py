@@ -787,25 +787,24 @@ def compute_role_metrics(
         )
         spk_arch_buf.pack(); set_arch_buf.pack()
 
-    spk_up = ag.compute_spiker_upgrade(
-        rallies, sess_fold, desig_setters, desig_spikers,
-        packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants,
-    )
-    spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(
-        spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff,
-        packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta,
-    )
-
     if packed is not None:
-        _lib_ex = ThreadPoolExecutor(max_workers=1)
-        _lib_fut = _lib_ex.submit(
-            lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
-            rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas,
-            packed=packed, role_code=role_code, role_delta=role_delta,
-        )
-    set_arch = am.fit_archetype(set_arch_buf, "setter")
-    set_arch_rel = am.split_half_reliability(set_arch_buf, "setter")
-    hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
+        lib_role_code, lib_role_delta = np.zeros_like(role_code), np.zeros_like(role_delta)
+        with ThreadPoolExecutor(max_workers=2) as _rm_ex:
+            _spk_fut = _rm_ex.submit(ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants)
+            _lib_fut = _rm_ex.submit(lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta)
+            set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
+            hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
+            spk_up, lib_eng = _spk_fut.result(), _lib_fut.result()
+        spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta)
+        lib_m = lib_role_code != 0  # Preserve exact overwrite precedence: setter -> spiker -> libero.
+        if lib_m.any():
+            role_code[lib_m], role_delta[lib_m] = lib_role_code[lib_m], lib_role_delta[lib_m]
+    else:
+        spk_up = ag.compute_spiker_upgrade(rallies, sess_fold, desig_setters, desig_spikers, packed=None, idx_k=idx_k_packed, check_invariants=check_invariants)
+        spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=None, idx_k_packed=idx_k_packed, role_delta=role_delta)
+        set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
+        hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
+        lib_eng = lm.compute_libero_engine(rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=None, role_code=role_code, role_delta=role_delta)
     # Express Setter ANOVA EB directly in win-prob pts/100 without affine rescaling to m=40.
     set_arch["ratings"] = {k: 100.0 * v for k, v in set_arch["ratings"].items()}
     set_arch["se"] = {k: 100.0 * v for k, v in set_arch["se"].items()}
@@ -813,16 +812,6 @@ def compute_role_metrics(
         "ratings": spk_up["c3_ratings"], "se": spk_up["c3_se"], "lambdas": spk_up["c3_lam"],
         "clusters": {k: -1 for k in spk_up["c3_ratings"]}, "k": 1,
     }
-
-    if packed is not None:
-        lib_eng = _lib_fut.result()
-        _lib_ex.shutdown(wait=True)
-    else:
-        lib_eng = lm.compute_libero_engine(
-            rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
-            rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv,
-            setter_grade, rally_role_deltas, packed=packed, role_code=role_code, role_delta=role_delta,
-        )
     lib_eng_players = lib_eng["players"]
     lib_eng_meta = lib_eng["meta"]
     lib_eng_rel = lib_eng["rel"]

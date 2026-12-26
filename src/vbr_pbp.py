@@ -73,6 +73,11 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def _num(val, default: float = 0.0) -> float:
+    t = type(val)
+    if t is float:
+        return val
+    if t is int:
+        return float(val)
     try:
         return float(val)
     except (TypeError, ValueError):
@@ -113,26 +118,31 @@ def _burst_vz(burst: dict) -> float | None:
 def normalize_events(events: list[dict]) -> list[dict]:
     """Keep only PBP-relevant events, in original array order, with `d` as a dict."""
     out: list[dict] = []
+    append = out.append
+    pbp_kinds = PBP_EVENT_KINDS
+    round_hu = _round_half_up
+    num = _num
     for ev in events:
-        if not isinstance(ev, dict):
+        if type(ev) is not dict and not isinstance(ev, dict):
             continue
         kind = ev.get("k")
-        if kind not in PBP_EVENT_KINDS:
+        if kind not in pbp_kinds:
             continue
         raw_t = ev.get("t")
-        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
+        rt = type(raw_t)
+        if rt is float or rt is int:
             if 0.0 < raw_t < 1e9:
                 scaled = raw_t * 10000.0
                 n = int(scaled + 0.5)
-                t = n / 10000.0 if -0.499999 < scaled - n < 0.499999 else _round_half_up(raw_t, 4)
+                t = n / 10000.0 if -0.499999 < scaled - n < 0.499999 else round_hu(raw_t, 4)
             elif raw_t == 0.0:
-                t = float(raw_t)
+                t = 0.0
             else:
-                t = _round_half_up(raw_t, 4)
+                t = round_hu(raw_t, 4)
         else:
-            t = _round_half_up(_num(raw_t, 0.0), 4)
+            t = round_hu(num(raw_t, 0.0), 4)
         d = ev.get("d")
-        out.append({"t": t, "k": kind, "d": d if isinstance(d, dict) else {}})
+        append({"t": t, "k": kind, "d": d if (type(d) is dict or isinstance(d, dict)) else {}})
     return out
 
 
@@ -150,74 +160,126 @@ def _near_context(ctx: list[dict], t: float) -> list[dict]:
     window), trimming past an earlier `burst` or `block_*` + `fx_impact` keeps
     prior bounces from polluting this contact's `fx_impact` / `bigspike` flags.
     """
-    near = [x for x in ctx if abs(x["t"] - t) <= NEAR_WINDOW_S]
-    burst_idxs = [i for i, x in enumerate(near) if x["k"] == "burst"]
-    if len(burst_idxs) >= 2:
-        near = near[burst_idxs[-2] + 1 :]
-    last_blk = max(
-        (i for i, x in enumerate(near) if x["k"] == "sfx" and x["d"].get("n") in _BLOCK_SFX),
-        default=-1,
-    )
-    if last_blk >= 0:
-        last_hit = max(
-            (i for i, x in enumerate(near) if x["k"] == "sfx" and x["d"].get("n") in _CONTACT_HIT_SFX),
-            default=-1,
-        )
-        if last_hit > last_blk and any(x["k"] == "fx_impact" for x in near[last_blk:last_hit]):
-            near = near[last_hit:]
+    lo = t - NEAR_WINDOW_S
+    hi = t + NEAR_WINDOW_S
+    near: list[dict] = []
+    b_prev = b_last = -1
+    for x in ctx:
+        xt = x["t"]
+        if lo <= xt <= hi:
+            if x["k"] == "burst":
+                b_prev = b_last
+                b_last = len(near)
+            near.append(x)
+    if b_prev >= 0:
+        near = near[b_prev + 1 :]
+    last_blk = -1
+    last_hit = -1
+    blk_sfx = _BLOCK_SFX
+    hit_sfx = _CONTACT_HIT_SFX
+    for i, x in enumerate(near):
+        if x["k"] == "sfx":
+            sn = x["d"].get("n")
+            if sn in blk_sfx:
+                last_blk = i
+            elif sn in hit_sfx:
+                last_hit = i
+    if last_blk >= 0 and last_hit > last_blk:
+        for i in range(last_blk, last_hit):
+            if near[i]["k"] == "fx_impact":
+                return near[last_hit:]
     return near
 
 
 def _ctx_flags(near: list[dict]) -> dict:
-    sfxs = {x["d"].get("n") for x in near if x["k"] == "sfx" and x["d"].get("n") in SFX_ALLOW}
-    flags = {
-        "sfxs": sfxs,
-        "has_big": any(x["k"] == "bigspike" for x in near),
-        "has_fxi": any(x["k"] == "fx_impact" for x in near),
-        "has_cb": any(x["k"] == "combo_burst" for x in near),
-        "has_shk": any(x["k"] == "shock" for x in near),
-        "bs_val": 0.0,
-        "vy": DEFAULT_VY,
-        "vz": None,
-        "p": None,
-        "d": None,
-        "tier": None,
-        "hv": None,
-        "spike_db": None,
-        "has_spike_sfx": "spike" in sfxs,
-        "has_block_break": False,
-        "block_break_slot": -1,
-    }
+    sfxs: set[str] = set()
+    has_big = has_fxi = has_cb = has_shk = False
+    bs_val = 0.0
+    vy = DEFAULT_VY
+    vz = None
+    pos_p = None
+    dir_d = None
+    tier = None
+    hv = None
+    spike_db = None
+    has_block_break = False
+    block_break_slot = -1
+    sfx_allow = SFX_ALLOW
+    num = _num
     for x in near:
-        if x["k"] == "burst":
-            bd = x["d"]
-            flags["bs_val"] = _burst_power(x)
-            flags["vy"] = _burst_vy(x)
-            flags["vz"] = _burst_vz(x)
-            bp = bd.get("p")
-            bvec = bd.get("d")
+        k = x["k"]
+        xd = x["d"]
+        if k == "sfx":
+            sn = xd.get("n")
+            if sn in sfx_allow:
+                sfxs.add(sn)
+                if sn == "spike" and "db" in xd:
+                    spike_db = num(xd["db"], 0.0)
+        elif k == "burst":
+            bs_val = num(xd.get("s"), 0.0)
+            if "vy" in xd:
+                vy = num(xd["vy"], DEFAULT_VY)
+            else:
+                bvec = xd.get("d")
+                vy = num(bvec[1], DEFAULT_VY) if isinstance(bvec, (list, tuple)) and len(bvec) > 1 else DEFAULT_VY
+            if "vz" in xd:
+                vz = num(xd["vz"], 0.0)
+            else:
+                bvec = xd.get("d")
+                vz = num(bvec[2], 0.0) if isinstance(bvec, (list, tuple)) and len(bvec) > 2 else None
+            bp = xd.get("p")
             if isinstance(bp, (list, tuple)) and len(bp) == 3:
-                flags["p"] = [round(_num(bp[0]), 4), round(_num(bp[1]), 4), round(_num(bp[2]), 4)]
+                pos_p = [round(num(bp[0]), 4), round(num(bp[1]), 4), round(num(bp[2]), 4)]
+            bvec = xd.get("d")
             if isinstance(bvec, (list, tuple)) and len(bvec) == 3:
-                flags["d"] = [round(_num(bvec[0]), 4), round(_num(bvec[1]), 4), round(_num(bvec[2]), 4)]
-        elif x["k"] in ("bigspike", "combo_burst") and isinstance(x["d"].get("t"), int) and not isinstance(x["d"].get("t"), bool):
-            flags["tier"] = int(x["d"]["t"])
-        elif x["k"] == "fx_impact":
-            if isinstance(x["d"].get("hv"), bool):
-                flags["hv"] = x["d"]["hv"]
-            if flags["p"] is None and isinstance(x["d"].get("p"), (list, tuple)) and len(x["d"]["p"]) == 3:
-                xp = x["d"]["p"]
-                flags["p"] = [round(_num(xp[0]), 4), round(_num(xp[1]), 4), round(_num(xp[2]), 4)]
-            if flags["d"] is None and isinstance(x["d"].get("a"), (list, tuple)) and len(x["d"]["a"]) == 3:
-                xa = x["d"]["a"]
-                flags["d"] = [round(_num(xa[0]), 4), round(_num(xa[1]), 4), round(_num(xa[2]), 4)]
-        elif x["k"] == "sfx" and x["d"].get("n") == "spike" and "db" in x["d"]:
-            flags["spike_db"] = _num(x["d"].get("db"), 0.0)
-        elif x["k"] == "float":
-            if x["d"].get("t") == "block broken!":
-                flags["has_block_break"] = True
-                flags["block_break_slot"] = int(_num(x["d"].get("s", -1), -1))
-    return flags
+                dir_d = [round(num(bvec[0]), 4), round(num(bvec[1]), 4), round(num(bvec[2]), 4)]
+        elif k == "fx_impact":
+            has_fxi = True
+            hv_raw = xd.get("hv")
+            if type(hv_raw) is bool:
+                hv = hv_raw
+            if pos_p is None:
+                xp = xd.get("p")
+                if isinstance(xp, (list, tuple)) and len(xp) == 3:
+                    pos_p = [round(num(xp[0]), 4), round(num(xp[1]), 4), round(num(xp[2]), 4)]
+            if dir_d is None:
+                xa = xd.get("a")
+                if isinstance(xa, (list, tuple)) and len(xa) == 3:
+                    dir_d = [round(num(xa[0]), 4), round(num(xa[1]), 4), round(num(xa[2]), 4)]
+        elif k == "bigspike":
+            has_big = True
+            tv = xd.get("t")
+            if type(tv) is int:
+                tier = tv
+        elif k == "combo_burst":
+            has_cb = True
+            tv = xd.get("t")
+            if type(tv) is int:
+                tier = tv
+        elif k == "shock":
+            has_shk = True
+        elif k == "float":
+            if xd.get("t") == "block broken!":
+                has_block_break = True
+                block_break_slot = int(num(xd.get("s", -1), -1))
+    return {
+        "sfxs": sfxs,
+        "has_big": has_big,
+        "has_fxi": has_fxi,
+        "has_cb": has_cb,
+        "has_shk": has_shk,
+        "bs_val": bs_val,
+        "vy": vy,
+        "vz": vz,
+        "p": pos_p,
+        "d": dir_d,
+        "tier": tier,
+        "hv": hv,
+        "spike_db": spike_db,
+        "has_spike_sfx": "spike" in sfxs,
+        "has_block_break": has_block_break,
+        "block_break_slot": block_break_slot,
+    }
 
 
 def _is_float_serve(flags: dict) -> bool:

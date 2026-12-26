@@ -332,15 +332,30 @@ def _swap_dir(staged_dir: pathlib.Path, target_dir: pathlib.Path, backup_dir: pa
 
 
 def _copy_if_distinct(src: pathlib.Path, dst: pathlib.Path) -> None:
-    if src.is_file() and src.resolve() != dst.resolve():
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+    if not src.is_file():
+        return
+    if dst.is_file():
+        if src.resolve() == dst.resolve():
+            return
+        s_st, d_st = src.stat(), dst.stat()
+        if s_st.st_size == d_st.st_size and s_st.st_mtime_ns == d_st.st_mtime_ns:
+            return
+    elif src.resolve() == dst.resolve():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
 
 
 def _write_bucket(path: pathlib.Path, payload: dict[str, Any]) -> int:
-    txt = _dump_compact_json(payload)
-    path.write_text(txt, encoding="utf-8")
-    return len(txt.encode("utf-8"))
+    raw = _dump_compact_json(payload).encode("utf-8")
+    path.write_bytes(raw)
+    return len(raw)
+
+
+def _write_text_bytes(path: pathlib.Path, text: str) -> int:
+    raw = text.encode("utf-8")
+    path.write_bytes(raw)
+    return len(raw)
 
 
 def _parse_changelog_md(text: str) -> list[dict[str, Any]]:
@@ -387,19 +402,32 @@ def _load_changelog(root_dir: pathlib.Path) -> list[dict[str, Any]]:
     return _parse_changelog_md(path.read_text(encoding="utf-8"))
 
 
+def _static_asset_pairs(
+    root_dir: pathlib.Path,
+    out_dir: pathlib.Path,
+    favicon_path: pathlib.Path | None,
+) -> list[tuple[pathlib.Path, pathlib.Path]]:
+    pairs: list[tuple[pathlib.Path, pathlib.Path]] = []
+    if favicon_path is not None:
+        pairs.append((favicon_path, out_dir / "favicon.svg"))
+    for name in STATIC_ROOT_ASSETS:
+        if favicon_path is not None and name == "favicon.svg":
+            continue
+        pairs.append((root_dir / name, out_dir / name))
+    pairs.append((
+        root_dir / "scripts" / "collect_just_volleyball_data.bat",
+        out_dir / "collect_just_volleyball_data.bat",
+    ))
+    return pairs
+
+
 def _copy_static_assets(
     root_dir: pathlib.Path,
     out_dir: pathlib.Path,
     favicon_path: pathlib.Path | None,
 ) -> None:
-    if favicon_path is not None:
-        _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
-    for name in STATIC_ROOT_ASSETS:
-        _copy_if_distinct(root_dir / name, out_dir / name)
-    _copy_if_distinct(
-        root_dir / "scripts" / "collect_just_volleyball_data.bat",
-        out_dir / "collect_just_volleyball_data.bat",
-    )
+    for src, dst in _static_asset_pairs(root_dir, out_dir, favicon_path):
+        _copy_if_distinct(src, dst)
 
 
 def export_site(
@@ -424,12 +452,12 @@ def export_site(
     out_dir = out_path.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     css_text = _concat_web_files(web_dir, CSS_FILES)
-    js_modules_text = _concat_web_files(web_dir, JS_FILES)
 
     root_dir = favicon_path.parent if favicon_path is not None else web_dir.parent
     changelog = _load_changelog(root_dir)
 
     if not split:
+        js_modules_text = _concat_web_files(web_dir, JS_FILES)
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
         for asset in ("CHANGELOG.md", "changelog-demo.webp", *RANK_BADGE_ASSETS):
@@ -459,11 +487,11 @@ def export_site(
             data_ver="",
         )
         tmp_html = out_dir / f".{out_path.name}.tmp"
-        tmp_html.write_text(out_html, encoding="utf-8")
+        html_bytes = _write_text_bytes(tmp_html, out_html)
         tmp_html.replace(out_path)
         return {
             "split": False,
-            "html_bytes": len(out_html.encode("utf-8")),
+            "html_bytes": html_bytes,
             "summary_bytes": 0,
             "matches_index_bytes": 0,
             "player_buckets_bytes": 0,
@@ -566,15 +594,10 @@ def export_site(
         stage_matches.mkdir(parents=True)
         stage_assets.mkdir(parents=True)
 
-        summary_text = _dump_compact_json(summary)
-        (stage_data / "summary.json").write_text(summary_text, encoding="utf-8")
-        summary_bytes = len(summary_text.encode("utf-8"))
-
-        matches_index_text = _dump_compact_json({"matches": matches})
-        (stage_data / "matches_index.json").write_text(matches_index_text, encoding="utf-8")
-        matches_index_bytes = len(matches_index_text.encode("utf-8"))
-
-        bucket_tasks: list[tuple[pathlib.Path, dict[str, Any]]] = []
+        bucket_tasks: list[tuple[pathlib.Path, dict[str, Any]]] = [
+            (stage_data / "summary.json", summary),
+            (stage_data / "matches_index.json", {"matches": matches}),
+        ]
         for k, b_obj in enumerate(p_buckets):
             bucket_tasks.append((stage_players / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
         for k, b_obj in enumerate(m_buckets):
@@ -582,20 +605,33 @@ def export_site(
         if pbp_hist:
             pbp_hist_items = {str(pi): h for pi, h in pbp_hist.items()}
             bucket_tasks.append((stage_players / "pbp.json", {"ver": data_ver, "items": pbp_hist_items}))
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(bucket_tasks)))) as b_ex:
-            bucket_sizes = list(b_ex.map(lambda it: _write_bucket(it[0], it[1]), bucket_tasks))
-        player_buckets_bytes = sum(bucket_sizes[: len(p_buckets)])
-        match_buckets_bytes = sum(bucket_sizes[len(p_buckets):])
-
-        (stage_assets / css_filename).write_text(css_text, encoding="utf-8")
-        (stage_assets / app_filename).write_text(app_js_text, encoding="utf-8")
-        (stage_assets / upload_filename).write_text(upload_js_text, encoding="utf-8")
-        assets_bytes = sum(len(s.encode("utf-8")) for s in (css_text, app_js_text, upload_js_text))
 
         stage_html = tmp_root / out_path.name
-        stage_html.write_text(out_html, encoding="utf-8")
+        text_tasks: list[tuple[pathlib.Path, str]] = [
+            (stage_assets / css_filename, css_text),
+            (stage_assets / app_filename, app_js_text),
+            (stage_assets / upload_filename, upload_js_text),
+            (stage_html, out_html),
+        ]
+        static_pairs = _static_asset_pairs(root_dir, out_dir, favicon_path)
+        # Ensure parent dirs for static assets exist before parallel copy.
+        for _, dst in static_pairs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
 
-        _copy_static_assets(root_dir, out_dir, favicon_path)
+        with ThreadPoolExecutor(max_workers=8) as b_ex:
+            copy_futs = [b_ex.submit(_copy_if_distinct, s, d) for s, d in static_pairs]
+            text_futs = [b_ex.submit(_write_text_bytes, p, t) for p, t in text_tasks]
+            bucket_sizes = list(b_ex.map(lambda it: _write_bucket(it[0], it[1]), bucket_tasks))
+            text_sizes = [f.result() for f in text_futs]
+            for cf in copy_futs:
+                cf.result()
+
+        summary_bytes = bucket_sizes[0]
+        matches_index_bytes = bucket_sizes[1]
+        player_buckets_bytes = sum(bucket_sizes[2 : 2 + len(p_buckets)])
+        match_buckets_bytes = sum(bucket_sizes[2 + len(p_buckets) :])
+        assets_bytes = sum(text_sizes[:3])
+        html_bytes = text_sizes[3]
 
         _swap_dir(stage_data, out_dir / "data", tmp_root / "_old_data")
         _swap_dir(stage_assets, out_dir / "assets", tmp_root / "_old_assets")
@@ -605,7 +641,7 @@ def export_site(
 
     return {
         "split": True,
-        "html_bytes": len(out_html.encode("utf-8")),
+        "html_bytes": html_bytes,
         "summary_bytes": summary_bytes,
         "matches_index_bytes": matches_index_bytes,
         "player_buckets_bytes": player_buckets_bytes,

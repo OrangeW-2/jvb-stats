@@ -497,9 +497,50 @@ def scale_to_reference(
 
 
 def hitter_adj_ridge_split_half(
-    att_pairs: list[tuple[int, str, str, tuple[Any, ...], float]], alpha: float = 30.0
+    att_pairs: Any, alpha: float = 30.0
 ) -> tuple[float, float, int] | None:
     """Legacy rejected setter-hitter Ridge reliability row."""
+    if isinstance(att_pairs, tuple) and len(att_pairs) == 6:
+        r_idx, set_pid, hit_pid, ctx_code, epa_arr, pid_keys = att_pairs
+        if r_idx.size < 40:
+            return None
+        even_m = (r_idx & 1) == 0
+        odd_m = ~even_m
+        if int(even_m.sum()) < 20 or int(odd_m.sum()) < 20:
+            return None
+        n_pid = len(pid_keys)
+        ce = np.bincount(set_pid[even_m], minlength=n_pid)
+        co = np.bincount(set_pid[odd_m], minlength=n_pid)
+        ks = np.flatnonzero((ce >= 15) & (co >= 15))
+        if ks.size < 3:
+            return None
+
+        def _fit_mask(m: np.ndarray) -> np.ndarray:
+            sp = set_pid[m]; hp = hit_pid[m]; cc = ctx_code[m]; y = epa_arr[m] * 100.0
+            n_sub = int(sp.size)
+            us, s_inv = np.unique(sp, return_inverse=True)
+            uh, h_inv = np.unique(hp, return_inverse=True)
+            uc, c_inv = np.unique(cc, return_inverse=True)
+            ns, nh, nc = us.size, uh.size, uc.size
+            n_cols = ns + nh + nc
+            rows = np.repeat(np.arange(n_sub, dtype=np.int32), 3)
+            cols = np.empty(3 * n_sub, dtype=np.int32)
+            cols[0::3] = s_inv; cols[1::3] = ns + h_inv; cols[2::3] = ns + nh + c_inv
+            x = fast_ml.SparseMat(n_sub, n_cols, rows, cols, np.ones(3 * n_sub, dtype=np.float64))
+            g, xty, ysum = fast_ml.build_sparse_gram(x, y)
+            coef, _ = fast_ml.ridge_solve_sparse_gram(g, xty, ysum, alpha, fit_intercept=True, tol=1e-10)
+            out = np.zeros(n_pid, dtype=np.float64)
+            out[us] = coef[:ns]
+            return out
+
+        a = _fit_mask(even_m)[ks]
+        b = _fit_mask(odd_m)[ks]
+        if np.std(a) < 1e-12 or np.std(b) < 1e-12:
+            return None
+        r = float(np.corrcoef(a, b)[0, 1])
+        sb = 2.0 * r / (1.0 + r) if r > -1.0 else 0.0
+        return round(r, 3), round(sb, 3), int(ks.size)
+
     def fit_half(sub: list[tuple[int, str, str, tuple[Any, ...], float]]) -> dict[str, float]:
         setters = sorted({e[1] for e in sub})
         hitters = sorted({e[2] for e in sub})
@@ -519,7 +560,8 @@ def hitter_adj_ridge_split_half(
             cols[b + 2] = ci[e[3]]
             y[row] = e[4] * 100.0
         x = fast_ml.SparseMat(n_sub, n_cols, rows, cols, np.ones(3 * n_sub, dtype=np.float64))
-        coef, _ = fast_ml.ridge_solve_sparse(x, y, alpha, fit_intercept=True, tol=1e-10)
+        g, xty, ysum = fast_ml.build_sparse_gram(x, y)
+        coef, _ = fast_ml.ridge_solve_sparse_gram(g, xty, ysum, alpha, fit_intercept=True, tol=1e-10)
         return {s: float(coef[si[s]]) for s in setters}
 
     even_ev = [e for e in att_pairs if e[0] % 2 == 0]

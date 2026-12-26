@@ -17,92 +17,49 @@ class SparseMat:
     """Compact row-padded sparse matrix supporting fast matvec, slicing, and Gram."""
 
     __slots__ = (
-        "n_rows",
-        "n_sparse",
-        "n_cols",
-        "rows",
-        "cols",
-        "vals",
-        "col2d",
-        "val2d",
-        "extra_col",
-        "has_extra",
-        "shape",
+        "n_rows", "n_sparse", "n_cols", "rows", "cols", "vals",
+        "col2d", "val2d", "extra_col", "has_extra", "shape",
     )
 
     def __init__(
-        self,
-        n_rows: int,
-        n_sparse: int,
-        rows: np.ndarray,
-        cols: np.ndarray,
-        vals: np.ndarray,
-        extra_col: np.ndarray | None = None,
-        col2d: np.ndarray | None = None,
-        val2d: np.ndarray | None = None,
+        self, n_rows: int, n_sparse: int, rows: np.ndarray, cols: np.ndarray, vals: np.ndarray,
+        extra_col: np.ndarray | None = None, col2d: np.ndarray | None = None, val2d: np.ndarray | None = None,
     ) -> None:
-        self.n_rows = int(n_rows)
-        self.n_sparse = int(n_sparse)
+        self.n_rows = int(n_rows); self.n_sparse = int(n_sparse)
         self.rows = np.asarray(rows, dtype=np.int32)
         self.cols = np.asarray(cols, dtype=np.int32)
         self.vals = np.asarray(vals, dtype=np.float64)
         if extra_col is not None:
-            self.extra_col = np.asarray(extra_col, dtype=np.float64)
-            self.has_extra = True
-            self.n_cols = self.n_sparse + 1
+            self.extra_col = np.asarray(extra_col, dtype=np.float64); self.has_extra = True; self.n_cols = self.n_sparse + 1
         else:
-            self.extra_col = None
-            self.has_extra = False
-            self.n_cols = self.n_sparse
+            self.extra_col = None; self.has_extra = False; self.n_cols = self.n_sparse
         self.shape = (self.n_rows, self.n_cols)
 
         if col2d is not None and val2d is not None:
-            self.col2d = col2d
-            self.val2d = val2d
+            self.col2d = col2d; self.val2d = val2d
         elif self.n_rows > 0 and self.rows.size > 0:
             counts = np.bincount(self.rows, minlength=self.n_rows)
             kmax = int(counts.max()) if counts.size else 0
             c2 = np.full((self.n_rows, kmax), self.n_sparse, dtype=np.int32)
             v2 = np.zeros((self.n_rows, kmax), dtype=np.float64)
             if kmax > 0:
-                starts = np.empty(self.n_rows, dtype=np.int64)
-                starts[0] = 0
+                starts = np.empty(self.n_rows, dtype=np.int64); starts[0] = 0
                 if self.n_rows > 1:
                     np.cumsum(counts[:-1], out=starts[1:])
                 offsets = np.arange(self.rows.size, dtype=np.int64) - np.repeat(starts, counts)
-                c2[self.rows, offsets] = self.cols
-                v2[self.rows, offsets] = self.vals
-            self.col2d = c2
-            self.val2d = v2
+                c2[self.rows, offsets] = self.cols; v2[self.rows, offsets] = self.vals
+            self.col2d = c2; self.val2d = v2
         else:
             self.col2d = np.zeros((self.n_rows, 0), dtype=np.int32)
             self.val2d = np.zeros((self.n_rows, 0), dtype=np.float64)
 
     def with_extra(self, extra_col: np.ndarray) -> "SparseMat":
         """Return a view of this matrix with an appended dense final column."""
-        return SparseMat(
-            self.n_rows,
-            self.n_sparse,
-            self.rows,
-            self.cols,
-            self.vals,
-            extra_col=extra_col,
-            col2d=self.col2d,
-            val2d=self.val2d,
-        )
+        return SparseMat(self.n_rows, self.n_sparse, self.rows, self.cols, self.vals, extra_col=extra_col, col2d=self.col2d, val2d=self.val2d)
 
     def without_extra(self) -> "SparseMat":
         """Return a view of the sparse columns without any dense tail column."""
-        return SparseMat(
-            self.n_rows,
-            self.n_sparse,
-            self.rows,
-            self.cols,
-            self.vals,
-            extra_col=None,
-            col2d=self.col2d,
-            val2d=self.val2d,
-        )
+        return SparseMat(self.n_rows, self.n_sparse, self.rows, self.cols, self.vals, extra_col=None, col2d=self.col2d, val2d=self.val2d)
 
     def subset_rows(self, indices: np.ndarray) -> "SparseMat":
         """Slice rows by integer index array, preserving 2D padded layout."""
@@ -116,16 +73,7 @@ class SparseMat:
         mapped = rmap[self.rows]
         keep = mapped >= 0
         ex = self.extra_col[idx] if self.has_extra and self.extra_col is not None else None
-        return SparseMat(
-            m,
-            self.n_sparse,
-            mapped[keep],
-            self.cols[keep],
-            self.vals[keep],
-            extra_col=ex,
-            col2d=self.col2d[idx],
-            val2d=self.val2d[idx],
-        )
+        return SparseMat(m, self.n_sparse, mapped[keep], self.cols[keep], self.vals[keep], extra_col=ex, col2d=self.col2d[idx], val2d=self.val2d[idx])
 
     def matvec(self, v: np.ndarray) -> np.ndarray:
         """Compute X @ v as float64 vector of length n_rows."""
@@ -219,14 +167,130 @@ class SparseMat:
         return gram
 
 
-def _pcg_solve(
-    matvec_a,
-    inv_d: np.ndarray,
-    rhs: np.ndarray,
-    w_init: np.ndarray | None = None,
-    stop_sq: float = 1e-20,
-    max_iter: int = 200,
-) -> np.ndarray:
+class SparseGram:
+    """Symmetric upper-triangle COO Gram matrix X.T @ X for fast sparse-Gram PCG."""
+
+    __slots__ = ("n_cols", "gr", "gc", "gv", "diag", "x_sum", "n_obs")
+
+    def __init__(self, n_cols: int, gr: np.ndarray, gc: np.ndarray, gv: np.ndarray, diag: np.ndarray, x_sum: np.ndarray, n_obs: int) -> None:
+        self.n_cols = int(n_cols); self.gr = gr; self.gc = gc; self.gv = gv
+        self.diag = diag; self.x_sum = x_sum; self.n_obs = int(n_obs)
+
+
+def build_sparse_gram(x_mat: SparseMat, y: np.ndarray | None = None):
+    """Build exact SparseGram G = X.T @ X (and optional X.T @ y, sum(y)) using pure NumPy."""
+    if x_mat.has_extra:
+        raise ValueError("build_sparse_gram does not support extra dense tail column")
+    n_s = x_mat.n_sparse
+    if x_mat.cols.size:
+        diag = np.bincount(x_mat.cols, weights=x_mat.vals * x_mat.vals, minlength=n_s)
+        x_sum = np.bincount(x_mat.cols, weights=x_mat.vals, minlength=n_s)
+    else:
+        diag = np.zeros(n_s, dtype=np.float64); x_sum = np.zeros(n_s, dtype=np.float64)
+    kmax = x_mat.col2d.shape[1]
+    if kmax >= 2 and x_mat.n_rows > 0:
+        ia, ib = np.triu_indices(kmax, k=1)
+        v12 = x_mat.val2d[:, ia] * x_mat.val2d[:, ib]
+        valid = v12 != 0.0
+        if valid.any():
+            a = x_mat.col2d[:, ia][valid]; b = x_mat.col2d[:, ib][valid]; v = v12[valid]
+            lo = np.minimum(a, b); hi = np.maximum(a, b)
+            eq = lo == hi
+            if eq.any():
+                diag += np.bincount(lo[eq], weights=2.0 * v[eq], minlength=n_s)
+                neq = ~eq; lo, hi, v = lo[neq], hi[neq], v[neq]
+            if lo.size:
+                key = lo.astype(np.int64) * n_s + hi
+                order = np.argsort(key)
+                sk = key[order]; sv = v[order]
+                bounds = np.flatnonzero(np.diff(sk)) + 1
+                starts = np.concatenate(([0], bounds)) if bounds.size else np.zeros(1, dtype=np.int64)
+                uk = sk[starts]; uv = np.add.reduceat(sv, starts)
+                nz = uv != 0.0
+                gr = (uk[nz] // n_s).astype(np.int32); gc = (uk[nz] % n_s).astype(np.int32); gv = uv[nz]
+            else:
+                gr = gc = np.empty(0, dtype=np.int32); gv = np.empty(0, dtype=np.float64)
+        else:
+            gr = gc = np.empty(0, dtype=np.int32); gv = np.empty(0, dtype=np.float64)
+    else:
+        gr = gc = np.empty(0, dtype=np.int32); gv = np.empty(0, dtype=np.float64)
+    sg = SparseGram(n_s, gr, gc, gv, diag, x_sum, x_mat.n_rows)
+    if y is None:
+        return sg
+    y_arr = np.asarray(y, dtype=np.float64)
+    return sg, x_mat.rmatvec(y_arr), float(y_arr.sum())
+
+
+def merge_sparse_grams(grams: list[SparseGram]) -> SparseGram:
+    """Sum a non-empty list of compatible SparseGram objects into one exact SparseGram."""
+    n_c = grams[0].n_cols
+    diag = np.zeros(n_c, dtype=np.float64); x_sum = np.zeros(n_c, dtype=np.float64); n_obs = 0
+    gr_p, gc_p, gv_p = [], [], []
+    for g in grams:
+        diag += g.diag; x_sum += g.x_sum; n_obs += g.n_obs
+        if g.gr.size:
+            gr_p.append(g.gr); gc_p.append(g.gc); gv_p.append(g.gv)
+    if not gr_p:
+        return SparseGram(n_c, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64), diag, x_sum, n_obs)
+    gr_a = np.concatenate(gr_p); gc_a = np.concatenate(gc_p); gv_a = np.concatenate(gv_p)
+    key = gr_a.astype(np.int64) * n_c + gc_a
+    order = np.argsort(key)
+    sk = key[order]; sv = gv_a[order]
+    bounds = np.flatnonzero(np.diff(sk)) + 1
+    starts = np.concatenate(([0], bounds)) if bounds.size else np.zeros(1, dtype=np.int64)
+    uk = sk[starts]; uv = np.add.reduceat(sv, starts)
+    nz = uv != 0.0
+    return SparseGram(n_c, (uk[nz] // n_c).astype(np.int32), (uk[nz] % n_c).astype(np.int32), uv[nz], diag, x_sum, n_obs)
+
+
+def ridge_solve_sparse_gram(
+    gram: SparseGram, xty: np.ndarray, y_sum: float, pen: float | np.ndarray,
+    fit_intercept: bool = True, w_init: np.ndarray | None = None, tol: float = 1e-7, max_iter: int = 250,
+    sub: SparseGram | None = None, sub_xty: np.ndarray | None = None, sub_ysum: float = 0.0,
+) -> tuple[np.ndarray, float]:
+    """Solve L2 Ridge on SparseGram (or difference `gram - sub`) via Jacobi-PCG."""
+    n_cols = gram.n_cols
+    if sub is None:
+        n_obs = gram.n_obs; x_sum = gram.x_sum; diag = gram.diag; xty_e = xty; ys_e = y_sum
+        sgr = sgc = sgv = None
+    else:
+        n_obs = gram.n_obs - sub.n_obs; x_sum = gram.x_sum - sub.x_sum; diag = gram.diag - sub.diag
+        xty_e = xty - sub_xty; ys_e = y_sum - sub_ysum
+        sgr, sgc, sgv = sub.gr, sub.gc, sub.gv
+    if n_obs <= 0 or n_cols == 0:
+        return np.zeros(n_cols, dtype=np.float64), 0.0
+    y_mean = (ys_e / n_obs) if fit_intercept else 0.0
+    mu = (x_sum / n_obs) if fit_intercept else None
+    rhs = (xty_e - x_sum * y_mean) if fit_intercept else xty_e
+    rhs_norm = float(np.dot(rhs, rhs))
+    if rhs_norm <= 1e-30:
+        return np.zeros(n_cols, dtype=np.float64), y_mean
+    dp = diag + pen
+    inv_d = 1.0 / np.maximum(dp - (n_obs * (mu * mu) if mu is not None else 0.0), 1e-12)
+    gr, gc, gv = gram.gr, gram.gc, gram.gv
+    has_g = gr.size > 0
+    has_s = sgr is not None and sgr.size > 0
+
+    def _mv(p: np.ndarray) -> np.ndarray:
+        out = dp * p
+        if has_g:
+            out += np.bincount(gr, weights=gv * p[gc], minlength=n_cols)
+            out += np.bincount(gc, weights=gv * p[gr], minlength=n_cols)
+        if has_s:
+            out -= np.bincount(sgr, weights=sgv * p[sgc], minlength=n_cols)
+            out -= np.bincount(sgc, weights=sgv * p[sgr], minlength=n_cols)
+        if mu is not None:
+            out -= (n_obs * float(np.dot(mu, p))) * mu
+        return out
+
+    w = _pcg_solve(_mv, inv_d, rhs, w_init=w_init, stop_sq=(tol * tol) * rhs_norm, max_iter=max_iter)
+    if not np.all(np.isfinite(w)):
+        raise ValueError("Non-finite coefficients produced by ridge_solve_sparse_gram")
+    inter = y_mean - float(np.dot(mu, w)) if mu is not None else 0.0
+    return w, inter
+
+
+def _pcg_solve(matvec_a, inv_d: np.ndarray, rhs: np.ndarray, w_init: np.ndarray | None = None, stop_sq: float = 1e-20, max_iter: int = 200) -> np.ndarray:
     """Minimize 0.5 w^T A w - rhs^T w for SPD linear operator matvec_a via Jacobi-PCG."""
     n_cols = int(rhs.shape[0])
     w = np.zeros(n_cols, dtype=np.float64) if w_init is None else np.asarray(w_init, dtype=np.float64).copy()
@@ -253,15 +317,7 @@ def _pcg_solve(
     return w
 
 
-def ridge_solve_sparse(
-    x_mat: SparseMat,
-    y: np.ndarray,
-    alpha: float,
-    fit_intercept: bool = True,
-    w_init: np.ndarray | None = None,
-    tol: float = 1e-10,
-    max_iter: int = 200,
-) -> tuple[np.ndarray, float]:
+def ridge_solve_sparse(x_mat: SparseMat, y: np.ndarray, alpha: float, fit_intercept: bool = True, w_init: np.ndarray | None = None, tol: float = 1e-10, max_iter: int = 200) -> tuple[np.ndarray, float]:
     """Solve L2-regularized least squares on SparseMat via Jacobi-PCG."""
     n_rows, n_cols = x_mat.shape
     y_arr = np.asarray(y, dtype=np.float64)
@@ -291,17 +347,7 @@ def ridge_solve_sparse(
     return w, inter
 
 
-def ridge_solve_gram(
-    gram: np.ndarray,
-    x_sum: np.ndarray,
-    n_obs: int,
-    rhs: np.ndarray,
-    alpha: float,
-    fit_intercept: bool = True,
-    y_mean: float = 0.0,
-    tol: float = 1e-10,
-    max_iter: int = 200,
-) -> tuple[np.ndarray, float]:
+def ridge_solve_gram(gram: np.ndarray, x_sum: np.ndarray, n_obs: int, rhs: np.ndarray, alpha: float, fit_intercept: bool = True, y_mean: float = 0.0, tol: float = 1e-10, max_iter: int = 200) -> tuple[np.ndarray, float]:
     """Solve L2 Ridge on precomputed Gram matrix X.T @ X via BLAS Jacobi-PCG."""
     n_cols = int(gram.shape[0])
     if n_obs <= 0 or n_cols == 0:
@@ -326,15 +372,7 @@ def ridge_solve_gram(
     return w, inter
 
 
-def ridge_from_gram(
-    xtx: np.ndarray,
-    xty: np.ndarray,
-    x_sum: np.ndarray,
-    y_sum: float,
-    n_obs: int,
-    alpha: float,
-    fit_intercept: bool = True,
-) -> tuple[np.ndarray, float]:
+def ridge_from_gram(xtx: np.ndarray, xty: np.ndarray, x_sum: np.ndarray, y_sum: float, n_obs: int, alpha: float, fit_intercept: bool = True) -> tuple[np.ndarray, float]:
     """Solve dense Ridge directly from sufficient Gram statistics."""
     n_cols = int(xty.shape[0])
     if n_obs <= 0 or n_cols == 0:
@@ -354,12 +392,7 @@ def ridge_from_gram(
     return w, 0.0
 
 
-def ridge_solve_dense(
-    x: np.ndarray,
-    y: np.ndarray,
-    alpha: float,
-    fit_intercept: bool = True,
-) -> tuple[np.ndarray, float]:
+def ridge_solve_dense(x: np.ndarray, y: np.ndarray, alpha: float, fit_intercept: bool = True) -> tuple[np.ndarray, float]:
     """Solve dense L2-regularized least squares via Cholesky/LU normal equations."""
     x_arr = np.asarray(x, dtype=np.float64)
     y_arr = np.asarray(y, dtype=np.float64)
@@ -369,16 +402,7 @@ def ridge_solve_dense(
     return ridge_from_gram(xtx, xty, x_arr.sum(axis=0), float(y_arr.sum()), n_obs, alpha, fit_intercept=fit_intercept)
 
 
-def logistic_l2_dense(
-    x: np.ndarray,
-    y: np.ndarray,
-    lam: float,
-    fit_intercept: bool = True,
-    w_init: np.ndarray | None = None,
-    tol: float = 1e-7,
-    max_iter: int = 25,
-    chunk_size: int = 4096,
-) -> tuple[np.ndarray, float]:
+def logistic_l2_dense(x: np.ndarray, y: np.ndarray, lam: float, fit_intercept: bool = True, w_init: np.ndarray | None = None, tol: float = 1e-7, max_iter: int = 25, chunk_size: int = 4096) -> tuple[np.ndarray, float]:
     """Solve dense L2 logistic regression via chunked damped Newton-IRLS."""
     x_arr = np.asarray(x, dtype=np.float64)
     y_arr = np.asarray(y, dtype=np.float64)
@@ -440,15 +464,7 @@ def logistic_l2_dense(
     return w, 0.0
 
 
-def logistic_l2_sparse(
-    x_mat: SparseMat,
-    y: np.ndarray,
-    lam: float,
-    w_init: np.ndarray | None = None,
-    tol: float = 1e-3,
-    max_iter: int = 50,
-    m_hist: int = 8,
-) -> np.ndarray:
+def logistic_l2_sparse(x_mat: SparseMat, y: np.ndarray, lam: float, w_init: np.ndarray | None = None, tol: float = 1e-3, max_iter: int = 50, m_hist: int = 8) -> np.ndarray:
     """Solve un-intercepted L2 sparse logistic regression via Jacobi-preconditioned L-BFGS."""
     n_rows, n_cols = x_mat.shape
     y_arr = np.asarray(y, dtype=np.float64)
@@ -523,15 +539,7 @@ def logistic_l2_sparse(
     return w
 
 
-def logistic_l2_gram(
-    x_mat: SparseMat,
-    gram: np.ndarray,
-    y: np.ndarray,
-    lam: float = 0.5,
-    w_init: np.ndarray | None = None,
-    tol: float = 5e-3,
-    max_iter: int = 10,
-) -> np.ndarray:
+def logistic_l2_gram(x_mat: SparseMat, gram: np.ndarray, y: np.ndarray, lam: float = 0.5, w_init: np.ndarray | None = None, tol: float = 5e-3, max_iter: int = 10) -> np.ndarray:
     """Solve un-intercepted L2 sparse logistic regression via Bohning MM + Gram PCG."""
     n_rows, n_cols = x_mat.shape
     y_arr = np.asarray(y, dtype=np.float64)
@@ -842,45 +850,50 @@ def vec_power_bins(
     return pb
 
 
+def prep_markov_kinds(c_fold: np.ndarray, c_kind: np.ndarray, c_is_flt: np.ndarray, c_pow: np.ndarray, c_is_last: np.ndarray, n_k: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Pre-sort non-terminal non-float powers per kind once so fold cutoffs skip np.partition."""
+    nt_nf = (~c_is_last) & (~c_is_flt)
+    if not nt_nf.any():
+        return [(np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int32)) for _ in range(n_k)]
+    ks = c_kind[nt_nf]; ps = c_pow[nt_nf]; fs = c_fold[nt_nf]
+    order = np.lexsort((ps, ks))
+    ks_s = ks[order]; ps_s = ps[order]; fs_s = fs[order]
+    starts = np.searchsorted(ks_s, np.arange(n_k, dtype=ks_s.dtype))
+    ends = np.searchsorted(ks_s, np.arange(1, n_k + 1, dtype=ks_s.dtype))
+    return [(ps_s[int(s):int(e)], fs_s[int(s):int(e)]) for s, e in zip(starts, ends)]
+
+
 def eval_markov_fold(
-    c_fold: np.ndarray,
-    c_kind: np.ndarray,
-    c_t: np.ndarray,
-    c_is_flt: np.ndarray,
-    c_pow: np.ndarray,
-    c_is_last: np.ndarray,
-    c_won: np.ndarray,
-    c_is_first: np.ndarray,
-    c_same_prev: np.ndarray,
-    r_fold: np.ndarray,
-    r_first_won: np.ndarray,
-    n_k: int,
-    fold: int,
-    eval_mask: np.ndarray,
-    m_hier: tuple[float, float, float] = (5.0, 20.0, 40.0),
+    c_fold: np.ndarray, c_kind: np.ndarray, c_t: np.ndarray, c_is_flt: np.ndarray, c_pow: np.ndarray,
+    c_is_last: np.ndarray, c_won: np.ndarray, c_is_first: np.ndarray, c_same_prev: np.ndarray,
+    r_fold: np.ndarray, r_first_won: np.ndarray, n_k: int, fold: int, eval_mask: np.ndarray,
+    m_hier: tuple[float, float, float] = (5.0, 20.0, 40.0), kind_cache: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> np.ndarray:
     """Fit leave-one-fold-out Markov state values and evaluate EPA on eval_mask."""
     tr_r = r_fold != fold
     sub_f = fold if bool(tr_r.any()) else -1
     nt_tr = ~c_is_last if sub_f < 0 else ((~c_is_last) & (c_fold != sub_f))
 
-    pow_tr = c_pow[nt_tr]
     k_tr = c_kind[nt_tr]
-    flt_tr = c_is_flt[nt_tr]
     won_tr = c_won[nt_tr]
-    nonflt_tr = ~flt_tr
     cuts: list[tuple[float, float] | None] = []
-    for ki in range(n_k):
-        vals = pow_tr[(k_tr == ki) & nonflt_tr]
-        if vals.size < 30:
-            cuts.append(None)
-        else:
-            part = np.partition(vals, (vals.size // 3, (2 * vals.size) // 3))
-            cuts.append((float(part[vals.size // 3]), float(part[(2 * vals.size) // 3])))
+    if kind_cache is not None:
+        for ki in range(n_k):
+            kp, kf = kind_cache[ki]
+            vals = kp if sub_f < 0 else kp[kf != sub_f]
+            cuts.append(None if vals.size < 30 else (float(vals[vals.size // 3]), float(vals[(2 * vals.size) // 3])))
+    else:
+        pow_tr = c_pow[nt_tr]; nonflt_tr = ~c_is_flt[nt_tr]
+        for ki in range(n_k):
+            vals = pow_tr[(k_tr == ki) & nonflt_tr]
+            if vals.size < 30:
+                cuts.append(None)
+            else:
+                part = np.partition(vals, (vals.size // 3, (2 * vals.size) // 3))
+                cuts.append((float(part[vals.size // 3]), float(part[(2 * vals.size) // 3])))
 
     has_q, eq_q, q33, q67 = make_bin_arrays(cuts, n_k)
-    pb_all = vec_power_bins(c_kind, c_is_flt, c_pow, has_q, eq_q, q33, q67)
-    pb_tr = pb_all[nt_tr]
+    pb_tr = vec_power_bins(k_tr, c_is_flt[nt_tr], c_pow[nt_tr], has_q, eq_q, q33, q67)
 
     m1, m2, m3 = m_hier
     ck_n = np.bincount(k_tr, minlength=n_k).astype(np.float64)
@@ -897,17 +910,18 @@ def eval_markov_fold(
     cst_w = np.bincount(st_tr, weights=won_tr, minlength=n_k * 24)
     val_lut = ((cst_w + m3 * np.repeat(vkt, 6)) / (cst_n + m3)).reshape(n_k, 4, 6)
 
-    if sub_f < 0:
-        sn = int(r_first_won.size)
-        sw = float(r_first_won.sum())
-    else:
-        sn = int(tr_r.sum())
-        sw = float(r_first_won[tr_r].sum())
+    sn = int(r_first_won.size) if sub_f < 0 else int(tr_r.sum())
+    sw = float(r_first_won.sum()) if sub_f < 0 else float(r_first_won[tr_r].sum())
     v_start = sw / sn if sn else 0.5
 
     ek = c_kind[eval_mask]
     elast = c_is_last[eval_mask]
-    pb_ev = pb_all[eval_mask]
+    if sub_f >= 0 and np.array_equal(eval_mask, c_fold != sub_f):
+        pb_ev = np.empty(ek.size, dtype=np.int32)
+        pb_ev[~elast] = pb_tr
+        pb_ev[elast] = 0
+    else:
+        pb_ev = vec_power_bins(ek, c_is_flt[eval_mask], c_pow[eval_mask], has_q, eq_q, q33, q67)
     va = val_lut[ek, c_t[eval_mask], pb_ev]
     va[elast] = c_won[eval_mask][elast]
     v_prev = np.empty_like(va)

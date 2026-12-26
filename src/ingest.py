@@ -7,14 +7,7 @@ assumptions.
 
 from __future__ import annotations
 
-import datetime as dt
-import gzip
-import json
-import math
-import os
-import pathlib
-import sys
-import zipfile
+import datetime as dt, gzip, json, math, os, pathlib, sys, zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +15,39 @@ from typing import Any
 import r2_sync
 import sanitize
 from vbr_reader import GodotVarReader, read_vbr_file_meta, read_vbr_file_meta_slots_events, read_vbr_meta_slots_events  # noqa: F401
+
+_ZIP_VBR_CACHE: dict[tuple[str, int, int], tuple[list[dict], bytes] | None] = {}
+
+
+def _load_zip_vbr_entries(zp: pathlib.Path, *, require_tokens: tuple[bytes, ...] | None = None) -> list[dict] | None:
+    st = zp.stat()
+    key = (os.path.abspath(zp), st.st_size, st.st_mtime_ns)
+    if key in _ZIP_VBR_CACHE:
+        hit = _ZIP_VBR_CACHE[key]
+        if hit is None or (require_tokens is not None and not any(tok in hit[1] for tok in require_tokens)):
+            return None
+        return hit[0]
+    with zipfile.ZipFile(zp, "r") as zf:
+        vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
+        if vbr_nm is None:
+            _ZIP_VBR_CACHE[key] = None
+            return None
+        raw_vbr = r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES)
+    if require_tokens is not None and not any(tok in raw_vbr for tok in require_tokens):
+        return None
+    entries = sanitize.loads_strict_json(raw_vbr)
+    if not isinstance(entries, list):
+        raise ValueError("replays/vbr_replays.json must be a list")
+    _ZIP_VBR_CACHE[key] = (entries, raw_vbr)
+    return entries
+
+
+def _parse_local_vbr_worker(args: tuple[pathlib.Path, bool]):
+    p, want_pbp = args
+    if want_pbp:
+        import vbr_pbp, vbr_reader
+        return vbr_reader.read_vbr_match_and_pbp(p, VBR_KEEP_EVENTS, vbr_pbp.PBP_EVENT_KINDS, vbr_pbp.SFX_ALLOW, vbr_pbp.PRESENCE_KINDS)
+    return (*read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS), None)
 
 CPU_KEY = "CPU::[CPU]"
 VBR_PRUNE_CHUNK_S = 120.0
@@ -53,25 +79,14 @@ class MatchRecord:
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
-    if name.endswith(" (CPU)"):
-        return name[: -len(" (CPU)")], True
-    return name, False
+    return (name[:-6], True) if name.endswith(" (CPU)") else (name, False)
 
 
 def _iter_profile_dicts(blob: dict) -> list[dict]:
-    out = []
-    for key in ("profiles", "recently_deleted"):
-        lst = blob.get(key)
-        if isinstance(lst, list):
-            out.extend(pr for pr in lst if isinstance(pr, dict))
-    return out
+    return [pr for key in ("profiles", "recently_deleted") if isinstance(blob.get(key), list) for pr in blob[key] if isinstance(pr, dict)]
 
 
-def discover_profile_blobs(
-    local_root: pathlib.Path | None,
-    submissions_dir: pathlib.Path | None,
-    include_local: bool = True,
-) -> list[tuple[str, dict]]:
+def discover_profile_blobs(local_root: pathlib.Path | None, submissions_dir: pathlib.Path | None, include_local: bool = True) -> list[tuple[str, dict]]:
     blobs: list[tuple[str, dict]] = []
     if include_local and local_root and (local_root / "data").exists():
         data_dir = local_root / "data"
@@ -82,21 +97,19 @@ def discover_profile_blobs(
         for p in cands:
             if p.exists():
                 try:
-                    doc = sanitize.loads_strict_json(p.read_text(encoding="utf-8"))
+                    doc = sanitize.loads_strict_json(p.read_bytes())
                     if not isinstance(doc, dict):
                         raise ValueError("Expected JSON object at profile root")
                     blobs.append((f"local:{p.name}", doc))
                 except Exception as exc:
                     print(f"WARN: Failed reading local profile {p}: {exc}", file=sys.stderr)
-
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
                 with zipfile.ZipFile(zp, "r") as zf:
                     for nm in r2_sync.iter_zip_profile_members(zf):
                         try:
-                            raw_prof = r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES)
-                            doc = sanitize.loads_strict_json(raw_prof)
+                            doc = sanitize.loads_strict_json(r2_sync.read_zip_member_limited(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES))
                             if not isinstance(doc, dict):
                                 raise ValueError("Expected JSON object at profile root")
                             blobs.append((f"{zp.name}:{nm}", doc))
@@ -156,17 +169,10 @@ def build_identity_maps(
     return sid_latest_name, sid_aliases, unambiguous_name_to_sid
 
 
-def resolve_player_key(
-    raw_name: str,
-    sid: str | None,
-    is_bot: bool,
-    sid_latest_name: dict[str, str],
-    name_to_sid: dict[str, str],
-) -> tuple[str, str]:
+def resolve_player_key(raw_name: str, sid: str | None, is_bot: bool, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]) -> tuple[str, str]:
     base_name, has_cpu_sfx = strip_cpu_suffix(raw_name.strip())
     if sid and sid != "0":
-        disp = sid_latest_name.get(sid, base_name or f"Player …{sid[-4:]}")
-        return f"SID::{sid}", disp
+        return f"SID::{sid}", sid_latest_name.get(sid, base_name or f"Player …{sid[-4:]}")
     if is_bot or (has_cpu_sfx and not sid):
         return CPU_KEY, "[CPU]"
     if base_name in name_to_sid:
@@ -175,20 +181,14 @@ def resolve_player_key(
     return f"NAME::{base_name}", base_name
 
 
-def _resolve_profile_player(
-    pl: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]
-) -> tuple[str, str, str]:
-    sid = str(pl.get("sid") or "").strip()
-    rname = str(pl.get("name", "")).strip()
+def _resolve_profile_player(pl: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]) -> tuple[str, str, str]:
+    sid, rname = str(pl.get("sid") or "").strip(), str(pl.get("name", "")).strip()
     is_bot = (not sid or sid == "0") and rname.endswith(" (CPU)")
     key, disp = resolve_player_key(rname, sid, is_bot, sid_latest_name, name_to_sid)
-    base_nm, _ = strip_cpu_suffix(rname)
-    return key, disp, base_nm
+    return key, disp, strip_cpu_suffix(rname)[0]
 
 
-def _raw_human_sides(
-    m: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]
-) -> tuple[frozenset[str], frozenset[str]]:
+def _raw_human_sides(m: dict, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
     a: set[str] = set()
     b: set[str] = set()
     players = m.get("players") or []
@@ -202,26 +202,6 @@ def _raw_human_sides(
         if key != CPU_KEY:
             (a if side == 1 else b).add(key)
     return frozenset(a), frozenset(b)
-
-
-def _same_online_profile_match(
-    m1: dict, s1: tuple[frozenset[str], frozenset[str]],
-    m2: dict, s2: tuple[frozenset[str], frozenset[str]],
-) -> bool:
-    if (
-        m1.get("mode") != m2.get("mode")
-        or m1.get("stage") != m2.get("stage")
-        or sanitize.strict_int(m1.get("home_sets", 0), field="home_sets") != sanitize.strict_int(m2.get("home_sets", 0), field="home_sets")
-        or sanitize.strict_int(m1.get("away_sets", 0), field="away_sets") != sanitize.strict_int(m2.get("away_sets", 0), field="away_sets")
-        or abs(sanitize.strict_float(m1.get("ts", 0), field="ts") - sanitize.strict_float(m2.get("ts", 0), field="ts")) > 60.0
-    ):
-        return False
-    a1, b1 = s1
-    a2, b2 = s2
-    if (a1 & b2) or (b1 & a2):
-        return False
-    min_shared = 1 if min(len(a1 | b1), len(a2 | b2)) <= 2 else 2
-    return len((a1 & a2) | (b1 & b2)) >= min_shared
 
 
 def _collect_raw_matches_by_token(
@@ -504,11 +484,20 @@ def match_from_vbr_parsed(
     if hs == aws or max(hs, aws) == 0:
         return None, "skipped_incomplete_or_tie"
 
-    pt_events = [
-        (sanitize.strict_float(e.get("t", 0.0), field="event.t"), e["d"])
-        for e in events
-        if isinstance(e, dict) and e.get("k") == "point" and isinstance(e.get("d"), dict)
-    ]
+    pt_events: list[tuple[float, dict]] = []
+    seat_events_raw: list[tuple[float, int, int, dict]] = []
+    for idx_ev, e in enumerate(events):
+        if type(e) is not dict and not isinstance(e, dict):
+            continue
+        ek = e.get("k")
+        if ek == "point":
+            ed = e.get("d")
+            if isinstance(ed, dict):
+                pt_events.append((sanitize.strict_float(e.get("t", 0.0), field="event.t"), ed))
+        elif ek == "seat":
+            ed = e.get("d")
+            if isinstance(ed, dict):
+                seat_events_raw.append((sanitize.strict_float(e.get("t", 0.0), field="seat.t"), 0 if bool(ed.get("bot", False)) else 1, idx_ev, ed))
     pts = [d for _, d in pt_events]
     tot = hs + aws
     set_points = sanitize.strict_int(meta.get("set_points") or 0, field="meta.set_points")
@@ -571,14 +560,7 @@ def match_from_vbr_parsed(
         for s in slots
         if isinstance(s, dict) and "side" in s
     ]
-    seat_events = sorted(
-        (
-            (sanitize.strict_float(e.get("t", 0.0), field="seat.t"), 0 if bool(e["d"].get("bot", False)) else 1, idx_ev, e["d"])
-            for idx_ev, e in enumerate(events)
-            if isinstance(e, dict) and e.get("k") == "seat" and isinstance(e.get("d"), dict)
-        ),
-        key=lambda x: (x[0], x[1], x[2]),
-    )
+    seat_events = sorted(seat_events_raw, key=lambda x: (x[0], x[1], x[2]))
     def slot_key(slot_d: dict[str, Any]) -> str:
         return resolve_player_key(slot_d["name"], None, False, sid_latest_name, name_to_sid)[0]
 
@@ -675,50 +657,62 @@ def load_vbr_matches(
                 print(f"WARN: Failed reading VBR cache {vbr_cache_path}: {exc}", file=sys.stderr)
                 cache = {}
         seen_names: set[str] = set()
-        for p in sorted((local_root / "replays").glob("*.vbr")):
+        want_pbp = parsed_pbp_out is not None
+        local_paths = sorted((local_root / "replays").glob("*.vbr"))
+        cached_rows: dict[str, tuple[float, dict, list, list]] = {}
+        cold_items: list[tuple[pathlib.Path, os.stat_result]] = []
+        for p in local_paths:
             stats["total_entries"] += 1
             seen_names.add(p.name)
             pst = p.stat()
             ent = cache.get(p.name)
             if ent and ent.get("size") == pst.st_size and ent.get("mtime_ns") == pst.st_mtime_ns:
-                meta, slots, events = ent["meta"], ent["slots"], ent["events"]
+                cached_rows[p.name] = (pst.st_mtime, ent["meta"], ent["slots"], ent["events"])
             else:
-                if parsed_pbp_out is not None:
-                    import vbr_pbp, vbr_reader
-                    meta, slots, events, pbp_evs = vbr_reader.read_vbr_match_and_pbp(p, VBR_KEEP_EVENTS, vbr_pbp.PBP_EVENT_KINDS, vbr_pbp.SFX_ALLOW, vbr_pbp.PRESENCE_KINDS)
+                cold_items.append((p, pst))
+        if cold_items:
+            dirty = True
+            work = [(p, want_pbp) for p, _ in cold_items]
+            if len(work) >= 4:
+                try:
+                    from concurrent.futures import ProcessPoolExecutor
+                    n_w = min(os.cpu_count() or 2, 8, len(work))
+                    with ProcessPoolExecutor(max_workers=n_w) as ex:
+                        cold_res = list(ex.map(_parse_local_vbr_worker, work))
+                except Exception:
+                    cold_res = [_parse_local_vbr_worker(w) for w in work]
+            else:
+                cold_res = [_parse_local_vbr_worker(w) for w in work]
+            for (p, pst), (meta, slots, events, pbp_evs) in zip(cold_items, cold_res):
+                if want_pbp and pbp_evs is not None:
                     parsed_pbp_out[p.name] = (pst.st_mtime, meta, slots, pbp_evs)
-                else:
-                    meta, slots, events = read_vbr_file_meta_slots_events(p, keep_event_kinds=VBR_KEEP_EVENTS)
                 cache[p.name] = {"size": pst.st_size, "mtime_ns": pst.st_mtime_ns, "meta": meta, "slots": slots, "events": events}
-                dirty = True
-            _add_vbr(p.name, pst.st_mtime, meta, slots, events)
+                cached_rows[p.name] = (pst.st_mtime, meta, slots, events)
+        for p in local_paths:
+            mt_ts, meta, slots, events = cached_rows[p.name]
+            _add_vbr(p.name, mt_ts, meta, slots, events)
         if any(k not in seen_names for k in cache):
             cache = {k: v for k, v in cache.items() if k in seen_names}
             dirty = True
         if dirty and vbr_cache_path is not None:
             vbr_cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = vbr_cache_path.with_suffix(".tmp")
-            tmp_path.write_bytes(gzip.compress(json.dumps({"files": cache}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
+            tmp_path.write_bytes(gzip.compress(json.dumps({"files": cache}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), compresslevel=1))
             tmp_path.replace(vbr_cache_path)
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
-                with zipfile.ZipFile(zp, "r") as zf:
-                    vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
-                    if vbr_nm is not None:
-                        raw_vbr = r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES)
-                        entries = sanitize.loads_strict_json(raw_vbr)
-                        if not isinstance(entries, list):
-                            raise ValueError("replays/vbr_replays.json must be a list")
-                        for item in entries:
-                            if not isinstance(item, dict):
-                                continue
-                            stats["total_entries"] += 1
-                            mt_ts = _parse_iso_utc_or_zero(item.get("mtime_utc", ""), zp.name)
-                            src_id = f"{zp.name}:{item.get('file', 'unknown.vbr')}"
-                            _add_vbr(src_id, mt_ts, item.get("meta") or {}, item.get("slots") or [], item.get("events") or [])
-                    else:
+                entries = _load_zip_vbr_entries(zp)
+                if entries is not None:
+                    for item in entries:
+                        if not isinstance(item, dict):
+                            continue
+                        stats["total_entries"] += 1
+                        mt_ts = _parse_iso_utc_or_zero(item.get("mtime_utc", ""), zp.name)
+                        _add_vbr(f"{zp.name}:{item.get('file', 'unknown.vbr')}", mt_ts, item.get("meta") or {}, item.get("slots") or [], item.get("events") or [])
+                else:
+                    with zipfile.ZipFile(zp, "r") as zf:
                         for nm in sorted(n for n in zf.namelist() if n.lower().endswith(".vbr") and not n.replace("\\", "/").endswith("/")):
                             stats["total_entries"] += 1
                             try:
@@ -745,8 +739,7 @@ def _hset(m: MatchRecord) -> frozenset[str]:
 
 
 def _team_wl(m: MatchRecord) -> tuple[frozenset[str], frozenset[str]]:
-    a = frozenset(p for p in m.team_a if p != CPU_KEY)
-    b = frozenset(p for p in m.team_b if p != CPU_KEY)
+    a, b = frozenset(p for p in m.team_a if p != CPU_KEY), frozenset(p for p in m.team_b if p != CPU_KEY)
     return (a, b) if m.winner == "A" else (b, a)
 
 
@@ -760,17 +753,11 @@ def _pair_diag(m1: MatchRecord, m2: MatchRecord, agree: int, conflict: int) -> s
     w1, l1 = _team_wl(m1)
     w2, l2 = _team_wl(m2)
     bad = sorted((w1 & l2) | (l1 & w2))
-    return (
-        f"agree={agree} conflict={conflict} dt={m1.ts - m2.ts:+.1f}s "
-        f"m1=({m1.sets_a}-{m1.sets_b} {m1.winner} rank={m1.vbr_rank}) "
-        f"m2=({m2.sets_a}-{m2.sets_b} {m2.winner} rank={m2.vbr_rank}) bad={bad}"
-    )
+    return f"agree={agree} conflict={conflict} dt={m1.ts - m2.ts:+.1f}s m1=({m1.sets_a}-{m1.sets_b} {m1.winner} rank={m1.vbr_rank}) m2=({m2.sets_a}-{m2.sets_b} {m2.winner} rank={m2.vbr_rank}) bad={bad}"
 
 
 def _same_match_meta(m1: MatchRecord, m2: MatchRecord) -> bool:
-    if sorted((m1.sets_a, m1.sets_b)) != sorted((m2.sets_a, m2.sets_b)):
-        return False
-    return not (m1.stage and m2.stage and m1.stage != m2.stage)
+    return sorted((m1.sets_a, m1.sets_b)) == sorted((m2.sets_a, m2.sets_b)) and not (m1.stage and m2.stage and m1.stage != m2.stage)
 
 
 def _same_seed_near(m1: MatchRecord, m2: MatchRecord, max_dt: float) -> bool:

@@ -132,6 +132,7 @@ def compute_pbp_and_rapm(
     else:
         s_fold_ids = np.zeros(n_r, dtype=np.int32)
     c_s_fold = s_fold_ids[c_rally]
+    s_kind_cache = fast_ml.prep_markov_kinds(c_s_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
     epas_raw_all = np.empty(n_c, dtype=np.float64)
     role_sum_f = np.zeros((n_folds, 6), dtype=np.float64)
     role_cnt_f = np.zeros((n_folds, 6), dtype=np.int64)
@@ -139,7 +140,7 @@ def compute_pbp_and_rapm(
         va_m = c_s_fold == fold
         ep_va = fast_ml.eval_markov_fold(
             c_s_fold, c_kind, c_t, c_is_flt, c_pow, c_is_last, c_won, c_is_first,
-            c_same_prev, s_fold_ids, r_first_won, n_k, fold, va_m,
+            c_same_prev, s_fold_ids, r_first_won, n_k, fold, va_m, kind_cache=s_kind_cache,
         )
         epas_raw_all[va_m] = ep_va
         hum_va = c_is_hum[va_m]
@@ -397,7 +398,18 @@ def compute_pbp_and_rapm(
     try:
         fold_g_futs = [pool.submit(_gram_stats, X_r, va_i, y_pm) for _, va_i in folds]
         even_g_fut = pool.submit(_gram_stats, X_r, r_even_idx, y_pm) if diagnostics else None
-        fut_split = pool.submit(fast_ml.ridge_solve_sparse, X_sp, s_y, SPLIT_RAPM_ALPHA, True, None, 1e-7)
+        if srv_idx:
+            if diagnostics:
+                srv_ev_i = np.flatnonzero(srv_even_m)
+                srv_od_i = np.flatnonzero(~srv_even_m)
+                fut_gspe = pool.submit(fast_ml.build_sparse_gram, X_sp.subset_rows(srv_ev_i), s_y[srv_ev_i])
+                fut_gspo = pool.submit(fast_ml.build_sparse_gram, X_sp.subset_rows(srv_od_i), s_y[srv_od_i])
+                fut_gspf = None
+            else:
+                fut_gspf = pool.submit(fast_ml.build_sparse_gram, X_sp, s_y)
+                fut_gspe = fut_gspo = None
+        else:
+            fut_gspe = fut_gspo = fut_gspf = None
 
         fold_stats = [f.result() for f in fold_g_futs]
         G_full = fold_stats[0][0].copy()
@@ -413,8 +425,18 @@ def compute_pbp_and_rapm(
             G_full, xsum_full, n_r, xty_full - xsum_full * ym_full, RAPM_ALPHA, True, y_mean=ym_full, tol=1e-10
         )
         w_rapm = rapm_coef[:n_p]
-        w_split, _ = fut_split.result()
-        w_srv_r, w_side_r = w_split[:n_p], w_split[n_p:]
+        if srv_idx:
+            if diagnostics and fut_gspe is not None and fut_gspo is not None:
+                g_spe, xty_spe, ys_spe = fut_gspe.result()
+                g_spo, xty_spo, ys_spo = fut_gspo.result()
+                g_spf = fast_ml.merge_sparse_grams([g_spe, g_spo])
+                xty_spf, ys_spf = xty_spe + xty_spo, ys_spe + ys_spo
+            else:
+                g_spf, xty_spf, ys_spf = fut_gspf.result()
+                g_spe = g_spo = xty_spe = xty_spo = ys_spe = ys_spo = None
+            fut_split = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spf, xty_spf, ys_spf, SPLIT_RAPM_ALPHA, fit_intercept=True, tol=1e-8)
+        else:
+            fut_split = g_spe = g_spo = xty_spe = xty_spo = ys_spe = ys_spo = None
 
         box_players = box_res["player_box"]
         cand_keys = set(qual_keys) | {k for k, d in box_players.items() if k != CPU_KEY and d["matches"] >= 3}
@@ -425,6 +447,7 @@ def compute_pbp_and_rapm(
         for f_idx, (_, va_i) in enumerate(folds):
             gkf_fold[va_i] = f_idx
         c_gkf_fold = gkf_fold[c_rally]
+        gkf_kind_cache = fast_ml.prep_markov_kinds(c_gkf_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
         roster_pair = pa.unique_sorted(
             np.concatenate([
                 pos_r.astype(np.int64) * n_pid + pos_pids,
@@ -473,7 +496,7 @@ def compute_pbp_and_rapm(
             tr_c = np.flatnonzero(tr_c_m)
             epa_sub = fast_ml.eval_markov_fold(
                 c_gkf_fold, c_kind, c_t, c_is_flt, c_pow, c_is_last, c_won, c_is_first,
-                c_same_prev, gkf_fold, r_first_won, n_k, f_idx, tr_c_m,
+                c_same_prev, gkf_fold, r_first_won, n_k, f_idx, tr_c_m, kind_cache=gkf_kind_cache,
             )
             pk_sub = c_pk[tr_c]
             pk_v = pk_sub >= 0
@@ -515,8 +538,11 @@ def compute_pbp_and_rapm(
             ym_ev, ym_od = (ysum_even / n_ev if n_ev else 0.0), (ysum_odd / n_od if n_od else 0.0)
             fut_wa = pool.submit(fast_ml.ridge_solve_gram, G_even, xsum_even, n_ev, xty_even - xsum_even * ym_ev, RAPM_ALPHA * 0.5, True, ym_ev, 1e-10)
             fut_wb = pool.submit(fast_ml.ridge_solve_gram, G_odd, xsum_odd, n_od, xty_odd - xsum_odd * ym_od, RAPM_ALPHA * 0.5, True, ym_od, 1e-10)
-            fut_wsa = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(srv_even_m)), s_y[srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
-            fut_wsb = pool.submit(fast_ml.ridge_solve_sparse, X_sp.subset_rows(np.flatnonzero(~srv_even_m)), s_y[~srv_even_m], SPLIT_RAPM_ALPHA * 0.5, True, w_split, 1e-7)
+            if srv_idx and g_spe is not None and g_spo is not None:
+                fut_wsa = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spe, xty_spe, ys_spe, SPLIT_RAPM_ALPHA * 0.5, fit_intercept=True, tol=1e-8)
+                fut_wsb = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spo, xty_spo, ys_spo, SPLIT_RAPM_ALPHA * 0.5, fit_intercept=True, tol=1e-8)
+            else:
+                fut_wsa = fut_wsb = None
         else:
             fut_wa = fut_wb = fut_wsa = fut_wsb = None
         fut_cal_e = pool.submit(fast_ml.logistic_l2_dense, np.column_stack([X_p.matvec(epa_shr_vec), srv_cov]), y_bin, 1e-6)
@@ -524,11 +550,13 @@ def compute_pbp_and_rapm(
         fold_futs = [pool.submit(_run_cv_fold, f_idx) for f_idx in range(n_folds)]
 
         rapm_se = fut_se.result()
-        if diagnostics and fut_wa is not None and fut_wb is not None and fut_wsa is not None and fut_wsb is not None:
+        w_split = fut_split.result()[0] if fut_split is not None else np.zeros(2 * n_p, dtype=np.float64)
+        w_srv_r, w_side_r = w_split[:n_p], w_split[n_p:]
+        if diagnostics and fut_wa is not None and fut_wb is not None:
             wa_r = fut_wa.result()[0][:n_p]
             wb_r = fut_wb.result()[0][:n_p]
-            wsa_r = fut_wsa.result()[0]
-            wsb_r = fut_wsb.result()[0]
+            wsa_r = fut_wsa.result()[0] if fut_wsa is not None else np.zeros(2 * n_p, dtype=np.float64)
+            wsb_r = fut_wsb.result()[0] if fut_wsb is not None else np.zeros(2 * n_p, dtype=np.float64)
         cal_e_w, _ = fut_cal_e.result()
         cal_r_w, _ = fut_cal_r.result()
         for ff in fold_futs:
@@ -618,7 +646,7 @@ def compute_pbp_and_rapm(
     repl_vpm = float(np.percentile(qual_vpms, 20)) if qual_vpms else -7.5
 
     rows_out = []
-    for pk in cand_keys:
+    for pk in sorted(cand_keys):
         pid = int(key_to_pid.get(pk, -1))
         if pid == p.cpu_pid:
             pid = -1
