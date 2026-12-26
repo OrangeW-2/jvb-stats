@@ -4,7 +4,7 @@ EPA, Rally RAPM, VPM, V-WAR) and build a standalone, player-agnostic HTML site.
 
 from __future__ import annotations
 
-import argparse, datetime as dt, json, math, operator, os, pathlib, re, shutil, sys
+import argparse, datetime as dt, gc, json, math, operator, os, pathlib, re, sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -88,15 +88,41 @@ def check_finite(obj, path: str = "root") -> None:
     while stack:
         cur = stack.pop()
         t = type(cur)
-        if t is float:
+        if t is list or t is tuple:
+            for item in cur:
+                ti = type(item)
+                if ti is float:
+                    if not isfinite(item):
+                        _check_finite_slow(obj, path)
+                        raise ValueError(f"Non-finite float at {path}: {item!r}")
+                elif ti is int or ti is str or item is None or ti is bool:
+                    continue
+                elif ti is list or ti is dict or ti is tuple:
+                    stack.append(item)
+                elif isinstance(item, (float, np_floating)):
+                    if not isfinite(float(item)):
+                        _check_finite_slow(obj, path)
+                        raise ValueError(f"Non-finite float at {path}: {item!r}")
+        elif t is dict:
+            for item in cur.values():
+                ti = type(item)
+                if ti is float:
+                    if not isfinite(item):
+                        _check_finite_slow(obj, path)
+                        raise ValueError(f"Non-finite float at {path}: {item!r}")
+                elif ti is int or ti is str or item is None or ti is bool:
+                    continue
+                elif ti is list or ti is dict or ti is tuple:
+                    stack.append(item)
+                elif isinstance(item, (float, np_floating)):
+                    if not isfinite(float(item)):
+                        _check_finite_slow(obj, path)
+                        raise ValueError(f"Non-finite float at {path}: {item!r}")
+        elif t is float:
             if not isfinite(cur):
                 _check_finite_slow(obj, path)
                 raise ValueError(f"Non-finite float at {path}: {cur!r}")
-        elif t is dict:
-            stack.extend(cur.values())
-        elif t is list or t is tuple:
-            stack.extend(cur)
-        elif t is int or t is str or t is bool or cur is None:
+        elif t is int or t is str or cur is None or t is bool:
             continue
         elif isinstance(cur, (float, np_floating)):
             if not isfinite(float(cur)):
@@ -232,11 +258,19 @@ def _pad_team(team: list[str], mode: str) -> list[str]:
 
 
 def _is_allowed_game(mode: str, team_a: list[str], team_b: list[str]) -> bool:
-    if mode not in ALLOWED_MODES:
+    n = 4 if mode == "4v4" else (5 if mode == "5v5" else 0)
+    if not n:
         return False
-    pa = _pad_team(team_a, mode)
-    pb = _pad_team(team_b, mode)
-    return pa.count(CPU_KEY) <= MAX_CPUS_PER_TEAM and pb.count(CPU_KEY) <= MAX_CPUS_PER_TEAM
+    return (
+        team_a.count(CPU_KEY) + max(0, n - len(team_a)) <= MAX_CPUS_PER_TEAM
+        and team_b.count(CPU_KEY) + max(0, n - len(team_b)) <= MAX_CPUS_PER_TEAM
+    )
+
+
+def _rally_sort_key(r: dict) -> tuple[float, str, int]:
+    rid = r["rally_id"]
+    idx = rid.rfind("#")
+    return (r["ts"], r["session"], int(rid[idx + 1 :]) if idx >= 0 else 0)
 
 
 def _contact_role_bucket(cs: list[dict], i: int) -> str:
@@ -261,7 +295,7 @@ _ROLE_B_IDX = {b: i for i, b in enumerate(_ROLE_BUCKETS)}
 
 def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict], presorted: bool = False, packed=None, keep_lists: bool = True, diagnostics: bool = True) -> dict:
     if not presorted:
-        rallies = sorted(rallies, key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
+        rallies = sorted(rallies, key=_rally_sort_key)
     if packed is None or packed.n_r != len(rallies):
         packed = pbp_arrays.pack_rallies(rallies)
     return pbp_model.compute_pbp_and_rapm(rallies, box_res, display_names, mmr_rows, packed, keep_lists=keep_lists, diagnostics=diagnostics)
@@ -277,14 +311,23 @@ def build_site(
     history_in: pathlib.Path | None = None,
     history_out: pathlib.Path | None = None,
 ) -> None:
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    sidecar_path = ROOT_DIR / "data" / "coord_sidecar.json.gz"
+    has_arch = pbp_archive_path is not None and pbp_archive_path.exists()
+    has_sidecar = sidecar_path.exists()
     arch_fut = None
-    arch_ex: ThreadPoolExecutor | None = None
-    if pbp_archive_path is not None and pbp_archive_path.exists():
-        arch_ex = ThreadPoolExecutor(max_workers=1)
-        arch_fut = arch_ex.submit(
-            lambda p=pbp_archive_path: r2_sync.read_gzip_bytes_limited(p.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES)
-        )
+    sc_fut = None
+    bg_ex = ThreadPoolExecutor(max_workers=2)
     try:
+        if has_arch:
+            arch_fut = bg_ex.submit(
+                lambda p=pbp_archive_path: r2_sync.read_gzip_bytes_limited(p.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES)
+            )
+        if has_sidecar:
+            sc_fut = bg_ex.submit(
+                lambda p=sidecar_path: r2_sync.read_gzip_bytes_limited(p.read_bytes(), r2_sync.MAX_CORPUS_GZIP_DECOMP_BYTES)
+            )
         blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
         sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
         raw_by_token = ing._collect_raw_matches_by_token(blobs, sid_latest, name_to_sid)
@@ -380,177 +423,195 @@ def build_site(
         ]
         box_res = compute_box_metrics(box_matches)
         pre_arch = arch_fut.result() if arch_fut is not None else None
-    finally:
-        if arch_ex is not None:
-            arch_ex.shutdown(wait=True)
 
-    pbp_data = ing.extract_pbp_rallies(
-        local_root, include_local, sid_latest, name_to_sid,
-        archive_path=pbp_archive_path, submissions_dir=submissions_dir,
-        preloaded_archive_bytes=pre_arch,
-        preparsed_vbr=preparsed_vbr,
-        prof_recs=prof_recs,
-        empty_cache_path=ROOT_DIR / ".cache" / "vbr_pbp_empty.json",
-    )
-    rallies = [
-        r for r in pbp_data["rallies"]
-        if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
-    ]
-    rallies.sort(key=lambda r: (r["ts"], r["session"], int(r["rally_id"].split("#")[-1]) if "#" in r["rally_id"] else 0))
-    sidecar_path = ROOT_DIR / "data" / "coord_sidecar.json.gz"
-    if sidecar_path.exists():
-        import vbr_spatial
-        sc_stats = vbr_spatial.attach_sidecar(rallies, vbr_spatial.load_sidecar(sidecar_path), sid_latest, name_to_sid)
-        if sc_stats["matched_rallies"]:
-            print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
-    resolved_names = {k for k, v in display_names.items() if v != _safe_display_name(k)}
-    for r in rallies:
-        for c in r.get("contacts") or []:
-            ck = c.get("key")
-            if not ck or ck in resolved_names:
-                continue
-            cn = str(c.get("name") or "").strip()
-            if cn and not _STEAMID_RE.fullmatch(cn):
-                display_names[ck] = cn
-                if cn != _safe_display_name(ck):
-                    resolved_names.add(ck)
-    has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
-    packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
-    _desig_ex = ThreadPoolExecutor(max_workers=1) if packed is not None else None
-    _desig_fut = _desig_ex.submit(role_fast.find_designated_sets, packed) if _desig_ex is not None else None
-
-    pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed, keep_lists=False) if has_pbp else {
-        "k_epa": 10.0, "w_epa": 0.25, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
-    }
-    if _desig_fut is not None:
-        _desig_fut.result()
-        _desig_ex.shutdown(wait=True)
-    def _pack_pbp_rows(rows: list[dict]) -> list[list]:
-        return [[
-            r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
-            r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"], r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
-            r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
-            r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"], r["rallies"], r["touches"],
-            r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["box_m"], r["box_mvp_r"], r["box_margin"],
-            r["box_bpm8"], r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
-        ] for r in rows]
-
-    ranked_pbp_players: list[list] = []
-    ranked_pbp_meta = {
-        "ranked_pbp_rallies": 0, "ranked_pbp_sessions": 0, "ranked_pbp_qualified": 0,
-        "ranked_k_epa": None, "ranked_w_epa": None,
-    }
-
-    def _compute_ranked_pbp() -> tuple[list[list], dict]:
-        match_to_sess = em.match_sessions_to_matches(matches, packed)
-        rk_sess_names = {packed.sess_names[si] for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
-        # Drop `_snaps` on shallow copies so ranked PBP skips unused spatial threat packing.
-        rk_rallies = [
-            ({k: v for k, v in r.items() if k != "_snaps"} if "_snaps" in r else r)
-            for r in rallies if r["session"] in rk_sess_names
+        pbp_data = ing.extract_pbp_rallies(
+            local_root, include_local, sid_latest, name_to_sid,
+            archive_path=pbp_archive_path, submissions_dir=submissions_dir,
+            preloaded_archive_bytes=pre_arch,
+            preparsed_vbr=preparsed_vbr,
+            prof_recs=prof_recs,
+            empty_cache_path=ROOT_DIR / ".cache" / "vbr_pbp_empty.json",
+        )
+        rallies = [
+            r for r in pbp_data["rallies"]
+            if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
         ]
-        if len(rk_rallies) >= 200 and len(rk_sess_names) >= 5:
-            rk_packed = pbp_arrays.pack_rallies(rk_rallies)
-            rk_empty_box = {"player_box": {}, "weights": [], "bpm_r2": 0.0}
-            rk_res = compute_pbp_and_rapm(
-                rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup,
-                presorted=True, packed=rk_packed, keep_lists=False, diagnostics=False,
-            )
-            return (
-                _pack_pbp_rows([r for r in rk_res["pbp_rows"] if r["is_qual"]]),
-                {
-                    "ranked_pbp_rallies": len(rk_rallies),
-                    "ranked_pbp_sessions": len(rk_sess_names),
-                    "ranked_pbp_qualified": rk_res["n_qual"],
-                    "ranked_k_epa": rk_res["k_epa"],
-                    "ranked_w_epa": rk_res["w_epa"],
-                },
-            )
-        return [], ranked_pbp_meta
+        rallies.sort(key=_rally_sort_key)
+        if has_sidecar:
+            import vbr_spatial
+            sc_raw = sc_fut.result() if sc_fut is not None else None
+            sc_doc = json.loads(sc_raw) if sc_raw is not None else vbr_spatial.load_sidecar(sidecar_path)
+            if not isinstance(sc_doc, dict):
+                sc_doc = {}
+            sc_stats = vbr_spatial.attach_sidecar(rallies, sc_doc, sid_latest, name_to_sid)
+            if sc_stats["matched_rallies"]:
+                print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
+        has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
+        packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
+        resolved_names = {k for k, v in display_names.items() if v != _safe_display_name(k)}
+        if packed is not None and packed.n_c:
+            unres = np.ones(packed.n_pid, dtype=bool)
+            for k, pid in packed.key_to_pid.items():
+                if k in resolved_names:
+                    unres[pid] = False
+            c_pid = packed.c_pid
+            cand_c = np.flatnonzero((c_pid >= 0) & unres[np.maximum(c_pid, 0)])
+            flat_cs = packed.flat_contacts
+            for ci in cand_c.tolist():
+                c = flat_cs[ci]
+                ck = c.get("key")
+                if not ck or ck in resolved_names:
+                    continue
+                cn = str(c.get("name") or "").strip()
+                if cn and not _STEAMID_RE.fullmatch(cn):
+                    display_names[ck] = cn
+                    if cn != _safe_display_name(ck):
+                        resolved_names.add(ck)
+        else:
+            for r in rallies:
+                for c in r.get("contacts") or []:
+                    ck = c.get("key")
+                    if not ck or ck in resolved_names:
+                        continue
+                    cn = str(c.get("name") or "").strip()
+                    if cn and not _STEAMID_RE.fullmatch(cn):
+                        display_names[ck] = cn
+                        if cn != _safe_display_name(ck):
+                            resolved_names.add(ck)
 
-    _rk_ex = ThreadPoolExecutor(max_workers=1) if (has_pbp and packed is not None and ranked_matches) else None
-    _rk_fut = _rk_ex.submit(_compute_ranked_pbp) if _rk_ex is not None else None
-    try:
+        _desig_fut = bg_ex.submit(role_fast.find_designated_sets, packed) if packed is not None else None
+        pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed, keep_lists=False) if has_pbp else {
+            "k_epa": 10.0, "w_epa": 0.25, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
+        }
+        if _desig_fut is not None:
+            _desig_fut.result()
+
+        def _pack_pbp_rows(rows: list[dict]) -> list[list]:
+            return [[
+                r["name"], r["sid4"], mmr_key_to_idx.get(r["key"], -1), r["arch"],
+                r["vpm"], r["o_vpm"], r["d_vpm"], r["v_eff"], r["epa_100r"], r["o_epa_100r"], r["d_epa_100r"],
+                r["usage"], r["true_hit"], r["att"], r["true_ace"], r["srv_err"], r["shank"],
+                r["rapm"], r["srv_rapm"], r["side_rapm"], r["v_war"], r["slot_exp"], r["rallies"], r["touches"],
+                r["bt_mmr"], r["elo_mmr"], r["gp"], r["w"], r["l"], r["box_m"], r["box_mvp_r"], r["box_margin"],
+                r["box_bpm8"], r["vpm_se"], r["rec_vpm"], r["rec_veff"], r["rec_r"], r["pbp_s"], r["box_rates"],
+            ] for r in rows]
+
+        ranked_pbp_players: list[list] = []
+        ranked_pbp_meta = {
+            "ranked_pbp_rallies": 0, "ranked_pbp_sessions": 0, "ranked_pbp_qualified": 0,
+            "ranked_k_epa": None, "ranked_w_epa": None,
+        }
+
+        def _compute_ranked_pbp() -> tuple[list[list], dict]:
+            match_to_sess = em.match_sessions_to_matches(matches, packed)
+            rk_sess_names = {packed.sess_names[si] for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
+            rk_rallies = [r for r in rallies if r["session"] in rk_sess_names]
+            if len(rk_rallies) >= 200 and len(rk_sess_names) >= 5:
+                rk_packed = pbp_arrays.pack_rallies(rk_rallies, include_spatial=False)
+                rk_empty_box = {"player_box": {}, "weights": [], "bpm_r2": 0.0}
+                rk_res = compute_pbp_and_rapm(
+                    rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup,
+                    presorted=True, packed=rk_packed, keep_lists=False, diagnostics=False,
+                )
+                return (
+                    _pack_pbp_rows([r for r in rk_res["pbp_rows"] if r["is_qual"]]),
+                    {
+                        "ranked_pbp_rallies": len(rk_rallies),
+                        "ranked_pbp_sessions": len(rk_sess_names),
+                        "ranked_pbp_qualified": rk_res["n_qual"],
+                        "ranked_k_epa": rk_res["k_epa"],
+                        "ranked_w_epa": rk_res["w_epa"],
+                    },
+                )
+            return [], ranked_pbp_meta
+
+        # Overlap independent history update, recent uploads, and ranked PBP with role & match models.
+        _rk_fut = bg_ex.submit(_compute_ranked_pbp) if (has_pbp and packed is not None and ranked_matches) else None
+        _hist_fut = (
+            bg_ex.submit(
+                player_history.update_and_export,
+                mmr_objs, pbp_res["pbp_rows"],
+                mmr_matches_n=len(matches), pbp_rallies_n=len(rallies),
+                history_in=history_in, history_out=history_out,
+            )
+            if (history_in is not None or history_out is not None)
+            else None
+        )
+        _uploads_fut = bg_ex.submit(em.extract_recent_uploads, submissions_dir)
+
         roles_res, role_ctx = rm.compute_role_metrics(
             rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names,
             oof_std_epas=pbp_res["raw_epas"], packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
         ) if has_pbp else (None, None)
         if _rk_fut is not None:
             ranked_pbp_players, ranked_pbp_meta = _rk_fut.result()
+
+        spec_res, match_grades = None, {}
+        if has_pbp and role_ctx:
+            _f_spec = bg_ex.submit(
+                em.compute_specialist_metrics, rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
+                role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
+                {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
+                packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
+            )
+            match_grades = em.compute_match_grade_sheets(
+                matches, rallies, pbp_res["adj_epas"],
+                role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
+                packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
+                role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
+                lib_threat_p=role_ctx.get("lib_threat_p"),
+            )
+            spec_res = _f_spec.result()
+
+        pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
+
+        date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
+        date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
+
+        mmr_hist: dict[int, dict] = {}
+        pbp_only_hist: dict[int, dict] = {}
+        hist_meta: dict = {"history_days": 0, "history_has_prev": False, "history_windows": []}
+        if _hist_fut is not None:
+            mmr_hist, pbp_only_hist, hist_meta = _hist_fut.result()
+        recent_uploads = _uploads_fut.result()
+
+        bundle = {
+            "meta": {
+                "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
+                "mmr_matches": len(matches), "mmr_players": len(mmr_players),
+                "ranked_matches": len(ranked_matches), "ranked_date_min": ranked_date_min,
+                **ranked_pbp_meta,
+                "pbp_rallies": len(rallies),
+                "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
+                "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
+                "pbp_qualified": pbp_res["n_qual"],
+                "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": pbp_res["w_epa"], "default_m": 200.0,
+                "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
+                "bpm_r2": box_res["bpm_r2"], "recent_uploads": recent_uploads,
+                **hist_meta,
+            },
+            "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players,
+            "matches": compact_matches, "pbp_players": pbp_players, "ranked_pbp_players": ranked_pbp_players,
+            "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
+            "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
+            "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
+            "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
+        }
+
+        check_finite(bundle)
+        exp = ge.export_site(
+            bundle, ROOT_DIR / "web", out_path,
+            split=split, favicon_path=ROOT_DIR / "favicon.svg",
+        )
+        rmeta = roles_res["meta"] if roles_res else None
+        role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
+        split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
+        print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
     finally:
-        if _rk_ex is not None:
-            _rk_ex.shutdown(wait=True)
-
-    spec_res, match_grades = None, {}
-    if has_pbp and role_ctx:
-        _ex = ThreadPoolExecutor(max_workers=2)
-        _f_spec = _ex.submit(
-            em.compute_specialist_metrics, rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
-            role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
-            {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
-            packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
-        )
-        _f_mg = _ex.submit(
-            em.compute_match_grade_sheets, matches, rallies, pbp_res["adj_epas"],
-            role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
-            packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
-            role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
-            lib_threat_p=role_ctx.get("lib_threat_p"),
-        )
-        spec_res, match_grades = _f_spec.result(), _f_mg.result()
-        _ex.shutdown(wait=True)
-
-    pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
-
-    date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
-    date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
-
-    mmr_hist: dict[int, dict] = {}
-    pbp_only_hist: dict[int, dict] = {}
-    hist_meta: dict = {"history_days": 0, "history_has_prev": False, "history_windows": []}
-    if history_in is not None or history_out is not None:
-        mmr_hist, pbp_only_hist, hist_meta = player_history.update_and_export(
-            mmr_objs,
-            pbp_res["pbp_rows"],
-            mmr_matches_n=len(matches),
-            pbp_rallies_n=len(rallies),
-            history_in=history_in,
-            history_out=history_out,
-        )
-
-    bundle = {
-        "meta": {
-            "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "date_min": date_min, "date_max": date_max, "has_pbp": has_pbp,
-            "mmr_matches": len(matches), "mmr_players": len(mmr_players),
-            "ranked_matches": len(ranked_matches), "ranked_date_min": ranked_date_min,
-            **ranked_pbp_meta,
-            "pbp_rallies": len(rallies),
-            "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
-            "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
-            "pbp_qualified": pbp_res["n_qual"],
-            "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": pbp_res["w_epa"], "default_m": 200.0,
-            "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
-            "bpm_r2": box_res["bpm_r2"], "recent_uploads": em.extract_recent_uploads(submissions_dir),
-            **hist_meta,
-        },
-        "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players,
-        "matches": compact_matches, "pbp_players": pbp_players, "ranked_pbp_players": ranked_pbp_players,
-        "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
-        "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
-        "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
-        "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
-    }
-
-    check_finite(bundle)
-    exp = ge.export_site(
-        bundle, ROOT_DIR / "web", out_path,
-        split=split, favicon_path=ROOT_DIR / "favicon.svg",
-    )
-    rmeta = roles_res["meta"] if roles_res else None
-    role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
-    split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
-    print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
+        bg_ex.shutdown(wait=True)
+        if gc_was_enabled:
+            gc.enable()
 
 
 def main() -> None:
@@ -566,6 +627,8 @@ def main() -> None:
     parser.add_argument("--history-out", type=pathlib.Path, default=None, help="Updated player_history.json.gz to write")
     args = parser.parse_args()
     pbp_arch = None if args.no_pbp_archive else args.pbp_archive
+    # Skip redundant cyclic GC sweeps right before short-lived CLI process exit.
+    gc.disable()
     build_site(
         args.local_root, args.submissions, not args.no_local, args.out,
         pbp_archive_path=pbp_arch, split=args.split,

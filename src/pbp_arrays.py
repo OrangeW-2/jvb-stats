@@ -133,11 +133,12 @@ def _pass_grade_vec(
     else:
         g[cross] = np.where(is_cross_blk, PG_ID["G2_blk_neutral"], PG_ID["G_overpass_nt"])
     same = nonlast & (c_kind != carom) & (c_next_side == c_side)
-    g[same & np.isin(c_next_kind, [dump, attack])] = PG_ID["G3_insys_att"]
+    is_att_dump = (c_next_kind == attack) | (c_next_kind == dump)
+    g[same & is_att_dump] = PG_ID["G3_insys_att"]
     is_set = same & (c_next_kind == set_k)
     has_n2 = is_set & ~c_is_penult & (c_next2_side == c_side)
     g[is_set & ~has_n2] = PG_ID["G2_set_neutral"]
-    g[has_n2 & np.isin(c_next2_kind, [attack, dump])] = PG_ID["G3_insys_att"]
+    g[has_n2 & ((c_next2_kind == attack) | (c_next2_kind == dump))] = PG_ID["G3_insys_att"]
     g[has_n2 & (c_next2_kind == tip)] = PG_ID["G2_insys_tip"]
     g[same & (c_next_kind == tip)] = PG_ID["G2_insys_tip"]
     return g
@@ -155,28 +156,41 @@ def _setter_grade_vec(
 ) -> np.ndarray:
     n = len(c_side)
     g = np.full(n, SG_ID["S_oos"], dtype=np.int16)
-    off = np.isin(c_kind, [kind_to_id.get(k, -1) for k in SETTER_OFFENSE_KINDS])
+    n_k = len(kind_to_id)
+    off_lut = np.zeros(n_k + 1, dtype=bool)
+    for kn in SETTER_OFFENSE_KINDS:
+        kid = kind_to_id.get(kn)
+        if kid is not None:
+            off_lut[kid] = True
+    fail_lut = np.zeros(n_k + 1, dtype=bool)
+    for kn in FAILED_RETURN_KINDS:
+        kid = kind_to_id.get(kn)
+        if kid is not None:
+            fail_lut[kid] = True
+    off = off_lut[c_kind] if n_k else np.zeros(n, dtype=bool)
     won = c_won == 1.0
     g[off & c_is_last & won] = SG_ID["D_win"]
     g[off & c_is_last & ~won] = SG_ID["D_err"]
     off_alive = off & ~c_is_last
     g[off_alive] = SG_ID["D_alive"]
     ok = off_alive & c_is_penult & (c_next_side != c_side)
-    failed = np.isin(c_next_kind, [kind_to_id.get(k, -1) for k in FAILED_RETURN_KINDS])
+    failed = fail_lut[c_next_kind] if n_k else np.zeros(n, dtype=bool)
+    block_id = kind_to_id.get("block", -1)
     g[ok & won & failed] = SG_ID["D_win"]
-    g[ok & ~won & (c_next_kind == kind_to_id.get("block", -1))] = SG_ID["D_err"]
+    g[ok & ~won & (c_next_kind == block_id)] = SG_ID["D_err"]
     set_ = ~off
     g[set_ & c_is_last & won] = SG_ID["S_win"]
     g[set_ & c_is_last & ~won] = SG_ID["S_err"]
     sl = set_ & ~c_is_last
     cross_set = sl & (c_next_side != c_side)
-    block_id = kind_to_id.get("block", -1)
     opp_blk = cross_set & (c_next_kind == block_id)
     g[cross_set & (c_next_kind != block_id)] = SG_ID["S_overpass"]
     g[opp_blk & c_is_penult & ~won] = SG_ID["S_blk_stuff"]
     g[opp_blk & ~(c_is_penult & ~won)] = SG_ID["S_blk_alive"]
     same = sl & (c_next_side == c_side)
-    g[same & np.isin(c_next_kind, [kind_to_id.get(k, -1) for k in ("attack", "dump")])] = SG_ID["S_att"]
+    att_id = kind_to_id.get("attack", -1)
+    dump_id = kind_to_id.get("dump", -1)
+    g[same & ((c_next_kind == att_id) | (c_next_kind == dump_id))] = SG_ID["S_att"]
     g[same & (c_next_kind == kind_to_id.get("tip", -1))] = SG_ID["S_tip"]
     g[same & (c_next_kind == kind_to_id.get("set", -1))] = SG_ID["S_reset"]
     return g
@@ -208,13 +222,21 @@ class PackedRallies:
     )
 
 
-def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -> PackedRallies:
+def pack_rallies(
+    rallies: list[dict],
+    recent_days: float = RECENT_WINDOW_DAYS,
+    *,
+    include_spatial: bool = True,
+) -> PackedRallies:
     p = PackedRallies()
     p.rallies = rallies
     n_r = len(rallies)
     p.n_r = n_r
     ig = operator.itemgetter
-    contacts_lists = [r.get("contacts") or () for r in rallies]
+    try:
+        contacts_lists = list(map(ig("contacts"), rallies)) if n_r else []
+    except KeyError:
+        contacts_lists = [r.get("contacts") or () for r in rallies]
     r_lens = np.fromiter(map(len, contacts_lists), dtype=np.int32, count=n_r)
     p.r_lens = r_lens
     r_ends = np.cumsum(r_lens, dtype=np.int32)
@@ -226,32 +248,36 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
 
     all_cs = [c for lst in contacts_lists for c in lst]
     p.flat_contacts = all_cs
-    modes = [r.get("mode", "") for r in rallies]
-    sess_names = sorted({r["session"] for r in rallies})
+    try:
+        modes = list(map(ig("mode"), rallies)) if n_r else []
+    except KeyError:
+        modes = [r.get("mode", "") for r in rallies]
+    sess_list = list(map(ig("session"), rallies)) if n_r else []
+    sess_names = sorted(set(sess_list))
     sess_id = {s: i for i, s in enumerate(sess_names)}
     p.sess_names = sess_names
-    reason_names = sorted({r.get("reason", "") for r in rallies})
+    try:
+        reason_list = list(map(ig("reason"), rallies)) if n_r else []
+    except KeyError:
+        reason_list = [r.get("reason", "") for r in rallies]
+    reason_names = sorted(set(reason_list))
     reason_id = {s: i for i, s in enumerate(reason_names)}
     p.r_reason_names = reason_names
-    meta = [
-        (
-            int(r["winner_side"]), float(r.get("ts") or 0.0), m == "5v5",
-            r.get("src", "archive") == "vbr",
-            bool(r.get("block_ok", r.get("src", "archive") != "vbr")),
-            sess_id[r["session"]],
-            reason_id[r.get("reason", "")],
-        )
-        for r, m in zip(rallies, modes)
-    ]
     if n_r:
-        cols = list(zip(*meta))
-        p.r_win = np.asarray(cols[0], dtype=np.int8)
-        p.r_ts = np.asarray(cols[1], dtype=np.float64)
-        p.r_is_5v5 = np.asarray(cols[2], dtype=bool)
-        p.r_is_vbr = np.asarray(cols[3], dtype=bool)
-        p.r_block_ok = np.asarray(cols[4], dtype=bool)
-        p.r_sess = np.asarray(cols[5], dtype=np.int32)
-        p.r_reason_id = np.asarray(cols[6], dtype=np.int32)
+        p.r_win = np.fromiter(map(ig("winner_side"), rallies), dtype=np.int8, count=n_r)
+        try:
+            p.r_ts = np.fromiter(map(ig("ts"), rallies), dtype=np.float64, count=n_r)
+        except (KeyError, TypeError, ValueError):
+            p.r_ts = np.fromiter((float(r.get("ts") or 0.0) for r in rallies), dtype=np.float64, count=n_r)
+        p.r_is_5v5 = np.fromiter((m == "5v5" for m in modes), dtype=bool, count=n_r)
+        try:
+            src_list = list(map(ig("src"), rallies))
+            p.r_is_vbr = np.fromiter((s == "vbr" for s in src_list), dtype=bool, count=n_r)
+        except KeyError:
+            p.r_is_vbr = np.fromiter((r.get("src", "archive") == "vbr" for r in rallies), dtype=bool, count=n_r)
+        p.r_block_ok = ~p.r_is_vbr
+        p.r_sess = np.fromiter(map(sess_id.__getitem__, sess_list), dtype=np.int32, count=n_r)
+        p.r_reason_id = np.fromiter(map(reason_id.__getitem__, reason_list), dtype=np.int32, count=n_r)
     else:
         p.r_win = np.empty(0, dtype=np.int8)
         p.r_ts = np.empty(0, dtype=np.float64)
@@ -262,37 +288,51 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         p.r_reason_id = np.empty(0, dtype=np.int32)
     cutoff = (float(p.r_ts.max()) - recent_days * 86400.0) if n_r else 0.0
     p.r_is_rec = p.r_ts >= cutoff
+    has_all_6 = False
     if n_c:
         c_kstr = list(map(ig("kind"), all_cs))
         c_side_arr = np.fromiter(map(ig("side"), all_cs), dtype=np.int8, count=n_c)
         c_touch_arr = np.fromiter(map(ig("touch_no"), all_cs), dtype=np.int32, count=n_c)
-        # Keep packed arrays consistent with dict path even for unnormalized caller rallies.
-        cand_t2 = np.flatnonzero(c_touch_arr == 2)
-        if cand_t2.size:
-            cand_r = np.searchsorted(r_ends, cand_t2, side="right")
-            for ci in cand_t2[cand_t2 < r_ends[cand_r] - 1].tolist():
-                if c_kstr[ci] in M1_SET_RELABEL_KINDS and c_side_arr[ci + 1] == c_side_arr[ci]:
-                    c_kstr[ci] = "set"
+        c_rally = np.repeat(np.arange(n_r, dtype=np.int32), r_lens)
         kinds = sorted(set(c_kstr))
         kind_to_id = {k: i for i, k in enumerate(kinds)}
+        c_kind = np.fromiter(map(kind_to_id.__getitem__, c_kstr), dtype=np.int32, count=n_c)
+        # Keep packed arrays consistent with dict path even for unnormalized caller rallies.
+        tip_id = kind_to_id.get("tip", -1)
+        dump_id = kind_to_id.get("dump", -1)
+        if tip_id >= 0 or dump_id >= 0:
+            cand_t2 = np.flatnonzero((c_touch_arr == 2) & ((c_kind == tip_id) | (c_kind == dump_id)))
+            if cand_t2.size:
+                cand_t2 = cand_t2[cand_t2 < r_ends[c_rally[cand_t2]] - 1]
+                if cand_t2.size:
+                    fix = cand_t2[c_side_arr[cand_t2 + 1] == c_side_arr[cand_t2]]
+                    if fix.size:
+                        for ci in fix.tolist():
+                            c_kstr[ci] = "set"
+                        kinds = sorted(set(c_kstr))
+                        kind_to_id = {k: i for i, k in enumerate(kinds)}
+                        c_kind = np.fromiter(map(kind_to_id.__getitem__, c_kstr), dtype=np.int32, count=n_c)
         p.kinds = kinds
         p.kind_to_id = kind_to_id
-        p.c_kind = np.fromiter(map(kind_to_id.__getitem__, c_kstr), dtype=np.int32, count=n_c)
+        p.c_kind = c_kind
         p.c_side = c_side_arr
         p.c_touch = c_touch_arr
+        ok_pf = True
         try:
-            p.c_pow = np.asarray(list(map(ig("power"), all_cs)), dtype=np.float64)
-            p.c_is_flt = np.asarray(list(map(ig("is_float"), all_cs)), dtype=bool)
+            p.c_pow = np.fromiter(map(ig("power"), all_cs), dtype=np.float64, count=n_c)
+            p.c_is_flt = np.fromiter(map(ig("is_float"), all_cs), dtype=bool, count=n_c)
         except (KeyError, TypeError, ValueError):
+            ok_pf = False
             p.c_pow = np.fromiter((float(c.get("power") or 0.0) for c in all_cs), dtype=np.float64, count=n_c)
             p.c_is_flt = np.fromiter((bool(c.get("is_float")) for c in all_cs), dtype=bool, count=n_c)
         try:
             c_keys = list(map(ig("key"), all_cs))
+            has_all_6 = ok_pf
         except KeyError:
             c_keys = [c.get("key") for c in all_cs]
         p.c_names = []
-        p.c_rally = np.repeat(np.arange(n_r, dtype=np.int32), r_lens)
-        p.c_win = p.r_win[p.c_rally]
+        p.c_rally = c_rally
+        p.c_win = p.r_win[c_rally]
         p.c_won = (p.c_side == p.c_win).astype(np.float64)
         block_id = kind_to_id.get("block", -1)
         serve_id = kind_to_id.get("serve", -1)
@@ -373,25 +413,36 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         p.c_opp_after = np.empty(0, dtype=np.int32)
 
     # Player id map across padded teams and contacts
-    tp_lists = [r.get("team_pos") or [] for r in rallies]
-    tn_lists = [r.get("team_neg") or [] for r in rallies]
-    mode_n: dict[str, int | None] = {}
-    for mode in modes:
-        if mode not in mode_n:
+    try:
+        tp_lists = list(map(ig("team_pos"), rallies)) if n_r else []
+        tn_lists = list(map(ig("team_neg"), rallies)) if n_r else []
+    except KeyError:
+        tp_lists = [r.get("team_pos") or [] for r in rallies]
+        tn_lists = [r.get("team_neg") or [] for r in rallies]
+    uniq_modes = set(modes)
+    if uniq_modes <= {"4v4", "5v5"}:
+        m_list = np.where(p.r_is_5v5, 5, 4).astype(np.int32)
+    else:
+        mode_n: dict[str, int | None] = {}
+        for mode in uniq_modes:
             try:
                 mode_n[mode] = int(mode.split("v")[0])
             except Exception:
                 mode_n[mode] = None
-    m_list = np.empty(n_r, dtype=np.int32)
-    for ri, mode in enumerate(modes):
-        n_mode = mode_n.get(mode)
-        m_list[ri] = len(tp_lists[ri]) if n_mode is None else n_mode
-    pid_keys = list(dict.fromkeys(chain(
+        m_list = np.fromiter(
+            (mode_n[mode] if mode_n[mode] is not None else len(tp) for mode, tp in zip(modes, tp_lists)),
+            dtype=np.int32,
+            count=n_r,
+        )
+    _dk = dict.fromkeys(chain(
         chain.from_iterable(tp_lists),
         chain.from_iterable(tn_lists),
-        (k for k in c_keys if k),
+        c_keys,
         (CPU_KEY,),
-    )))
+    ))
+    _dk.pop(None, None)
+    _dk.pop("", None)
+    pid_keys = list(_dk)
     key_to_pid = {k: i for i, k in enumerate(pid_keys)}
     p.pid_keys = pid_keys
     p.key_to_pid = key_to_pid
@@ -447,32 +498,78 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
     c_vy = np.full(n_c, np.nan, dtype=np.float64)
     c_vz = np.full(n_c, np.nan, dtype=np.float64)
     if n_c:
-        for ci, c in enumerate(all_cs):
-            tv = c.get("t")
-            if tv is not None:
-                c_t[ci] = float(tv)
-            pv = c.get("p")
-            if isinstance(pv, (list, tuple)) and len(pv) == 3:
-                c_px[ci], c_py[ci], c_pz[ci] = float(pv[0]), float(pv[1]), float(pv[2])
-            dv = c.get("d")
-            if isinstance(dv, (list, tuple)) and len(dv) == 3:
-                c_vx[ci], c_vy[ci], c_vz[ci] = float(dv[0]), float(dv[1]), float(dv[2])
+        if has_all_6:
+            # Every contact contains 6 core keys (kind, side, touch_no, power, is_float, key),
+            # so len==6 or (len==7 and "name" in c) guarantees no optional t/p/d keys exist.
+            for ci, c in enumerate(all_cs):
+                clen = len(c)
+                if clen == 7 and "name" in c:
+                    continue
+                if clen == 6:
+                    continue
+                if "t" in c:
+                    tv = c["t"]
+                    if tv is not None:
+                        c_t[ci] = tv
+                if "p" in c:
+                    pv = c["p"]
+                    if isinstance(pv, (list, tuple)) and len(pv) == 3:
+                        c_px[ci], c_py[ci], c_pz[ci] = pv
+                if "d" in c:
+                    dv = c["d"]
+                    if isinstance(dv, (list, tuple)) and len(dv) == 3:
+                        c_vx[ci], c_vy[ci], c_vz[ci] = dv
+        else:
+            for ci, c in enumerate(all_cs):
+                if "t" in c:
+                    tv = c["t"]
+                    if tv is not None:
+                        c_t[ci] = tv
+                if "p" in c:
+                    pv = c["p"]
+                    if isinstance(pv, (list, tuple)) and len(pv) == 3:
+                        c_px[ci], c_py[ci], c_pz[ci] = pv
+                if "d" in c:
+                    dv = c["d"]
+                    if isinstance(dv, (list, tuple)) and len(dv) == 3:
+                        c_vx[ci], c_vy[ci], c_vz[ci] = dv
     p.c_t, p.c_px, p.c_py, p.c_pz = c_t, c_px, c_py, c_pz
     p.c_vx, p.c_vy, p.c_vz = c_vx, c_vy, c_vz
     p.c_has_coord = np.isfinite(c_px) & np.isfinite(c_py) & np.isfinite(c_pz) & np.isfinite(c_vx) & np.isfinite(c_vy) & np.isfinite(c_vz)
     p.c_next_pz = _next(c_pz, np.nan)
     r_z_pos_sgn = np.ones(n_r, dtype=np.int8)
+    if n_c:
+        m_all = np.isfinite(c_pz) & (np.abs(c_pz) > 1.0)
+        if m_all.any():
+            votes_r = np.bincount(
+                p.c_rally[m_all],
+                weights=p.c_side[m_all] * np.where(c_pz[m_all] >= 0.0, 1, -1),
+                minlength=n_r,
+            )
+            r_z_pos_sgn[votes_r < 0] = -1
+    r_zf = np.ones(n_r, dtype=np.int8)
+    r_hw = np.full(n_r, np.nan, dtype=np.float64)
+    r_hl = np.full(n_r, np.nan, dtype=np.float64)
+    r_fx = np.full(n_r, np.nan, dtype=np.float64)
+    r_fz = np.full(n_r, np.nan, dtype=np.float64)
+    r_block_ok = p.r_block_ok
     for ri, r in enumerate(rallies):
-        zs = r.get("_z_pos_sgn")
-        if zs is not None:
-            r_z_pos_sgn[ri] = 1 if int(zs) >= 0 else -1
-        elif n_c:
-            s_i, e_i = int(r_starts[ri]), int(r_ends[ri])
-            pz_r = c_pz[s_i:e_i]
-            m_r = np.isfinite(pz_r) & (np.abs(pz_r) > 1.0)
-            if m_r.any():
-                votes = int(np.sum(p.c_side[s_i:e_i][m_r] * np.where(pz_r[m_r] >= 0.0, 1, -1)))
-                r_z_pos_sgn[ri] = 1 if votes >= 0 else -1
+        if "block_ok" in r:
+            r_block_ok[ri] = bool(r["block_ok"])
+        if "_z_pos_sgn" in r:
+            zs = r["_z_pos_sgn"]
+            if zs is not None:
+                r_z_pos_sgn[ri] = 1 if int(zs) >= 0 else -1
+        if "z_flip" in r and r["z_flip"] is not None:
+            r_zf[ri] = int(r["z_flip"])
+        if "half_w" in r and r["half_w"] is not None:
+            r_hw[ri] = float(r["half_w"])
+        if "half_l" in r and r["half_l"] is not None:
+            r_hl[ri] = float(r["half_l"])
+        if "floor_p" in r:
+            fp = r["floor_p"]
+            if isinstance(fp, (list, tuple)) and len(fp) == 3:
+                r_fx[ri], r_fz[ri] = fp[0], fp[2]
     p.r_z_pos_sgn = r_z_pos_sgn
 
     # Grades
@@ -497,25 +594,10 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
         p.c_sg = np.empty(0, dtype=np.int16)
         p.r_is_serve = np.zeros(n_r, dtype=bool)
 
-    r_zf = np.ones(n_r, dtype=np.int8)
-    r_hw = np.full(n_r, np.nan, dtype=np.float64)
-    r_hl = np.full(n_r, np.nan, dtype=np.float64)
-    r_fx = np.full(n_r, np.nan, dtype=np.float64)
-    r_fz = np.full(n_r, np.nan, dtype=np.float64)
-    for ri, r in enumerate(rallies):
-        if r.get("z_flip") is not None:
-            r_zf[ri] = int(r["z_flip"])
-        if r.get("half_w") is not None:
-            r_hw[ri] = float(r["half_w"])
-        if r.get("half_l") is not None:
-            r_hl[ri] = float(r["half_l"])
-        fp = r.get("floor_p")
-        if isinstance(fp, (list, tuple)) and len(fp) == 3:
-            r_fx[ri], r_fz[ri] = float(fp[0]), float(fp[2])
     p.r_z_flip, p.r_hw, p.r_hl = r_zf, r_hw, r_hl
     p.r_fx, p.r_fz = r_fx, r_fz
     p.r_has_floor = np.isfinite(r_fx) & np.isfinite(r_fz)
-    if n_c and any(r.get("_snaps") and r.get("_slot_map") for r in rallies):
+    if include_spatial and n_c and any(r.get("_snaps") and r.get("_slot_map") for r in rallies):
         import vbr_spatial
         p.c_sp_feats, p.c_has_sp = vbr_spatial.pack_threat_spatial_arrays(rallies, r_starts, n_c)
     else:

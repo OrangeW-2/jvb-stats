@@ -64,12 +64,23 @@ def _validate_snapshot(snap: Any, label: str) -> dict[str, Any]:
         raise ValueError(f"Invalid snapshot sig ({label}): {sig!r}")
     if not isinstance(players, dict):
         raise ValueError(f"Invalid snapshot players map ({label})")
+    isfinite = math.isfinite
     for hk, row in players.items():
-        if not isinstance(hk, str) or not isinstance(row, list) or len(row) not in (6, 11):
+        if type(hk) is not str or type(row) is not list:
+            raise ValueError(f"Invalid snapshot row ({label}, {hk!r}): {row!r}")
+        rlen = len(row)
+        if rlen != 6 and rlen != 11:
             raise ValueError(f"Invalid snapshot row ({label}, {hk!r}): {row!r}")
         for x in row:
-            if x is not None and (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x)):
-                raise ValueError(f"Invalid numeric entry ({label}, {hk!r}): {x!r}")
+            if x is None:
+                continue
+            tx = type(x)
+            if tx is int:
+                continue
+            if tx is float:
+                if isfinite(x):
+                    continue
+            raise ValueError(f"Invalid numeric entry ({label}, {hk!r}): {x!r}")
     return snap
 
 
@@ -81,7 +92,7 @@ def load_history(path: pathlib.Path | None) -> dict[str, Any]:
         raw = fh.read(MAX_HISTORY_DECOMP_BYTES + 1)
     if len(raw) > MAX_HISTORY_DECOMP_BYTES:
         raise ValueError(f"History file exceeds decompression limit ({MAX_HISTORY_DECOMP_BYTES} bytes): {path}")
-    doc = json.loads(raw.decode("utf-8"))
+    doc = json.loads(raw)
     if not isinstance(doc, dict) or doc.get("v") != SCHEMA_VERSION:
         raise ValueError(f"Unsupported player history schema in {path}: {doc.get('v') if isinstance(doc, dict) else type(doc)}")
     latest = _validate_snapshot(doc["latest"], "latest") if doc.get("latest") is not None else None
@@ -160,15 +171,13 @@ def build_snapshot(
         if hk not in players_map:
             players_map[hk] = [None, None, None, None, None, None, *pvals]
 
-    sig_hasher = hashlib.sha256()
-    sig_hasher.update(f"{mmr_matches_n}|{pbp_rallies_n}|".encode("utf-8"))
+    sig_parts = [f"{mmr_matches_n}|{pbp_rallies_n}|"]
+    dumps = json.dumps
     for hk in sorted(players_map):
-        sig_hasher.update(hk.encode("ascii"))
-        sig_hasher.update(b":")
-        sig_hasher.update(json.dumps(players_map[hk], separators=(",", ":"), allow_nan=False).encode("ascii"))
-        sig_hasher.update(b";")
+        sig_parts.append(f"{hk}:{dumps(players_map[hk], separators=(',', ':'), allow_nan=False)};")
+    sig = hashlib.sha256("".join(sig_parts).encode("ascii")).hexdigest()[:16]
 
-    snap = {"ts": ts, "day": day, "sig": sig_hasher.hexdigest()[:16], "p": players_map}
+    snap = {"ts": ts, "day": day, "sig": sig, "p": players_map}
     return snap, mmr_hashes, pbp_hashes
 
 

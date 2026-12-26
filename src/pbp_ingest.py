@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import gzip
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import zipfile
 from collections import Counter, defaultdict
 
 import ingest as _ing
-from pbp_arrays import normalize_t2_sets
+from pbp_arrays import M1_SET_RELABEL_KINDS, normalize_t2_sets
 import r2_sync
 import sanitize
 
@@ -201,6 +202,61 @@ def _relink_rally(
     return r
 
 
+def _relink_rallies_batch(
+    rallies: list[dict],
+    sid_latest: dict[str, str],
+    name_to_sid: dict[str, str],
+    *,
+    inplace_ids: set[int] | None = None,
+    all_inplace: bool = False,
+) -> list[dict]:
+    """Relink player keys/names and normalize M1 touch-2 sets across rallies in one fast pass."""
+    sid_disp = {f"SID::{sid}": nm for sid, nm in sid_latest.items()}
+    sid_get = sid_disp.get
+    name_cache: dict[str, tuple[str, str]] = {}
+    resolve_fn = _ing.resolve_player_key
+    m1_kinds = M1_SET_RELABEL_KINDS
+    out: list[dict] = []
+    append = out.append
+    for r in rallies:
+        if not all_inplace and (inplace_ids is None or id(r) not in inplace_ids):
+            r = _clean_rally(r)
+        for team_key in ("team_pos", "team_neg"):
+            team = r[team_key]
+            for idx, k in enumerate(team):
+                if k and k[0] == "N" and k.startswith("NAME::"):
+                    res = name_cache.get(k)
+                    if res is None:
+                        res = resolve_fn(k[6:], None, False, sid_latest, name_to_sid)
+                        name_cache[k] = res
+                    if res[0] != k:
+                        team[idx] = res[0]
+        cs = r["contacts"]
+        prev_c: dict | None = None
+        for c in cs:
+            ck = c.get("key")
+            if ck:
+                disp = sid_get(ck)
+                if disp is not None:
+                    c["name"] = disp
+                elif ck[0] == "N" and ck.startswith("NAME::"):
+                    res = name_cache.get(ck)
+                    if res is None:
+                        res = resolve_fn(ck[6:], None, False, sid_latest, name_to_sid)
+                        name_cache[ck] = res
+                    c["key"] = res[0]
+                    if res[1]:
+                        c["name"] = res[1]
+            if (
+                prev_c is not None
+                and prev_c["touch_no"] == 2
+                and prev_c["kind"] in m1_kinds
+                and c["side"] == prev_c["side"]
+            ):
+                prev_c["kind"] = "set"
+            prev_c = c
+        append(r)
+    return out
 def _session_key(r: dict) -> str:
     seed = r.get("seed")
     return f"seed:{seed}" if seed is not None else f"file:{r['session']}"
@@ -246,6 +302,18 @@ def _vbr_entry_ts(item: dict) -> float:
         return 0.0
 
 
+def _read_pbp_vbr_worker(lp: pathlib.Path) -> tuple[float, dict, list, list] | None:
+    import vbr_pbp
+    try:
+        meta, slots, events = _ing.read_vbr_file_meta_slots_events(
+            lp, keep_event_kinds=vbr_pbp.PBP_EVENT_KINDS,
+            keep_sfx_names=vbr_pbp.SFX_ALLOW, skip_d_kinds=vbr_pbp.PRESENCE_KINDS,
+        )
+        return lp.stat().st_mtime, meta, slots, events
+    except Exception:
+        return None
+
+
 def _collect_vbr_pbp_rallies(
     local_root: pathlib.Path | None,
     include_local: bool,
@@ -280,18 +348,9 @@ def _collect_vbr_pbp_rallies(
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
             try:
-                with zipfile.ZipFile(zp, "r") as zf:
-                    vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
-                    if vbr_nm is None:
-                        continue
-                    raw_vbr = r2_sync.read_zip_member_limited(
-                        zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES
-                    )
-                    if not any(tok in raw_vbr for tok in _CONTACT_EVENT_TOKENS):
-                        continue
-                    entries = sanitize.loads_strict_json(raw_vbr)
-                    if not isinstance(entries, list):
-                        raise ValueError("replays/vbr_replays.json must be a list")
+                entries = _ing._load_zip_vbr_entries(zp, require_tokens=_CONTACT_EVENT_TOKENS)
+                if entries is None:
+                    continue
             except Exception as exc:
                 print(f"WARN: Failed reading ZIP VBR JSON {zp}: {exc}", file=sys.stderr)
                 stats["zip_vbr_read_errors"] += 1
@@ -345,14 +404,15 @@ def _collect_vbr_pbp_rallies(
         empty_files = _load_empty_pbp_cache(empty_cache_path)
         empty_dirty = False
         replays_dir = local_root / "replays"
-        replays_prefix = str(replays_dir.resolve())
+        replays_resolved = replays_dir.resolve()
+        replays_prefix = str(replays_resolved)
         seen_empty_keys: set[str] = set()
         path_meta: dict[pathlib.Path, tuple[str, int, int]] = {}
         uncovered_paths: list[tuple[pathlib.Path, Any]] = []
         preparsed_items: list[tuple[pathlib.Path, Any, tuple[float, dict, list, list]]] = []
         for path in sorted(replays_dir.glob("*.vbr")):
             stats["local_vbr_scanned"] += 1
-            ekey = str(path.resolve())
+            ekey = str(replays_resolved / path.name)
             seen_empty_keys.add(ekey)
             pst = path.stat()
             path_meta[path] = (ekey, pst.st_size, pst.st_mtime_ns)
@@ -410,7 +470,32 @@ def _collect_vbr_pbp_rallies(
                 parsed_local.append((lp, lseed, rs))
             except Exception:
                 parsed_local.append((lp, lseed, None))
-        if len(uncovered_paths) > 1:
+        if len(uncovered_paths) >= 4:
+            raw_parsed: list[tuple[float, dict, list, list] | None] | None = None
+            try:
+                from concurrent.futures import ProcessPoolExecutor
+                n_w = min(os.cpu_count() or 2, 8, len(uncovered_paths))
+                with ProcessPoolExecutor(max_workers=n_w) as ex:
+                    raw_parsed = list(ex.map(_read_pbp_vbr_worker, [lp for lp, _ in uncovered_paths]))
+            except Exception:
+                raw_parsed = None
+            if raw_parsed is not None:
+                for (lp, lseed), res in zip(uncovered_paths, raw_parsed):
+                    if res is None:
+                        parsed_local.append((lp, lseed, None))
+                        continue
+                    try:
+                        mt_ts, meta, slots, events = res
+                        rs, _ = vbr_pbp.reconstruct_with_stats(
+                            lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
+                            prof_recs=prof_recs, prof_idx=prof_idx,
+                        )
+                        parsed_local.append((lp, lseed, rs))
+                    except Exception:
+                        parsed_local.append((lp, lseed, None))
+            else:
+                parsed_local.extend(_parse_local(item) for item in uncovered_paths)
+        elif len(uncovered_paths) > 1:
             with ThreadPoolExecutor(max_workers=min(2, len(uncovered_paths))) as ex:
                 parsed_local.extend(ex.map(_parse_local, uncovered_paths))
         else:
@@ -488,7 +573,22 @@ def extract_pbp_rallies(
                 print(f"WARN: Failed opening ZIP {zp} for PBP: {exc}", file=sys.stderr)
                 continue
 
-    comm_rallies.extend(r2_sync.iter_json_gz_pbp_rallies(submissions_dir))
+    import corpus_db
+    sqlite_rallies: list[dict] = []
+    db_path = corpus_db.find_corpus_db(submissions_dir)
+    if db_path is not None:
+        sqlite_rallies = corpus_db.iter_sqlite_pbp_rallies(db_path)
+    gz_rallies: list[dict] = []
+    for _, doc in r2_sync.iter_json_gz_docs(submissions_dir):
+        raw = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
+        if isinstance(raw, list):
+            gz_rallies.extend(r for r in raw if isinstance(r, dict))
+    zip_rallies = comm_rallies
+    comm_rallies = (
+        sqlite_rallies if (not zip_rallies and not gz_rallies)
+        else (zip_rallies + sqlite_rallies + gz_rallies)
+    )
+    sqlite_only_comm = bool(sqlite_rallies) and not zip_rallies and not gz_rallies
 
     archived: list[dict] = []
     if preloaded_archive_doc is not None:
@@ -544,44 +644,41 @@ def extract_pbp_rallies(
 
     rallies_out: list[dict] = []
     if comm_rallies:
-        rallies_out = _merge_rallies_by_session(comm_rallies, rallies_out)
+        if sqlite_only_comm and not vbr_rallies:
+            rallies_out = comm_rallies
+        else:
+            rallies_out = _merge_rallies_by_session(comm_rallies, rallies_out)
     if vbr_rallies:
         rallies_out = _merge_rallies_by_session(rallies_out, vbr_rallies)
 
-    relink_cache: dict[str | None, tuple[str | None, str | None]] = {}
     if archive_path is not None:
         stats["archived_sessions_loaded"] = len(arch_sess)
-        arch_coord_n = sum(1 for r in archived for c in r.get("contacts", ()) if c.get("p") is not None)
-        arch_blk_n = sum(1 for r in archived if r.get("block_ok"))
         if rallies_out:
-            archived_ids = {id(r) for r in archived}
+            arch_coord_n = sum(1 for r in archived for c in r.get("contacts", ()) if c.get("p") is not None)
+            arch_blk_n = sum(1 for r in archived if r.get("block_ok"))
+            inplace_ids = {id(r) for r in archived}
+            inplace_ids.update(id(r) for r in sqlite_rallies)
             to_relink = _merge_rallies_by_session(archived, rallies_out)
-            merged = [
-                _relink_rally(
-                    r, sid_latest, name_to_sid, cache=relink_cache, inplace=(id(r) in archived_ids)
-                )
-                for r in to_relink
-            ]
+            merged = _relink_rallies_batch(to_relink, sid_latest, name_to_sid, inplace_ids=inplace_ids)
             merged_sess = {_session_key(r) for r in merged}
+            merged_coord_n = sum(1 for r in merged for c in r.get("contacts", ()) if c.get("p") is not None)
+            merged_blk_n = sum(1 for r in merged if r.get("block_ok"))
+            enriched = (merged_coord_n != arch_coord_n) or (merged_blk_n != arch_blk_n)
         else:
-            merged = [
-                _relink_rally(r, sid_latest, name_to_sid, cache=relink_cache, inplace=True)
-                for r in archived
-            ]
+            merged = _relink_rallies_batch(archived, sid_latest, name_to_sid, all_inplace=True)
             merged_sess = arch_sess
-        merged_coord_n = sum(1 for r in merged for c in r.get("contacts", ()) if c.get("p") is not None)
-        merged_blk_n = sum(1 for r in merged if r.get("block_ok"))
-        enriched = (merged_coord_n != arch_coord_n) or (merged_blk_n != arch_blk_n)
+            enriched = False
         stats["merged_rallies"] = len(merged)
         if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess or enriched:
             _write_json_gz_atomic(archive_path, {"rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
-    vbr_ids = {id(r) for r in vbr_rallies}
-    relinked = [
-        _relink_rally(r, sid_latest, name_to_sid, cache=relink_cache, inplace=(id(r) in vbr_ids))
-        for r in rallies_out
-    ]
+    if sqlite_only_comm and not vbr_rallies:
+        relinked = _relink_rallies_batch(rallies_out, sid_latest, name_to_sid, all_inplace=True)
+    else:
+        inplace_ids = {id(r) for r in vbr_rallies}
+        inplace_ids.update(id(r) for r in sqlite_rallies)
+        relinked = _relink_rallies_batch(rallies_out, sid_latest, name_to_sid, inplace_ids=inplace_ids)
     stats["merged_rallies"] = len(relinked)
     return {"rallies": relinked, "stats": dict(stats)}
 
