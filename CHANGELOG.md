@@ -1,5 +1,16 @@
 # What's New
 
+## 2026-12-26 — Accurate Player Names on Match Recaps
+
+- **Fixed wrong players showing up on long matches:** On longer replays where early moments got trimmed by the game, a player who left early and got replaced could still appear on the Match Recap instead of the player who actually subbed in and finished the game. Recaps now credit the player who actually played.
+- **Linked shared and renamed names:** Players who share a common display name (or recently changed their name) could show up as an unlinked guest on Match Recaps instead of their real profile. Those names now link up properly when the match roster confirms who played.
+- **Stopped same-second matches from merging:** Two separate matches that ended in the exact same second could get combined into one oversized Match Recap. Each match now stays separate.
+
+## 2026-12-26 — Errors Made in Match Recaps
+
+- **New Errors column on Match Recaps:** The simple box score now shows an **err** column right next to **pts** counting each player's own unforced mistakes: bad serves (out, into the net, or foot faults), hits sent out or into the net, bad sets, and 4-touch or ball-handling faults. Hover over any player's number to see the exact breakdown. Getting stuff-blocked or failing to dig a hard spike stays separate so it does not pad your errors.
+- **Cleaner team score banner:** Each team header now shows how many points they earned on plays alongside their total errors made, instead of lumping grazed kills and aces into opponent errors.
+
 ## 2026-12-26 — Fairer Player Ratings & Match Recaps
 
 - **Spiker scores make more sense:** Spikes that score off a block, get cleanly dug, or get stuffed now actually count differently instead of getting lumped together. You will also see a new **A-RAPM** score (which adjusts for how good the defenders were) and how often a spiker sends over a free ball on 3rd touch.

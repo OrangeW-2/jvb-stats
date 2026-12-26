@@ -499,11 +499,8 @@ def _attach_sidecar_inner(
         se_raw = entry.get("se") or []
         slot_state: dict[int, tuple[str, int]] = {}
         for si_idx, row_s in enumerate(sl_raw):
-            raw_nm, is_bot, base_sd = str(row_s[0]), bool(row_s[1]), int(row_s[2])
-            k_res, _ = _ing.resolve_player_key(raw_nm, None, is_bot, sid_lat, nm_sid)
-            slot_state[si_idx] = (k_res, base_sd)
-        se_ptr = 0
-        # Build snapshot-time slot lookup once per rally via monotonic seat pointer.
+            k_res, _ = _ing.resolve_player_key(str(row_s[0]), None, bool(row_s[1]), sid_lat, nm_sid)
+            slot_state[si_idx] = (k_res, int(row_s[2]))
         seat_states: list[tuple[float, dict[int, tuple[str, int]]]] = [(-1e9, dict(slot_state))]
         for st_t, s_idx, s_nm, s_bot in se_raw:
             if s_idx in slot_state:
@@ -574,6 +571,11 @@ def _attach_sidecar_inner(
                 if smap is None:
                     smap = {s_k: (p_k, sd_k * r_flip) for s_k, (p_k, sd_k) in seat_states[si_pos][1].items()}
                     slot_map_cache[ckey] = smap
+                if r.get("src") == "vbr":
+                    p_sl = [k for k, (_, td) in sorted(smap.items()) if td == 1]
+                    n_sl = [k for k, (_, td) in sorted(smap.items()) if td == -1]
+                    if len(p_sl) == len(r["team_pos"]) and len(n_sl) == len(r["team_neg"]):
+                        smap = {**{k: (pk, 1) for k, pk in zip(p_sl, r["team_pos"])}, **{k: (pk, -1) for k, pk in zip(n_sl, r["team_neg"])}}
                 r["_slot_map"] = smap
             if snap_ts and t_max >= t_min:
                 lo = bisect_left(snap_ts, t_min - 0.5)

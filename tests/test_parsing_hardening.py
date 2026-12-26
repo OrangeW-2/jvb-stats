@@ -485,3 +485,169 @@ def test_ingest_preserves_high_trust_conflict_assertion() -> None:
     )
     with pytest.raises(AssertionError, match="Winner mismatch"):
         ingest.verify_and_deduplicate([m1], [m2], [])
+
+
+def _mk_slot(name: str, side: int, is_bot: bool = False) -> dict:
+    return {"name": name, "side": side, "is_bot": is_bot}
+
+
+def test_vbr_pbp_pruned_reconciliation_and_disambiguation() -> None:
+    import vbr_pbp
+    import vbr_spatial
+
+    sid_lat = {
+        "1": "pNg", "2": "OrangeW", "3": "ItsEskaint", "4": "Buck",
+        "5": "Dost", "6": "nacht", "7": "Mahiro", "8": "Laeisz",
+        "9": "KnownOther", "10": "RealGlorp", "17": "Sky", "18": "Sky",
+    }
+    nm_sid = {"pNg": "1", "OrangeW": "2", "ItsEskaint": "3", "Buck": "4", "Dost": "5", "nacht": "6", "Mahiro": "7", "Laeisz": "8", "KnownOther": "9"}
+    ts = 1798326074.0
+
+    # 1. Pruned odd-set (2-1) human->human replacement: ItsEskaint -> Buck
+    meta_1 = {"online": True, "home_sets": 2, "away_sets": 1, "team_size": 4, "match_seed": 1001, "duration": 1158.6, "stage": "tutorial"}
+    slots_1 = [_mk_slot("pNg", 1), _mk_slot("OrangeW", 1), _mk_slot("ItsEskaint", 1), _mk_slot("Dost", -1), _mk_slot("nacht", -1)]
+    evs_1 = [
+        {"t": 725.0, "k": "fx_impact", "d": {"hv": True}},
+        {"t": 725.0, "k": "combo", "d": {"s": 2, "n": 1, "f": False}},
+        {"t": 730.0, "k": "point", "d": {"w": 1, "h": 5, "a": 3, "set": 2, "r": ""}},
+        {"t": 750.0, "k": "combo", "d": {"s": 2, "n": 1, "f": False}},
+        {"t": 755.0, "k": "point", "d": {"w": 1, "h": 25, "a": 14, "set": 3, "r": ""}},
+    ]
+    pm_1 = ingest.MatchRecord(
+        source="profiles", source_id="pm1", ts=ts + 4.0, mode="4v4", stage="tutorial",
+        team_a=["SID::1", "SID::2", "SID::4"], team_b=["SID::5", "SID::6"], winner="A", sets_a=2, sets_b=1,
+    )
+    rs1, _ = vbr_pbp.reconstruct_with_stats("dup.vbr", ts, meta_1, slots_1, evs_1, sid_lat, nm_sid, prof_recs=[pm_1])
+    assert len(rs1) == 2
+    assert all("SID::4" in r["team_pos"] + r["team_neg"] and "SID::3" not in r["team_pos"] + r["team_neg"] for r in rs1)
+    assert all(c["key"] == "SID::4" for r in rs1 for c in r["contacts"])
+
+    # 2. Pruned even-set (0-2, last_w=1, last_set=2): recovers initial CPU slots (vbr_win_side parity regression)
+    meta_2 = {"online": True, "home_sets": 0, "away_sets": 2, "team_size": 4, "match_seed": 1002, "duration": 1124.0, "stage": "tutorial"}
+    slots_2 = [_mk_slot("pNg", 1), _mk_slot("OrangeW", 1), _mk_slot("London (CPU)", 1, True), _mk_slot("Dost", -1), _mk_slot("Jeremy (CPU)", -1, True)]
+    evs_2 = [
+        {"t": 140.0, "k": "fx_impact", "d": {"hv": True}},
+        {"t": 140.0, "k": "combo", "d": {"s": 2, "n": 1, "f": False}},
+        {"t": 145.0, "k": "point", "d": {"w": 1, "h": 21, "a": 19, "set": 2, "r": ""}},
+    ]
+    pm_2 = ingest.MatchRecord(
+        source="profiles", source_id="pm2", ts=ts + 2.0, mode="4v4", stage="tutorial",
+        team_a=["SID::1", "SID::2", "SID::7"], team_b=["SID::5", "SID::8"], winner="A", sets_a=2, sets_b=0,
+    )
+    rs2, _ = vbr_pbp.reconstruct_with_stats("even.vbr", ts, meta_2, slots_2, evs_2, sid_lat, nm_sid, prof_recs=[pm_2])
+    assert len(rs2) == 1
+    assert "SID::7" in rs2[0]["team_neg"] and "SID::8" in rs2[0]["team_pos"]
+    assert ingest.CPU_KEY not in rs2[0]["team_pos"] + rs2[0]["team_neg"]
+
+    # 3. Pruned departing '<name> (CPU)' recovers joiner before departure with prof_recs=None
+    evs_3 = [
+        {"t": 140.0, "k": "fx_impact", "d": {"hv": True}},
+        {"t": 140.0, "k": "combo", "d": {"s": 2, "n": 1, "f": False}},
+        {"t": 145.0, "k": "point", "d": {"w": 1, "h": 10, "a": 8, "set": 2, "r": ""}},
+        {"t": 150.0, "k": "seat", "d": {"s": 2, "bot": True, "name": "Buck (CPU)"}},
+        {"t": 155.0, "k": "combo", "d": {"s": 0, "n": 1, "f": False}},
+        {"t": 160.0, "k": "point", "d": {"w": 1, "h": 25, "a": 18, "set": 2, "r": ""}},
+    ]
+    rs3, _ = vbr_pbp.reconstruct_with_stats("dep.vbr", ts, meta_2, slots_2, evs_3, sid_lat, nm_sid, prof_recs=None)
+    assert len(rs3) == 2
+    assert rs3[0]["contacts"][0]["key"] == "SID::4"
+    assert ingest.CPU_KEY in rs3[1]["team_neg"]
+
+    # 4. Pruned 2 stale slots on same side: recover when ordered, leave untouched when shuffled
+    slots_4 = [_mk_slot("pNg", 1), _mk_slot("ItsEskaint", 1), _mk_slot("London (CPU)", 1, True), _mk_slot("Dost", -1)]
+    evs_4 = [
+        {"t": 140.0, "k": "fx_impact", "d": {"hv": True}},
+        {"t": 140.0, "k": "combo", "d": {"s": 1, "n": 1, "f": False}},
+        {"t": 145.0, "k": "point", "d": {"w": 1, "h": 25, "a": 10, "set": 3, "r": ""}},
+    ]
+    pm_4_ok = ingest.MatchRecord(
+        source="profiles", source_id="pm4a", ts=ts, mode="4v4", stage="tutorial",
+        team_a=["SID::1", "SID::4", "SID::7"], team_b=["SID::5"], winner="A", sets_a=2, sets_b=1,
+    )
+    rs4_ok, _ = vbr_pbp.reconstruct_with_stats("ord.vbr", ts, meta_1, slots_4, evs_4, sid_lat, nm_sid, prof_recs=[pm_4_ok])
+    assert rs4_ok[0]["team_pos"] == ["SID::1", "SID::4", "SID::7"]
+
+    slots_4_shuf = [_mk_slot("ItsEskaint", 1), _mk_slot("pNg", 1), _mk_slot("London (CPU)", 1, True), _mk_slot("Dost", -1)]
+    rs4_shuf, _ = vbr_pbp.reconstruct_with_stats("shuf.vbr", ts, meta_1, slots_4_shuf, evs_4, sid_lat, nm_sid, prof_recs=[pm_4_ok])
+    assert "SID::4" not in rs4_shuf[0]["team_pos"] and "SID::7" not in rs4_shuf[0]["team_pos"]
+
+    # 5. Unpruned: disambiguate NAME::Sky + link renamed NAME::glorp, never overwrite known SID::9
+    meta_5 = {"online": True, "home_sets": 2, "away_sets": 0, "team_size": 4, "match_seed": 1005, "duration": 600.0, "stage": "tutorial"}
+    slots_5 = [_mk_slot("pNg", 1), _mk_slot("Sky", 1), _mk_slot("glorp", 1), _mk_slot("KnownOther", -1), _mk_slot("Dost", -1)]
+    evs_5 = [
+        {"t": 5.0, "k": "combo", "d": {"s": 1, "n": 1, "f": False}},
+        {"t": 6.0, "k": "combo", "d": {"s": 2, "n": 1, "f": False}},
+        {"t": 7.0, "k": "point", "d": {"w": 1, "h": 1, "a": 0, "set": 1, "r": ""}},
+        {"t": 20.0, "k": "combo", "d": {"s": 3, "n": 1, "f": False}},
+        {"t": 21.0, "k": "point", "d": {"w": 1, "h": 1, "a": 0, "set": 2, "r": ""}},
+        {"t": 40.0, "k": "combo", "d": {"s": 3, "n": 1, "f": False}},
+        {"t": 41.0, "k": "point", "d": {"w": 1, "h": 25, "a": 12, "set": 2, "r": ""}},
+    ]
+    pm_5 = ingest.MatchRecord(
+        source="profiles", source_id="pm5", ts=ts, mode="4v4", stage="tutorial",
+        team_a=["SID::1", "SID::17", "SID::10"], team_b=["SID::6", "SID::5"], winner="A", sets_a=2, sets_b=0,
+        name_keys_a={"Sky": {"SID::17"}},
+    )
+    rs5, _ = vbr_pbp.reconstruct_with_stats("unp.vbr", ts, meta_5, slots_5, evs_5, sid_lat, nm_sid, prof_recs=[pm_5])
+    assert rs5[0]["contacts"][0]["key"] == "SID::17"
+    assert rs5[0]["contacts"][1]["key"] == "SID::10"
+    assert rs5[1]["contacts"][0]["key"] == "SID::9"
+
+    # 6. Same filename + different match_seed -> distinct session names
+    meta_1b = dict(meta_1, match_seed=9999)
+    rs1b, _ = vbr_pbp.reconstruct_with_stats("dup.vbr", ts, meta_1b, slots_1, evs_1, sid_lat, nm_sid, prof_recs=[pm_1])
+    assert rs1[0]["session"] != rs1b[0]["session"]
+
+    # 7. vbr_spatial.attach_sidecar syncs r["_slot_map"] to reconciled team_pos/team_neg
+    sc = {
+        "seeds": {
+            "1001": {
+                "hw": 7.0, "hl": 12.8, "st": 1, "blk": 0,
+                "sl": [[s["name"], 0, s["side"]] for s in slots_1],
+                "se": [],
+                "rs": [
+                    [2, 1, None, None, [[725.0, 2, 1, [0.0, 2.0, 3.0], [0.0, 1.0, -5.0], None, 1, 0]]],
+                    [3, 1, None, None, [[750.0, 2, 1, [0.0, 2.0, 3.0], [0.0, 1.0, -5.0], None, 1, 0]]],
+                ],
+                "snaps": [[725.0, "c", 0.0, 2.0, 3.0, 0, None, 0.0, 0.0, [[2, 0.0, 0.0, 3.0, 0, 63]]]],
+            }
+        }
+    }
+    vbr_spatial.attach_sidecar(rs1, sc, sid_lat, nm_sid)
+    assert rs1[0]["_slot_map"][2][0] == "SID::4"
+    assert rs1[1]["_slot_map"][2][0] == "SID::4"
+
+
+def test_pbp_archive_refreshes_stale_vbr_ver(tmp_path: pathlib.Path) -> None:
+    archive = tmp_path / "pbp_archive.json.gz"
+    local_root = tmp_path / "local"
+    replays_dir = local_root / "replays"
+    replays_dir.mkdir(parents=True)
+    stale_vbr = {
+        "rally_id": "m#1", "session": "m.vbr", "seed": 5001, "ts": 1798326000.0,
+        "mode": "4v4", "team_pos": ["SID::3"], "team_neg": ["SID::5"],
+        "winner_side": 1, "reason": "", "src": "vbr", "contacts": [],
+    }
+    keep_arch = {
+        "rally_id": "old#1", "session": "old_vbtsess", "seed": 9001, "ts": 1798300000.0,
+        "mode": "4v4", "team_pos": ["SID::1"], "team_neg": ["SID::2"],
+        "winner_side": 1, "reason": "", "src": "vbtsess", "contacts": [],
+    }
+    pbp_ingest._write_json_gz_atomic(archive, {"vbr_ver": "v7", "rallies": [stale_vbr, keep_arch]})
+    meta = {"online": True, "home_sets": 2, "away_sets": 0, "team_size": 4, "match_seed": 5001, "duration": 600.0, "stage": "tutorial"}
+    slots = [_mk_slot("Buck", 1), _mk_slot("Dost", -1)]
+    evs = [
+        {"t": 5.0, "k": "combo", "d": {"s": 0, "n": 1, "f": False}},
+        {"t": 6.0, "k": "point", "d": {"w": 1, "h": 1, "a": 0, "set": 1, "r": ""}},
+    ]
+    (replays_dir / "m.vbr").write_bytes(_build_vbr_bytes(meta, slots, evs))
+
+    res = pbp_ingest.extract_pbp_rallies(
+        local_root, True, {"4": "Buck", "5": "Dost"}, {"Buck": "4", "Dost": "5"}, archive_path=archive,
+    )
+    saved = json.loads(gzip.decompress(archive.read_bytes()).decode("utf-8"))
+    assert saved["vbr_ver"] == pbp_ingest.VBR_PBP_EMPTY_CACHE_VER
+    by_seed = {r["seed"]: r for r in res["rallies"]}
+    assert by_seed[5001]["team_pos"] == ["SID::4"]
+    assert by_seed[5001]["session"] == "m.vbr#5001"
+    assert by_seed[9001]["session"] == "old_vbtsess"

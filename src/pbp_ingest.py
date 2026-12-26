@@ -23,7 +23,7 @@ _CONTACT_EVENT_TOKENS = (
     b'"combo"', b'"burst"', b'"bigspike"', b'"fx_impact"',
     b'"combo_burst"', b'"shock"', b'"float"', b'"sfx"',
 )
-VBR_PBP_EMPTY_CACHE_VER = "v7"
+VBR_PBP_EMPTY_CACHE_VER = "v8"
 
 
 def _load_empty_pbp_cache(cache_path: pathlib.Path | None) -> dict[str, dict]:
@@ -591,6 +591,7 @@ def extract_pbp_rallies(
     sqlite_only_comm = bool(sqlite_rallies) and not zip_rallies and not gz_rallies
 
     archived: list[dict] = []
+    arch_vbr_ver: Any = None
     if preloaded_archive_doc is not None:
         arch_doc = preloaded_archive_doc
         if not isinstance(arch_doc, dict):
@@ -598,6 +599,7 @@ def extract_pbp_rallies(
         raw_rallies = arch_doc.get("rallies", [])
         if not isinstance(raw_rallies, list):
             raise ValueError(f"Expected list for 'rallies' in PBP archive {archive_path}")
+        arch_vbr_ver = arch_doc.get("vbr_ver")
         archived = raw_rallies
     elif archive_path is not None and archive_path.exists():
         raw_arch = (
@@ -613,7 +615,9 @@ def extract_pbp_rallies(
         raw_rallies = arch_doc.get("rallies", [])
         if not isinstance(raw_rallies, list):
             raise ValueError(f"Expected list for 'rallies' in PBP archive {archive_path}")
+        arch_vbr_ver = arch_doc.get("vbr_ver")
         archived = raw_rallies
+    arch_vbr_fresh = arch_vbr_ver == VBR_PBP_EMPTY_CACHE_VER
 
     archived_full_seeds: set = set()
     all_archived_seeds: set = set()
@@ -636,7 +640,7 @@ def extract_pbp_rallies(
     vbr_rallies = _collect_vbr_pbp_rallies(
         local_root, include_local, submissions_dir, sid_latest, name_to_sid,
         set(), archived_full_seeds, stats,
-        local_covered_seeds=all_archived_seeds,
+        local_covered_seeds=(all_archived_seeds if arch_vbr_fresh else archived_full_seeds),
         preparsed_vbr=preparsed_vbr,
         prof_recs=prof_recs,
         empty_cache_path=empty_cache_path,
@@ -669,8 +673,8 @@ def extract_pbp_rallies(
             merged_sess = arch_sess
             enriched = False
         stats["merged_rallies"] = len(merged)
-        if not archive_path.exists() or len(merged) != len(archived) or merged_sess != arch_sess or enriched:
-            _write_json_gz_atomic(archive_path, {"rallies": merged})
+        if not archive_path.exists() or not arch_vbr_fresh or len(merged) != len(archived) or merged_sess != arch_sess or enriched:
+            _write_json_gz_atomic(archive_path, {"vbr_ver": VBR_PBP_EMPTY_CACHE_VER, "rallies": merged})
         return {"rallies": merged, "stats": dict(stats)}
 
     if sqlite_only_comm and not vbr_rallies:

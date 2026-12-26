@@ -74,6 +74,8 @@ class MatchRecord:
     seed: int | None = None
     raw_names_a: set[str] = field(default_factory=set)
     raw_names_b: set[str] = field(default_factory=set)
+    name_keys_a: dict[str, set[str]] = field(default_factory=dict)
+    name_keys_b: dict[str, set[str]] = field(default_factory=dict)
     vbr_rank: tuple[int, int] = (0, 0)
     kind: str = ""
 
@@ -328,14 +330,18 @@ def load_profile_matches(
             ts_val = sanitize.strict_float(m.get("ts", 0), field="match.ts")
             team_a, team_b = [], []
             names_a, names_b = set(), set()
+            nk_a, nk_b = defaultdict(set), defaultdict(set)
             for pl in m.get("players", []):
                 if not isinstance(pl, dict):
                     raise ValueError("player entry must be dict")
                 key, _, base_nm = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
-                tgt_team, tgt_names = (team_a, names_a) if sanitize.strict_int(pl["side"], field="player.side") == 1 else (team_b, names_b)
+                is_a = sanitize.strict_int(pl["side"], field="player.side") == 1
+                tgt_team, tgt_names, tgt_nk = (team_a, names_a, nk_a) if is_a else (team_b, names_b, nk_b)
                 tgt_team.append(key)
                 if key != CPU_KEY:
                     tgt_names.add(base_nm)
+                    if base_nm: tgt_nk[base_nm].add(key)
+                    if ready_nm := strip_cpu_suffix(str(pl.get("ready_name", "")).strip())[0]: tgt_nk[ready_nm].add(key)
         except (TypeError, ValueError, KeyError) as exc:
             print(f"WARN: Skipping malformed profile match {tok}: {exc}", file=sys.stderr)
             stats["skipped_malformed"] += 1
@@ -345,7 +351,8 @@ def load_profile_matches(
             source="profiles", source_id=tok, ts=ts_val,
             mode=str(m.get("mode", "")), stage=str(m.get("stage", "")),
             team_a=team_a, team_b=team_b, winner=winner, sets_a=sets_a, sets_b=sets_b,
-            raw_names_a=names_a, raw_names_b=names_b, kind=str(m.get("kind") or ""),
+            raw_names_a=names_a, raw_names_b=names_b, name_keys_a=dict(nk_a), name_keys_b=dict(nk_b),
+            kind=str(m.get("kind") or ""),
         ))
         stats["kept"] += 1
     return records, dict(stats)
