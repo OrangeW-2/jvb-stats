@@ -43,7 +43,12 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install build dependencies
-        run: pip install -r requirements.txt
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            uv pip install --python "$(command -v python)" -r requirements.txt
+          else
+            pip install --no-compile --disable-pip-version-check --no-input -r requirements.txt
+          fi
 
       - name: Pull corpus and pending submissions from R2
         id: pull
@@ -53,18 +58,14 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz
-          python - <<'PY'
-          import json, os, pathlib
-          pending = json.loads(pathlib.Path("_r2_staging/.pending_inbox.json").read_text(encoding="utf-8"))
-          has_work = bool(pending.get("keys")) or bool(pending.get("needs_sqlite_bootstrap"))
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"has_work={'true' if has_work else 'false'}\n")
-          print(f"R2 pull has_work={has_work} (keys={len(pending.get('keys') or [])}, bootstrap={bool(pending.get('needs_sqlite_bootstrap'))})")
-          PY
+          SKIP_FLAG=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            SKIP_FLAG="--skip-if-no-work"
+          fi
+          python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --github-output "$GITHUB_OUTPUT" $SKIP_FLAG
 
       - name: Validate and quarantine pending R2 inbox
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+        if: steps.pull.outputs.has_work == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -92,7 +93,7 @@ jobs:
         run: python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
 
       - name: Archive and compact R2 submissions into Silver SQLite
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+        if: steps.pull.outputs.has_work == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

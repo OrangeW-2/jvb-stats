@@ -647,3 +647,132 @@ def test_vbr_spatial_richness_meta_snaps_and_migration(tmp_path: pathlib.Path) -
         assert r5["vbr_updated"] == 1
     finally:
         conn.close()
+
+
+def test_pull_skip_if_no_work_github_output_and_snapshot_index(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = MockR2Client()
+    zst = _seed_sqlite_bytes(tmp_path)
+    today_snap = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
+    client.put_bytes(corpus_db.CORPUS_R2_KEY, zst, "application/zstd")
+    client.put_bytes(today_snap, zst, "application/zstd")
+
+    get_calls: list[str] = []
+    orig_get = client.get_bytes_with_etag
+
+    def _tracked_get(key: str) -> tuple[bytes, str | None]:
+        get_calls.append(key)
+        return orig_get(key)
+
+    client.get_bytes_with_etag = _tracked_get  # type: ignore[method-assign]
+    monkeypatch.setattr(r2_sync, "create_r2_client", lambda b=None: client)
+
+    # Idle scheduled pull skips downloading jvb.sqlite.zst and writes has_work=false
+    idle_dir = tmp_path / "idle"
+    gh_idle = tmp_path / "gh_idle.txt"
+    r2_sync.cmd_pull(argparse.Namespace(
+        out_dir=idle_dir, pbp_archive=idle_dir / "pbp_archive.json.gz",
+        bucket=None, github_output=gh_idle, skip_if_no_work=True,
+    ))
+    assert get_calls == []
+    assert not (idle_dir / corpus_db.CORPUS_DB_FILENAME).exists()
+    assert gh_idle.read_text(encoding="utf-8").strip() == "has_work=false"
+
+    # With pending submission, pull downloads in parallel, records existing_snapshots, and compact skips snap upload
+    client.put_bytes("submissions/s1.zip", _make_profile_zip([_make_match("m_snap", 1736943900)]), "application/zip")
+    work_dir = tmp_path / "work"
+    gh_work = tmp_path / "gh_work.txt"
+    r2_sync.cmd_pull(argparse.Namespace(
+        out_dir=work_dir, pbp_archive=work_dir / "pbp_archive.json.gz",
+        bucket=None, github_output=gh_work, skip_if_no_work=True,
+    ))
+    assert gh_work.read_text(encoding="utf-8").strip() == "has_work=true"
+    pending = json.loads((work_dir / ".pending_inbox.json").read_text(encoding="utf-8"))
+    assert today_snap in pending["existing_snapshots"]
+
+    r2_sync.cmd_validate_inbox(argparse.Namespace(staging_dir=work_dir, bucket=None, dry_run=False))
+    val_conn = corpus_db._open_existing_db(work_dir / "_validated" / corpus_db.CORPUS_DB_FILENAME)
+    try:
+        assert corpus_db._cc._read_cached_verify_counts(val_conn) is not None
+    finally:
+        val_conn.close()
+
+    client.put_calls.clear()
+    r2_sync.cmd_compact(argparse.Namespace(staging_dir=work_dir, bucket=None, dry_run=False))
+    assert all(k != today_snap for k, _, _ in client.put_calls)
+    assert any(k == corpus_db.CORPUS_R2_KEY for k, _, _ in client.put_calls)
+
+
+def test_zip_profile_dedup_priority_and_allowed_count_parity(tmp_path: pathlib.Path) -> None:
+    # Equal-richness conflict between profiles.json and profiles.json.bak: profiles.json must win
+    m_bak = _make_match("m_prio", 1736942400, winner_home=False)
+    m_cur = _make_match("m_prio", 1736942400, winner_home=True)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("data/profiles.json.bak", json.dumps({"profiles": [{"match_history": [m_bak]}]}))
+        zf.writestr("data/profiles.json", json.dumps({"profiles": [{"match_history": [m_cur]}]}))
+        zf.writestr("data/profiles.json.old", json.dumps({"profiles": [{"match_history": [m_cur]}]}))
+    zp = tmp_path / "prio.zip"
+    zp.write_bytes(buf.getvalue())
+
+    db_path = tmp_path / "prio.sqlite"
+    conn = corpus_db.init_db(db_path)
+    try:
+        corpus_db.ingest_bundle(conn, zp)
+        saved = json.loads(conn.execute("SELECT match_json FROM profile_matches").fetchone()[0])
+        assert saved["home_sets"] == 2 and saved["away_sets"] == 0
+
+        # Verify pbp_sessions.allowed_count fast-path matches exact SQL across edge-case rallies
+        rallies = [
+            _make_rally(1, "s_mix", 101, "archive"),  # 4v4, 0 CPU -> allowed
+            {**_make_rally(2, "s_mix", 101, "archive"), "team_pos": ["SID::1", "SID::2", "SID::3", ingest.CPU_KEY]},  # 1 CPU -> allowed
+            {**_make_rally(3, "s_mix", 101, "archive"), "team_pos": ["SID::1", "SID::2", ingest.CPU_KEY, ingest.CPU_KEY]},  # 2 CPU -> excluded
+            {**_make_rally(4, "s_mix", 101, "archive"), "team_neg": ["SID::5", "SID::6"]},  # 2 missing = 2 CPU -> excluded
+            {**_make_rally(5, "s_mix", 101, "archive"), "mode": "3v3"},  # non-4v4/5v5 -> excluded
+            {**_make_rally(6, "s_mix", 101, "archive"), "mode": "5v5", "team_pos": ["SID::1", "SID::2", "SID::3", "SID::4"], "team_neg": ["SID::5", "SID::6", "SID::7", "SID::8", "SID::9"]},  # 1 pad CPU -> allowed
+        ]
+        pbp_zip = tmp_path / "pbp_mix.zip"
+        pbp_zip.write_bytes(_make_profile_zip([m_cur], pbp_rallies=rallies))
+        corpus_db.ingest_bundle(conn, pbp_zip)
+
+        fast_n = corpus_db._cc.count_allowed_pbp_rallies_conn(conn, ingest.CPU_KEY)
+        assert fast_n == 3
+        # Force SQL fallback by nulling allowed_count, verify identical count and backfill recovery
+        with conn:
+            conn.execute("UPDATE pbp_sessions SET allowed_count = NULL")
+        sql_n = corpus_db._cc.count_allowed_pbp_rallies_conn(conn, ingest.CPU_KEY)
+        assert sql_n == fast_n
+        corpus_db.backfill_compat_columns(conn)
+        assert int(conn.execute("SELECT allowed_count FROM pbp_sessions WHERE session_key = 'seed:101'").fetchone()[0]) == 3
+    finally:
+        conn.close()
+
+
+def test_sanitize_fast_paths_preserve_forbidden_key_and_nested_scrubbing() -> None:
+    # Uppercase forbidden key and nested forbidden key inside allowlisted containers must still fail/scrub
+    for bad in (
+        {"CHAT": ["hi"]},
+        {"nested": [{"Steam_Token": "xyz"}]},
+        {"ok": {1: {"PoSeS": []}}},
+    ):
+        with pytest.raises(ValueError, match="Forbidden unscrubbed key"):
+            sanitize.assert_no_forbidden_keys(bad)
+
+    dirty_profile = {
+        "version": {"chat": "drop"},
+        "profiles": [{
+            "name": "A1",
+            "stats": {"games": 1, "settings": {"vol": 1}},
+            "match_history": [{
+                "match_token": "t1", "ts": 1736942400,
+                "set_scores": [[21, 15], {"token": "leak"}],
+                "players": [{"name": "A1", "sid": "1", "side": 1, "pts": 5, "cfg": "drop"}],
+            }],
+        }],
+    }
+    cleaned = sanitize.scrub_profile_blob(dirty_profile)
+    sanitize.assert_no_forbidden_keys(cleaned)
+    assert cleaned["version"] == {}
+    assert cleaned["profiles"][0]["stats"] == {"games": 1}
+    assert cleaned["profiles"][0]["match_history"][0]["set_scores"] == [[21, 15], {}]

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import gc
 import hashlib
 import io
 import json
 import pathlib
 import sqlite3
 import tempfile
+import time
 import zipfile
 from typing import Any
 
@@ -48,6 +50,9 @@ VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",
 })
 VBR_PBP_PRESENCE_KINDS = frozenset({"shock"})
+_VBR_FX_KINDS = frozenset({"bigspike", "fx_impact", "combo_burst", "gust", "fsquash", "crack"})
+_VBR_P_FIELDS = {k: f"{k}.p" for k in _VBR_FX_KINDS}
+_VBR_VEC_FIELDS = {k: f"{k}.{vk}" for k, vk in sanitize.VBR_COORD_VEC_KEYS.items()}
 TRUSTED_GZIP_NAMES = frozenset({"community_corpus.json.gz", "pbp_archive.json.gz"})
 COUNT_TABLES = (
     "profile_matches", "vbr_replays", "pbp_sessions", "pbp_rallies", "recent_uploads", "ingested_bundles",
@@ -64,7 +69,7 @@ CREATE TABLE IF NOT EXISTS vbr_replays (
     match_events_json TEXT, snaps_json TEXT, coord_count INTEGER, has_spatial INTEGER
 );
 CREATE TABLE IF NOT EXISTS pbp_sessions (
-    session_key TEXT PRIMARY KEY, src TEXT NOT NULL, rally_count INTEGER NOT NULL, block_ok INTEGER
+    session_key TEXT PRIMARY KEY, src TEXT NOT NULL, rally_count INTEGER NOT NULL, block_ok INTEGER, allowed_count INTEGER
 );
 CREATE TABLE IF NOT EXISTS pbp_rallies (
     session_key TEXT NOT NULL, rally_idx INTEGER NOT NULL, rally_json TEXT NOT NULL, PRIMARY KEY (session_key, rally_idx)
@@ -109,6 +114,7 @@ def _open_existing_db(db_path: pathlib.Path) -> sqlite3.Connection:
     conn = sqlite3.connect(uri, uri=True)
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA mmap_size = 268435456")
         row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is None:
             raise ValueError(f"Missing schema_version in corpus DB {path}")
@@ -230,8 +236,12 @@ def decompress_db_zst(raw: bytes, out_path: pathlib.Path, max_bytes: int = DEFAU
 def _stage_profile_blob(
     blob: dict[str, Any],
     staged: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]],
+    *,
+    already_scrubbed: bool = False,
+    now_ts: float | None = None,
 ) -> int:
-    scrubbed = sanitize.scrub_profile_blob(blob)
+    scrubbed = blob if already_scrubbed else sanitize.scrub_profile_blob(blob)
+    ref_now = time.time() if now_ts is None else now_ts
     count = 0
     for arr_key in ("profiles", "recently_deleted"):
         profiles = scrubbed.get(arr_key)
@@ -247,7 +257,7 @@ def _stage_profile_blob(
                 for cleaned in matches:
                     if not isinstance(cleaned, dict):
                         continue
-                    ts_val = sanitize.validate_timestamp(cleaned.get("ts"), field="match.ts")
+                    ts_val = sanitize.validate_timestamp(cleaned.get("ts"), field="match.ts", now_ts=ref_now)
                     sanitize.validate_match_ranks(cleaned)
                     tok = str(cleaned.get("match_token") or f"ts_{cleaned.get('ts')}")
                     ts_int = int(round(ts_val))
@@ -262,37 +272,56 @@ def _stage_profile_blob(
 
 
 def _strip_nested(val: Any) -> Any:
+    vt = type(val)
+    if vt in sanitize._PRIMITIVE_TYPES:
+        return val
     return sanitize.strip_forbidden_keys(val) if isinstance(val, (dict, list)) else val
 
 
 def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     kind = ev.get("k")
-    try:
-        t = round(float(ev.get("t", 0.0)), 4)
-    except (TypeError, ValueError):
-        t = 0.0
+    raw_t = ev.get("t", 0.0)
+    tt = type(raw_t)
+    if tt is float:
+        t = round(raw_t, 4)
+    elif tt is int:
+        t = float(raw_t)
+    else:
+        try:
+            t = round(float(raw_t), 4)
+        except (TypeError, ValueError):
+            t = 0.0
     if kind in VBR_PBP_PRESENCE_KINDS:
         return {"t": t, "k": kind}
     d = ev.get("d")
-    if kind in ("bigspike", "fx_impact", "combo_burst", "gust", "fsquash", "crack"):
+    if kind in _VBR_FX_KINDS:
         clean_d: dict[str, Any] = {}
-        if isinstance(d, dict):
-            if kind != "fsquash" and (p := sanitize.sanitize_vec3(d.get("p"), field=f"{kind}.p")) is not None:
-                clean_d["p"] = p
+        if type(d) is dict or isinstance(d, dict):
+            if kind != "fsquash" and (raw_p := d.get("p")) is not None:
+                if (p := sanitize.sanitize_vec3(raw_p, field=_VBR_P_FIELDS[kind])) is not None:
+                    clean_d["p"] = p
             if kind in sanitize.VBR_COORD_VEC_KEYS:
                 vk = sanitize.VBR_COORD_VEC_KEYS[kind]
-                if (v := sanitize.sanitize_vec3(d.get(vk), field=f"{kind}.{vk}")) is not None:
-                    clean_d[vk] = v
-            if kind in ("bigspike", "combo_burst") and isinstance(d.get("t"), int) and not isinstance(d.get("t"), bool):
-                clean_d["t"] = int(d["t"])
-            elif kind == "fx_impact" and isinstance(d.get("hv"), bool):
-                clean_d["hv"] = d["hv"]
-            elif kind == "gust" and "h" in d and not isinstance(d["h"], bool) and isinstance(d["h"], (int, float)):
-                clean_d["h"] = round(sanitize.strict_float(d["h"], field="gust.h"), 4)
-            elif kind == "fsquash" and "s" in d and not isinstance(d["s"], bool) and isinstance(d["s"], (int, float)):
-                clean_d["s"] = round(sanitize.strict_float(d["s"], field="fsquash.s"), 4)
+                if (raw_v := d.get(vk)) is not None:
+                    if (v := sanitize.sanitize_vec3(raw_v, field=_VBR_VEC_FIELDS[kind])) is not None:
+                        clean_d[vk] = v
+            if kind in ("bigspike", "combo_burst"):
+                dt_v = d.get("t")
+                if type(dt_v) is int:
+                    clean_d["t"] = dt_v
+            elif kind == "fx_impact":
+                if type(hv := d.get("hv")) is bool:
+                    clean_d["hv"] = hv
+            elif kind == "gust" and "h" in d:
+                gh = d["h"]
+                if not isinstance(gh, bool) and isinstance(gh, (int, float)):
+                    clean_d["h"] = round(sanitize.strict_float(gh, field="gust.h"), 4)
+            elif kind == "fsquash" and "s" in d:
+                fs = d["s"]
+                if not isinstance(fs, bool) and isinstance(fs, (int, float)):
+                    clean_d["s"] = round(sanitize.strict_float(fs, field="fsquash.s"), 4)
         return {"t": t, "k": kind, "d": clean_d} if clean_d else {"t": t, "k": kind}
-    if not isinstance(d, dict):
+    if type(d) is not dict and not isinstance(d, dict):
         return None
     if kind == "point":
         return {"t": t, "k": kind, "d": {k: _strip_nested(v) for k, v in d.items() if str(k).lower() not in sanitize.FORBIDDEN_KEYS}}
@@ -304,14 +333,14 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
         clean_d = {}
         if "s" in d:
             clean_d["s"] = sanitize.strict_float(d["s"], field="burst.s")
-        if (p := sanitize.sanitize_vec3(d.get("p"), field="burst.p")) is not None:
+        if (raw_p := d.get("p")) is not None and (p := sanitize.sanitize_vec3(raw_p, field="burst.p")) is not None:
             clean_d["p"] = p
-        if (vec := sanitize.sanitize_vec3(d.get("d"), field="burst.d")) is not None:
+        raw_d = d.get("d")
+        if raw_d is not None and (vec := sanitize.sanitize_vec3(raw_d, field="burst.d")) is not None:
             clean_d["d"] = vec
             clean_d["vy"] = vec[1]
             clean_d["vz"] = vec[2]
         else:
-            raw_d = d.get("d")
             if "vy" in d:
                 clean_d["vy"] = round(sanitize.strict_float(d["vy"], field="burst.vy"), 4)
             elif isinstance(raw_d, (list, tuple)) and len(raw_d) > 1:
@@ -320,13 +349,14 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
                 clean_d["vz"] = round(sanitize.strict_float(d["vz"], field="burst.vz"), 4)
             elif isinstance(raw_d, (list, tuple)) and len(raw_d) > 2:
                 clean_d["vz"] = round(sanitize.strict_float(raw_d[2], field="burst.vz"), 4)
-        if isinstance(d.get("slot"), int) and not isinstance(d.get("slot"), bool) and d["slot"] >= 0:
-            clean_d["slot"] = int(d["slot"])
+        sl_v = d.get("slot")
+        if type(sl_v) is int and sl_v >= 0:
+            clean_d["slot"] = sl_v
         return {"t": t, "k": kind, "d": clean_d}
     if kind == "float":
         if d.get("t") != "block broken!":
             return None
-        clean_d: dict[str, Any] = {"t": "block broken!"}
+        clean_d = {"t": "block broken!"}
         if "s" in d:
             clean_d["s"] = _strip_nested(d["s"])
         return {"t": t, "k": kind, "d": clean_d}
@@ -341,10 +371,22 @@ def _scrub_vbr_event(ev: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _scrub_vbr_entry(
+def _scrub_vbr_entry_with_coords(
     fname: str, mtime_val: float | str, meta: dict, slots: list, events: list, snaps: Any = None,
-) -> dict[str, Any]:
-    clean_events = [ce for e in events if isinstance(e, dict) and (ce := _scrub_vbr_event(e))]
+) -> tuple[dict[str, Any], int]:
+    clean_events: list[dict[str, Any]] = []
+    append_ev = clean_events.append
+    coord_count = 0
+    for e in events:
+        if type(e) is not dict and not isinstance(e, dict):
+            continue
+        ce = _scrub_vbr_event(e)
+        if ce is not None:
+            append_ev(ce)
+            cd = ce.get("d")
+            if cd is not None and ("p" in cd or "d" in cd or "a" in cd):
+                if type(cd.get("p")) is list or type(cd.get("d")) is list or type(cd.get("a")) is list:
+                    coord_count += 1
     mtime_utc = (
         mtime_val if isinstance(mtime_val, str)
         else dt.datetime.fromtimestamp(mtime_val, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -363,7 +405,13 @@ def _scrub_vbr_entry(
         clean_snaps = sanitize.sanitize_snaps(snaps)
         if clean_snaps:
             out["snaps"] = clean_snaps
-    return out
+    return out, coord_count
+
+
+def _scrub_vbr_entry(
+    fname: str, mtime_val: float | str, meta: dict, slots: list, events: list, snaps: Any = None,
+) -> dict[str, Any]:
+    return _scrub_vbr_entry_with_coords(fname, mtime_val, meta, slots, events, snaps=snaps)[0]
 
 
 def _extract_profile_blobs_from_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -396,7 +444,11 @@ def _stage_vbr_item(
     fallback_name: str,
     fallback_ts: float,
     staged: dict[str, tuple[float, dict[str, Any]]],
+    *,
+    rich_map: dict[str, tuple[int, int, int, int]] | None = None,
+    now_ts: float | None = None,
 ) -> None:
+    ref_now = time.time() if now_ts is None else now_ts
     meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     slots = item.get("slots") if isinstance(item.get("slots"), list) else []
     events = item.get("events") if isinstance(item.get("events"), list) else []
@@ -404,43 +456,70 @@ def _stage_vbr_item(
     raw_rec_at = meta.get("recorded_at")
     if raw_rec_at not in (None, ""):
         if isinstance(raw_rec_at, str):
-            sanitize.validate_iso_utc(raw_rec_at, field="vbr.recorded_at")
+            sanitize.validate_iso_utc(raw_rec_at, field="vbr.recorded_at", now_ts=ref_now)
         else:
-            sanitize.validate_timestamp(raw_rec_at, field="vbr.recorded_at")
+            sanitize.validate_timestamp(raw_rec_at, field="vbr.recorded_at", now_ts=ref_now)
     raw_mtime = item.get("mtime_utc")
     if raw_mtime is not None and str(raw_mtime).strip():
-        mtime_val: float | str = sanitize.validate_iso_utc(raw_mtime, field="vbr.mtime_utc")
+        mtime_val: float | str = sanitize.validate_iso_utc(raw_mtime, field="vbr.mtime_utc", now_ts=ref_now)
     elif fallback_ts > 0.0:
-        mtime_val = sanitize.validate_timestamp(fallback_ts, field="vbr.mtime_ts")
+        mtime_val = sanitize.validate_timestamp(fallback_ts, field="vbr.mtime_ts", now_ts=ref_now)
     elif raw_rec_at not in (None, ""):
         mtime_val = (
-            sanitize.validate_iso_utc(raw_rec_at, field="vbr.recorded_at")
+            sanitize.validate_iso_utc(raw_rec_at, field="vbr.recorded_at", now_ts=ref_now)
             if isinstance(raw_rec_at, str)
-            else sanitize.validate_timestamp(raw_rec_at, field="vbr.recorded_at")
+            else sanitize.validate_timestamp(raw_rec_at, field="vbr.recorded_at", now_ts=ref_now)
         )
     else:
         raise ValueError(f"VBR entry {fname!r} missing valid mtime_utc/recorded_at timestamp")
 
-    cleaned = _scrub_vbr_entry(fname, mtime_val, meta, slots, events, snaps=item.get("snaps"))
+    cleaned, coord_count = _scrub_vbr_entry_with_coords(fname, mtime_val, meta, slots, events, snaps=item.get("snaps"))
     vbr_ts = r2_sync._parse_iso_utc_ts(cleaned["mtime_utc"]) or (
         float(mtime_val) if isinstance(mtime_val, (int, float)) else fallback_ts
     )
-    vbr_ts = sanitize.validate_timestamp(vbr_ts, field="vbr.mtime_ts")
+    vbr_ts = sanitize.validate_timestamp(vbr_ts, field="vbr.mtime_ts", now_ts=ref_now)
     seed = cleaned["meta"].get("match_seed")
     rkey = (
         f"seed:{seed}:{int(vbr_ts // 60)}"
         if seed is not None
         else f"file:{cleaned['file']}:{cleaned['mtime_utc']}"
     )
-    new_rich = sanitize.vbr_richness_tuple(cleaned["events"], cleaned["meta"], cleaned.get("snaps"))
+    new_rich = (
+        len(cleaned["events"]),
+        coord_count,
+        int(bool(cleaned.get("snaps"))),
+        int(cleaned["meta"].get("blk_attr") or 0),
+    )
     prev = staged.get(rkey)
-    if prev is None or new_rich > sanitize.vbr_richness_tuple(prev[1]["events"], prev[1]["meta"], prev[1].get("snaps")):
+    prev_rich = (
+        rich_map.get(rkey)
+        if rich_map is not None
+        else (sanitize.vbr_richness_tuple(prev[1]["events"], prev[1]["meta"], prev[1].get("snaps")) if prev is not None else None)
+    )
+    if prev is None or prev_rich is None or new_rich > prev_rich:
         staged[rkey] = (vbr_ts, cleaned)
+        if rich_map is not None:
+            rich_map[rkey] = new_rich
 
 
-def _upsert_pbp_session(conn: sqlite3.Connection, sk: str, src: str, rs: list[dict[str, Any]]) -> tuple[bool, bool]:
+_UNSET = object()
+
+
+def _upsert_pbp_session(
+    conn: sqlite3.Connection,
+    sk: str,
+    src: str,
+    rs: list[dict[str, Any]],
+    *,
+    existing_row: Any = _UNSET,
+) -> tuple[bool, bool]:
     """Upsert a PBP session if new_rank >= old_rank; returns (updated, deleted_old)."""
-    row = conn.execute("SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?", (sk,)).fetchone()
+    import ingest as ing
+
+    row = (
+        conn.execute("SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?", (sk,)).fetchone()
+        if existing_row is _UNSET else existing_row
+    )
     old_rank = sanitize.rally_session_rank(str(row[0]), int(row[1])) if row is not None else (-1, 0)
     if sanitize.rally_session_rank(src, len(rs)) < old_rank:
         return False, False
@@ -449,9 +528,10 @@ def _upsert_pbp_session(conn: sqlite3.Connection, sk: str, src: str, rs: list[di
         "INSERT INTO pbp_rallies (session_key, rally_idx, rally_json) VALUES (?, ?, ?)",
         [(sk, idx, _dumps_compact(r)) for idx, r in enumerate(rs)],
     )
+    allowed_n = _cc.count_allowed_in_rallies(rs, ing.CPU_KEY)
     conn.execute(
-        "INSERT OR REPLACE INTO pbp_sessions (session_key, src, rally_count, block_ok) VALUES (?, ?, ?, ?)",
-        (sk, src, len(rs), int(bool(rs and rs[0].get("block_ok")))),
+        "INSERT OR REPLACE INTO pbp_sessions (session_key, src, rally_count, block_ok, allowed_count) VALUES (?, ?, ?, ?, ?)",
+        (sk, src, len(rs), int(bool(rs and rs[0].get("block_ok"))), allowed_n),
     )
     return True, bool(cur.rowcount and cur.rowcount > 0)
 
@@ -521,8 +601,10 @@ def ingest_bundle(
 
     staged_profiles: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]] = {}
     staged_vbr: dict[str, tuple[float, dict[str, Any]]] = {}
+    staged_vbr_rich: dict[str, tuple[int, int, int, int]] = {}
     staged_pbp: dict[str, list[dict[str, Any]]] = {}
     staged_uploads: dict[tuple[str, str], tuple[str, str]] = {}
+    ref_now = time.time()
 
     low = path.name.lower()
     if low.endswith(".zip"):
@@ -544,7 +626,7 @@ def ingest_bundle(
             if man_nm is not None:
                 man_doc = sanitize.loads_strict_json(_read_zip_capped(zf, man_nm, MANIFEST_MAX_BYTES))
                 if isinstance(man_doc, dict) and man_doc.get("collected_at_utc") not in (None, ""):
-                    sanitize.validate_iso_utc(man_doc["collected_at_utc"], field="manifest.collected_at_utc")
+                    sanitize.validate_iso_utc(man_doc["collected_at_utc"], field="manifest.collected_at_utc", now_ts=ref_now)
                 if manifest_out is not None and isinstance(man_doc, dict):
                     manifest_out.update({
                         "player_name": str(man_doc.get("player_name") or "").strip(),
@@ -554,12 +636,23 @@ def ingest_bundle(
                 _stage_upload(man_doc, staged_uploads)
 
             zip_records = 0
-            for nm in r2_sync.iter_zip_profile_members(zf):
+            seen_prof_digests: set[bytes] = set()
+            for nm in reversed(r2_sync.iter_zip_profile_members(zf)):
                 raw_prof = _read_zip_capped(zf, nm, r2_sync.MAX_ZIP_PROFILE_BYTES)
+                p_digest = hashlib.sha256(raw_prof).digest()
+                if p_digest in seen_prof_digests:
+                    zip_records += 1
+                    continue
+                seen_prof_digests.add(p_digest)
                 blob = sanitize.loads_strict_json(raw_prof)
                 if not isinstance(blob, dict):
                     raise ValueError(f"Expected JSON object in {path.name}:{nm}")
-                _stage_profile_blob(blob, staged_profiles)
+                file_staged: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]] = {}
+                _stage_profile_blob(blob, file_staged, now_ts=ref_now)
+                for mk, val in file_staged.items():
+                    prev = staged_profiles.get(mk)
+                    if prev is None or val[1] > prev[1]:
+                        staged_profiles[mk] = val
                 zip_records += 1
 
             vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
@@ -570,7 +663,7 @@ def ingest_bundle(
                     raise ValueError(f"Expected JSON array in {path.name}:replays/vbr_replays.json")
                 for item in entries:
                     if isinstance(item, dict):
-                        _stage_vbr_item(item, f"{path.name}.vbr", 0.0, staged_vbr)
+                        _stage_vbr_item(item, f"{path.name}.vbr", 0.0, staged_vbr, rich_map=staged_vbr_rich, now_ts=ref_now)
                         zip_records += 1
             else:
                 raw_vbr_names = sorted(
@@ -590,6 +683,8 @@ def ingest_bundle(
                         nm,
                         mt_ts,
                         staged_vbr,
+                        rich_map=staged_vbr_rich,
+                        now_ts=ref_now,
                     )
                     zip_records += 1
 
@@ -623,7 +718,7 @@ def ingest_bundle(
         manifest_obj = doc.get("manifest")
         collected_ts = 0.0
         if isinstance(manifest_obj, dict) and manifest_obj.get("collected_at_utc") not in (None, ""):
-            iso_col = sanitize.validate_iso_utc(manifest_obj["collected_at_utc"], field="manifest.collected_at_utc")
+            iso_col = sanitize.validate_iso_utc(manifest_obj["collected_at_utc"], field="manifest.collected_at_utc", now_ts=ref_now)
             collected_ts = r2_sync._parse_iso_utc_ts(iso_col)
         if manifest_out is not None and isinstance(manifest_obj, dict):
             manifest_out.update({
@@ -632,10 +727,10 @@ def ingest_bundle(
                 "collected_at_utc": str(manifest_obj.get("collected_at_utc") or manifest_obj.get("submitted_at_utc") or "").strip(),
             })
         for pb in _extract_profile_blobs_from_doc(doc):
-            _stage_profile_blob(pb, staged_profiles)
+            _stage_profile_blob(pb, staged_profiles, already_scrubbed=True, now_ts=ref_now)
         for item in doc.get("vbr_replays") or []:
             if isinstance(item, dict):
-                _stage_vbr_item(item, f"{path.name}.vbr", collected_ts, staged_vbr)
+                _stage_vbr_item(item, f"{path.name}.vbr", collected_ts, staged_vbr, rich_map=staged_vbr_rich, now_ts=ref_now)
         raw_pbp = doc.get("pbp_rallies") if doc.get("pbp_rallies") is not None else doc.get("rallies")
         if isinstance(raw_pbp, list):
             _stage_pbp_list(raw_pbp, staged_pbp)
@@ -651,74 +746,15 @@ def ingest_bundle(
         "pbp_rallies": list(staged_pbp.values()),
     })
 
-    profile_added = profile_updated = 0
-    vbr_added = vbr_updated = 0
-    pbp_sessions_updated = 0
-    pbp_deleted = False
-    uploads_added = 0
     now_iso = _utc_now_iso()
-
     with (conn if manage_txn else contextlib.nullcontext()):
-        for mkey, (ts_int, rich, m) in staged_profiles.items():
-            rich_json, m_json = _dumps_compact(list(rich)), _dumps_compact(m)
-            row = conn.execute("SELECT richness_json, match_json FROM profile_matches WHERE match_key = ?", (mkey,)).fetchone()
-            if row is None:
-                conn.execute("INSERT INTO profile_matches (match_key, ts_int, richness_json, match_json) VALUES (?, ?, ?, ?)", (mkey, ts_int, rich_json, m_json))
-                profile_added += 1
-            elif rich >= (old_rich := tuple(json.loads(row[0]))) and (rich > old_rich or m_json != row[1]):
-                conn.execute("UPDATE profile_matches SET ts_int = ?, richness_json = ?, match_json = ? WHERE match_key = ?", (ts_int, rich_json, m_json, mkey))
-                profile_updated += 1
-
-        for rkey, (vbr_ts, item) in staged_vbr.items():
-            snaps = item.get("snaps")
-            ev_count, coord_count, has_spatial, has_blk = sanitize.vbr_richness_tuple(item["events"], item["meta"], snaps)
-            new_rich = (ev_count, coord_count, has_spatial, has_blk)
-            row = conn.execute(
-                "SELECT event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
-                "json_extract(meta_json, '$.blk_attr') FROM vbr_replays WHERE replay_key = ?", (rkey,)
-            ).fetchone()
-            old_rich = (int(row[0]), int(row[1] or 0), int(row[2] or 0), int(row[3] or 0)) if row is not None else None
-            if old_rich is None or new_rich > old_rich:
-                match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
-                snaps_json = _dumps_compact(snaps) if snaps else None
-                vals = (
-                    item["file"], item["mtime_utc"], float(vbr_ts), ev_count,
-                    _dumps_compact(item["meta"]), _dumps_compact(item["slots"]), _dumps_compact(item["events"]),
-                    match_ev_json, snaps_json, coord_count, has_spatial,
-                )
-                if old_rich is None:
-                    conn.execute(
-                        "INSERT INTO vbr_replays (replay_key, file_name, mtime_utc, mtime_ts, event_count, meta_json, slots_json, events_json, match_events_json, snaps_json, coord_count, has_spatial) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rkey, *vals),
-                    )
-                    vbr_added += 1
-                else:
-                    conn.execute(
-                        "UPDATE vbr_replays SET file_name=?, mtime_utc=?, mtime_ts=?, event_count=?, meta_json=?, slots_json=?, events_json=?, match_events_json=?, snaps_json=?, coord_count=?, has_spatial=? WHERE replay_key=?",
-                        (*vals, rkey),
-                    )
-                    vbr_updated += 1
-
-        for sk, rs in staged_pbp.items():
-            if not rs:
-                continue
-            updated, deleted = _upsert_pbp_session(conn, sk, str(rs[0].get("src") or "archive"), rs)
-            pbp_sessions_updated += int(updated)
-            pbp_deleted = pbp_deleted or deleted
-
-        for (id_key, at), (nm, sid4) in staged_uploads.items():
-            exists = conn.execute("SELECT 1 FROM recent_uploads WHERE identity_key = ? AND uploaded_at = ?", (id_key, at)).fetchone()
-            conn.execute(
-                "INSERT INTO recent_uploads (identity_key, uploaded_at, name, sid4) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(identity_key, uploaded_at) DO UPDATE SET name = excluded.name, sid4 = excluded.sid4",
-                (id_key, at, nm, sid4),
-            )
-            uploads_added += int(exists is None)
-
-        conn.execute("INSERT OR REPLACE INTO ingested_bundles (sha256, source_name, ingested_at_utc) VALUES (?, ?, ?)", (digest, path.name, now_iso))
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
-        if profile_added or profile_updated or vbr_added or vbr_updated or pbp_sessions_updated:
-            _cc.invalidate_verify_counts(conn)
+        (
+            profile_added, profile_updated, vbr_added, vbr_updated,
+            pbp_sessions_updated, pbp_deleted, uploads_added,
+        ) = _cc.upsert_staged_tables(
+            conn, staged_profiles, staged_vbr, staged_vbr_rich, staged_pbp, staged_uploads,
+            digest=digest, source_name=path.name, now_iso=now_iso, chunk_size=_SQL_IN_CHUNK,
+        )
 
     if pbp_deleted and vacuum and manage_txn:
         conn.execute("VACUUM")
@@ -896,9 +932,16 @@ def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
     conn = _open_existing_db(db_path)
     try:
         rows = conn.execute("SELECT rally_json FROM pbp_rallies ORDER BY session_key, rally_idx").fetchall()
-        return [json.loads(r[0]) for r in rows]
     finally:
         conn.close()
+    loads = json.loads
+    was_gc = gc.isenabled()
+    gc.disable()
+    try:
+        return [loads(r[0]) for r in rows]
+    finally:
+        if was_gc:
+            gc.enable()
 
 
 def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int = 30) -> list[dict[str, str]]:

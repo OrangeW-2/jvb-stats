@@ -537,29 +537,72 @@ def _quarantine_submission(client_fn: Any, key: str, bp: pathlib.Path, exc: Exce
     return rejected_key
 
 
+def _write_github_output(out_path: pathlib.Path | None, *, has_work: bool) -> None:
+    if out_path is None:
+        return
+    with out_path.open("a", encoding="utf-8") as fh:
+        fh.write(f"has_work={'true' if has_work else 'false'}\n")
+
+
 def cmd_pull(args: argparse.Namespace) -> int:
     """Download Silver SQLite corpus (or legacy baseline on first migration) and pending submissions from R2."""
     import corpus_db
+    import player_history
 
     out_dir, pbp_out = args.out_dir, args.pbp_archive
     out_dir.mkdir(parents=True, exist_ok=True)
     pbp_out.parent.mkdir(parents=True, exist_ok=True)
     resolved_out = out_dir.resolve()
+    gh_out: pathlib.Path | None = getattr(args, "github_output", None)
+    skip_if_no_work = bool(getattr(args, "skip_if_no_work", False))
 
     client = create_r2_client(args.bucket)
-    corpus_keys = client.list_prefix("corpus/")
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fut_corpus = ex.submit(client.list_prefix, "corpus/")
+        fut_subs = ex.submit(client.list_prefix, "submissions/")
+        corpus_keys = fut_corpus.result()
+        raw_sub_keys = fut_subs.result()
+
     counts = {"sqlite": 0, "pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "legacy_corpus": 0, "community_inbox": 0}
     bootstrap_files: list[str] = []
     needs_bootstrap = corpus_db.CORPUS_R2_KEY not in corpus_keys
-    corpus_etag: str | None = None
+    existing_snapshots = sorted(k for k in corpus_keys if k.startswith("corpus/snapshots/"))
+    sub_keys = [
+        key for key in sorted(raw_sub_keys.keys())
+        if (name := posixpath.basename(key.replace("\\", "/")))
+        and name != "pbp_archive.json.gz"
+        and (name.endswith(".zip") or name.endswith(".json.gz"))
+    ]
+    has_work = bool(sub_keys) or needs_bootstrap
+    if skip_if_no_work and not has_work:
+        pending_doc: dict[str, Any] = {
+            "keys": [], "staged": {}, "needs_sqlite_bootstrap": False,
+            "bootstrap_files": [], "existing_snapshots": existing_snapshots,
+        }
+        (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
+        _write_github_output(gh_out, has_work=False)
+        print(f"Pulled R2 {client.bucket}: skipped download (has_work=False, keys=0, bootstrap=False)")
+        return 0
+
+    pending_keys: list[str] = []
+    staged_map: dict[str, str] = {}
+    sub_plan: list[tuple[str, pathlib.Path]] = []
+    used_dest_names: set[str] = set()
+    for idx, key in enumerate(sub_keys):
+        dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix="inbox_")
+        if dest.name in used_dest_names or dest.exists():
+            dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix=f"inbox_{idx}_")
+        used_dest_names.add(dest.name)
+        pending_keys.append(key)
+        staged_map[key] = dest.name
+        sub_plan.append((key, dest))
+    counts["community_inbox"] = len(sub_plan)
 
     zst_path = out_dir / f"{corpus_db.CORPUS_DB_FILENAME}.zst"
-    if not needs_bootstrap:
-        raw_zst, corpus_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
-        corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
-        zst_path.write_bytes(raw_zst)
-        counts["sqlite"] = 1
-    else:
+    corpus_etag: str | None = None
+    hist_meta: dict[str, Any] = {}
+    baseline_plan: list[tuple[str, pathlib.Path, str]] = []
+    if needs_bootstrap:
         zst_path.unlink(missing_ok=True)
         baseline_keys = sorted(client.list_prefix("baseline/").keys())
         if not baseline_keys:
@@ -570,44 +613,50 @@ def cmd_pull(args: argparse.Namespace) -> int:
             if not name:
                 continue
             if norm_key == "baseline/pbp_archive.json.gz":
-                pbp_out.write_bytes(client.get_bytes(key))
-                bootstrap_files.append(str(pbp_out))
-                counts["pbp_archive"] += 1
+                baseline_plan.append((key, pbp_out, "pbp_archive"))
             elif (norm_key.startswith("baseline/submissions/") and name.endswith(".zip")) or (norm_key.startswith("baseline/local_") and name.endswith(".json.gz")):
                 dest = _safe_pulled_dest(out_dir, resolved_out, key)
-                dest.write_bytes(client.get_bytes(key))
-                bootstrap_files.append(str(dest))
-                counts["baseline_zips" if name.endswith(".zip") else "baseline_json_gz"] += 1
+                baseline_plan.append((key, dest, "baseline_zips" if name.endswith(".zip") else "baseline_json_gz"))
         if "corpus/community_corpus.json.gz" in corpus_keys:
             dest = _safe_pulled_dest(out_dir, resolved_out, "corpus/community_corpus.json.gz")
-            dest.write_bytes(client.get_bytes("corpus/community_corpus.json.gz"))
-            bootstrap_files.append(str(dest))
-            counts["legacy_corpus"] += 1
+            baseline_plan.append(("corpus/community_corpus.json.gz", dest, "legacy_corpus"))
+        bootstrap_files = [str(dst) for _, dst, _ in baseline_plan]
+        for _, _, ckey in baseline_plan:
+            counts[ckey] += 1
 
-    pending_keys: list[str] = []
-    staged_map: dict[str, str] = {}
-    for idx, key in enumerate(sorted(client.list_prefix("submissions/").keys())):
-        name = posixpath.basename(key.replace("\\", "/"))
-        if not name or name == "pbp_archive.json.gz" or not (name.endswith(".zip") or name.endswith(".json.gz")):
-            continue
-        dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix="inbox_")
-        if dest.exists():
-            dest = _safe_pulled_dest(out_dir, resolved_out, key, prefix=f"inbox_{idx}_")
+    def _pull_sqlite() -> str | None:
+        raw_zst, etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
+        corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
+        zst_path.write_bytes(raw_zst)
+        return etag
+
+    def _download_to(key: str, dest: pathlib.Path) -> None:
         dest.write_bytes(client.get_bytes(key))
-        pending_keys.append(key)
-        staged_map[key] = dest.name
-        counts["community_inbox"] += 1
 
-    pending_doc: dict[str, Any] = {
+    total_jobs = (1 if not needs_bootstrap else len(baseline_plan)) + len(sub_plan) + 1
+    with ThreadPoolExecutor(max_workers=min(8, max(1, total_jobs))) as ex:
+        fut_sqlite = ex.submit(_pull_sqlite) if not needs_bootstrap else None
+        fut_hist = ex.submit(player_history.pull_from_r2, client, corpus_keys, out_dir, hist_meta)
+        dl_futs = [ex.submit(_download_to, key, dest) for key, dest, _ in baseline_plan]
+        dl_futs.extend(ex.submit(_download_to, key, dest) for key, dest in sub_plan)
+        if fut_sqlite is not None:
+            corpus_etag = fut_sqlite.result()
+            counts["sqlite"] = 1
+        counts["player_history"] = int(fut_hist.result())
+        for fut in dl_futs:
+            fut.result()
+
+    pending_doc = {
         "keys": pending_keys, "staged": staged_map,
         "needs_sqlite_bootstrap": needs_bootstrap, "bootstrap_files": bootstrap_files,
+        "existing_snapshots": existing_snapshots,
+        **hist_meta,
     }
     if not needs_bootstrap:
         pending_doc["corpus_etag"] = corpus_etag
         pending_doc["corpus_zst"] = zst_path.name
-    import player_history
-    counts["player_history"] = int(player_history.pull_from_r2(client, corpus_keys, out_dir, pending_doc))
     (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
+    _write_github_output(gh_out, has_work=has_work)
     print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     return 0
 
@@ -667,10 +716,10 @@ def _extract_meta_content(html: str, meta_name: str) -> str | None:
     return None
 
 
-def _load_strict_no_sid64(path: pathlib.Path, sid64_re: re.Pattern[str]) -> Any:
+def _load_strict_no_sid64(path: pathlib.Path, sid64_re: re.Pattern[bytes]) -> Any:
     if not path.exists():
         raise RuntimeError(f"Missing Gold split artifact {path}")
-    raw = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
     if sid64_re.search(raw):
         raise AssertionError(f"Full 17-digit SteamID64 found in {path}")
     return sanitize.loads_strict_json(raw)
@@ -684,10 +733,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if m_ph := re.search(r"__[A-Z0-9_]+__", html):
         raise AssertionError(f"Unreplaced template placeholder {m_ph.group(0)!r} in {html_path}")
     sid64_re = re.compile(r"7656119\d{10}")
+    sid64_bre = re.compile(rb"7656119[0-9]{10}")
     if sid64_re.search(html):
         raise AssertionError(f"Full 17-digit SteamID64 found in {html_path}")
 
-    checked_scripts = 0
     ext_srcs: list[str] = []
     local_js: list[pathlib.Path] = []
     inline_bodies: list[str] = []
@@ -703,13 +752,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 local_js.append(js_path)
         elif body.strip():
             inline_bodies.append(body)
-    if len(local_js) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(local_js))) as ex:
-            list(ex.map(lambda jp: subprocess.run(["node", "--check", str(jp)], check=True), local_js))
-    elif local_js:
-        subprocess.run(["node", "--check", str(local_js[0])], check=True)
-    for body in inline_bodies:
-        _node_check_inline(body)
     checked_scripts = len(local_js) + len(inline_bodies)
     if checked_scripts == 0:
         raise RuntimeError(f"No verifiable <script> blocks or external scripts found in {html_path}")
@@ -719,61 +761,76 @@ def cmd_verify(args: argparse.Namespace) -> int:
         m_data is None and any(re.search(r"(?:^|/)assets/app\.[^/\"']+\.js(?:\?|$)", s) for s in ext_srcs)
     )
 
-    if is_split:
-        data_dir = html_path.parent / "data"
-        site_data = _load_strict_no_sid64(data_dir / "summary.json", sid64_re)
-        meta = site_data["meta"]
-        html_ver = _extract_meta_content(html, "jvb-data-ver")
-        if not html_ver or html_ver != str(meta.get("data_ver") or ""):
-            raise AssertionError(f"HTML jvb-data-ver={html_ver!r} != summary meta.data_ver={meta.get('data_ver')!r}")
+    with ThreadPoolExecutor(max_workers=min(8, max(2, checked_scripts + 4))) as ex:
+        node_futs = [ex.submit(subprocess.run, ["node", "--check", str(jp)], check=True) for jp in local_js]
+        node_futs.extend(ex.submit(_node_check_inline, body) for body in inline_bodies)
 
-        mi_doc = _load_strict_no_sid64(data_dir / "matches_index.json", sid64_re)
-        if len(mi_doc.get("matches") or []) != int(meta.get("mmr_matches", -1)):
-            raise AssertionError(f"matches_index.json length {len(mi_doc.get('matches') or [])} != meta.mmr_matches {meta.get('mmr_matches')}")
+        if is_split:
+            data_dir = html_path.parent / "data"
+            site_data = _load_strict_no_sid64(data_dir / "summary.json", sid64_bre)
+            meta = site_data["meta"]
+            html_ver = _extract_meta_content(html, "jvb-data-ver")
+            if not html_ver or html_ver != str(meta.get("data_ver") or ""):
+                raise AssertionError(f"HTML jvb-data-ver={html_ver!r} != summary meta.data_ver={meta.get('data_ver')!r}")
 
-        for subdir, count_key in (("players", "player_buckets"), ("matches", "match_buckets")):
-            n_b = int(meta.get(count_key, 0))
-            if n_b <= 0:
-                raise AssertionError(f"Invalid {count_key}={n_b} in summary.json")
-            for bi in range(n_b):
-                bp = data_dir / subdir / f"b_{bi:02d}.json"
-                b_obj = _load_strict_no_sid64(bp, sid64_re)
+            expected_ver = meta.get("data_ver")
+            bucket_paths: list[pathlib.Path] = []
+            for subdir, count_key in (("players", "player_buckets"), ("matches", "match_buckets")):
+                n_b = int(meta.get(count_key, 0))
+                if n_b <= 0:
+                    raise AssertionError(f"Invalid {count_key}={n_b} in summary.json")
+                bucket_paths.extend(data_dir / subdir / f"b_{bi:02d}.json" for bi in range(n_b))
+
+            def _check_bucket(bp: pathlib.Path) -> None:
+                b_obj = _load_strict_no_sid64(bp, sid64_bre)
                 if not isinstance(b_obj, dict) or "ver" not in b_obj or not isinstance(b_obj.get("items"), dict):
                     raise AssertionError(f"Invalid versioned bucket schema in {bp}")
-                if b_obj.get("ver") != meta.get("data_ver"):
-                    raise AssertionError(f"Bucket {bp} ver={b_obj.get('ver')!r} != {meta.get('data_ver')!r}")
+                if b_obj.get("ver") != expected_ver:
+                    raise AssertionError(f"Bucket {bp} ver={b_obj.get('ver')!r} != {expected_ver!r}")
 
-        for asset_name in REQUIRED_STATIC_ASSETS:
-            if not (html_path.parent / asset_name).is_file():
-                raise RuntimeError(f"Missing required static asset {html_path.parent / asset_name}")
-        mode_tag = f"split({meta['player_buckets']}p/{meta['match_buckets']}m)"
-    else:
-        if not m_data:
-            raise RuntimeError(f"Missing SITE_DATA JSON payload in {html_path}")
-        raw_json = m_data.group(1)
-        if "</script" in raw_json.lower():
-            raise AssertionError(f"Unescaped </script tag found in SITE_DATA of {html_path}")
-        site_data = sanitize.loads_strict_json(raw_json)
-        meta = site_data["meta"]
-        mode_tag = "inline"
+            mi_fut = ex.submit(_load_strict_no_sid64, data_dir / "matches_index.json", sid64_bre)
+            bucket_futs = [ex.submit(_check_bucket, bp) for bp in bucket_paths]
 
-    for req_key, floor in {"mmr_matches": 300, "mmr_players": 800, "box_matches": 200, "pbp_rallies": 10000}.items():
-        if int(meta.get(req_key, 0)) < floor:
-            raise AssertionError(f"Expected meta.{req_key} >= {floor}, got {meta.get(req_key)}")
+            for asset_name in REQUIRED_STATIC_ASSETS:
+                if not (html_path.parent / asset_name).is_file():
+                    raise RuntimeError(f"Missing required static asset {html_path.parent / asset_name}")
 
-    rmeta = (site_data.get("roles") or {}).get("meta") or {}
-    deltas: dict[str, float] = {}
-    for dk in ("mean_human_lib_delta_100", "mean_human_set_delta_100", "mean_human_spk_delta_100"):
-        if dk in rmeta and rmeta[dk] is not None:
-            val = float(rmeta[dk])
-            deltas[dk] = val
-            if abs(val) >= 0.1:
-                raise AssertionError(f"OOF role delta {dk}={val} exceeds zero-centering tolerance (< 0.1)")
+            mi_doc = mi_fut.result()
+            if len(mi_doc.get("matches") or []) != int(meta.get("mmr_matches", -1)):
+                raise AssertionError(f"matches_index.json length {len(mi_doc.get('matches') or [])} != meta.mmr_matches {meta.get('mmr_matches')}")
+            for bf in bucket_futs:
+                bf.result()
+            mode_tag = f"split({meta['player_buckets']}p/{meta['match_buckets']}m)"
+        else:
+            if not m_data:
+                raise RuntimeError(f"Missing SITE_DATA JSON payload in {html_path}")
+            raw_json = m_data.group(1)
+            if "</script" in raw_json.lower():
+                raise AssertionError(f"Unescaped </script tag found in SITE_DATA of {html_path}")
+            site_data = sanitize.loads_strict_json(raw_json)
+            meta = site_data["meta"]
+            mode_tag = "inline"
 
-    prev_db: pathlib.Path | None = getattr(args, "prev_db", None)
-    if prev_db is not None and prev_db.exists():
-        import corpus_db
-        corpus_db.verify_against_prev_db(prev_db, meta)
+        for req_key, floor in {"mmr_matches": 300, "mmr_players": 800, "box_matches": 200, "pbp_rallies": 10000}.items():
+            if int(meta.get(req_key, 0)) < floor:
+                raise AssertionError(f"Expected meta.{req_key} >= {floor}, got {meta.get(req_key)}")
+
+        rmeta = (site_data.get("roles") or {}).get("meta") or {}
+        deltas: dict[str, float] = {}
+        for dk in ("mean_human_lib_delta_100", "mean_human_set_delta_100", "mean_human_spk_delta_100"):
+            if dk in rmeta and rmeta[dk] is not None:
+                val = float(rmeta[dk])
+                deltas[dk] = val
+                if abs(val) >= 0.1:
+                    raise AssertionError(f"OOF role delta {dk}={val} exceeds zero-centering tolerance (< 0.1)")
+
+        prev_db: pathlib.Path | None = getattr(args, "prev_db", None)
+        if prev_db is not None and prev_db.exists():
+            import corpus_db
+            corpus_db.verify_against_prev_db(prev_db, meta)
+
+        for nf in node_futs:
+            nf.result()
 
     print(
         f"Verified {html_path} [{mode_tag}]: node --check OK, matches={meta['mmr_matches']}, "
@@ -795,6 +852,8 @@ def main() -> int:
     p_pull.add_argument("--out-dir", type=pathlib.Path, required=True)
     p_pull.add_argument("--pbp-archive", type=pathlib.Path, required=True)
     p_pull.add_argument("--bucket", default=None)
+    p_pull.add_argument("--github-output", type=pathlib.Path, default=None)
+    p_pull.add_argument("--skip-if-no-work", action="store_true")
     for cname, chelp in (("validate-inbox", "Validate staged inbox bundles and quarantine invalid submissions."), ("compact", "Archive pending submissions to Bronze and compact into Silver SQLite.")):
         p = sub.add_parser(cname, help=chelp)
         p.add_argument("--staging-dir", type=pathlib.Path, required=True)
