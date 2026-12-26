@@ -103,7 +103,8 @@
     const firstCtx = items.find(it => it.ctx && Array.isArray(it.ctx.tw))?.ctx || null;
     const teamWon = firstCtx ? { [0]: firstCtx.tw[0], [1]: firstCtx.tw[1] } : null;
     const teamDir = (firstCtx && Array.isArray(firstCtx.td)) ? { [0]: firstCtx.td[0], [1]: firstCtx.td[1] } : null;
-    return { items, maxRallies, teamWon, teamDir };
+    const teamErr = (firstCtx && Array.isArray(firstCtx.te)) ? { [0]: firstCtx.te[0], [1]: firstCtx.te[1] } : null;
+    return { items, maxRallies, teamWon, teamDir, teamErr };
   }
 
   function mrByRole(a, b) {
@@ -120,14 +121,15 @@
   }
 
   // bx: 0=kill,1=att,2=att_err,3=stuffed,4=t2_kill,5=t2_n,6=t2_err,
-  // 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err
+  // 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err,
+  // 17=hit_err,18=set_err,19=other_err
   function mrSimpleRow(it, scale) {
     const r = it.raw, bx = it.bx;
     const attr = it.canClick ? ` class="mr-brow clickable" data-modal-mmr="${it.mmrIdx}" data-modal-pbp="${it.pbpIdx}" tabindex="0"` : ` class="mr-brow"`;
     const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname">${esc(it.name)}</span>${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
     const epaCell = `<td title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"><div class="mr-bepa"><span class="mr-bepa-val ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</span>${mrBarHtml(it.epa, scale)}</div></td>`;
     if (!bx) {
-      return `<tr${attr}>${nameCell}${epaCell}<td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`;
+      return `<tr${attr}>${nameCell}${epaCell}<td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`;
     }
     const pts = bx[0] + bx[4] + bx[7] + bx[8] + bx[10];
     const pParts = [];
@@ -137,10 +139,23 @@
     if (bx[8]) pParts.push(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"}`);
     if (bx[10]) pParts.push(`${bx[10]} ace${bx[10] === 1 ? "" : "s"}`);
     if (bx[11] > 0) pParts.push(`${bx[12]} srv err / ${bx[11]} srv`);
-    const ptsCell = `<td class="${pts ? "mr-bpts" : "mr-dash"}" title="${esc(pParts.join(" · "))}">${pts}</td>`;
+    const ptsCell = `<td class="${pts ? "mr-bpts" : "mr-dash"}"${pParts.length ? ` title="${esc(pParts.join(" · "))}"` : ""}>${pts}</td>`;
+
+    let errCell = `<td class="mr-dash">-</td>`;
+    if (bx.length >= 20) {
+      const eSrv = bx[12] || 0, eHit = bx[17] || 0, eSet = bx[18] || 0, eOth = bx[19] || 0;
+      const totErr = eSrv + eHit + eSet + eOth;
+      const eParts = [];
+      if (eHit) eParts.push(`${eHit} hit${eHit === 1 ? "" : "s"} out/net`);
+      if (eSrv) eParts.push(`${eSrv} bad srv${eSrv === 1 ? "" : "s"}`);
+      if (eSet) eParts.push(`${eSet} bad set${eSet === 1 ? "" : "s"}`);
+      if (eOth) eParts.push(`${eOth} other fault${eOth === 1 ? "" : "s"}`);
+      const errTip = totErr ? eParts.join(" · ") : "0 self-inflicted errors";
+      errCell = `<td class="${totErr ? "mr-berr" : "mr-dash"}" title="${esc(errTip)}">${totErr}</td>`;
+    }
 
     let atkCell = `<td class="mr-dash">-</td>`;
-    if (it.role === "set" && bx[5] > 0) {
+    if (bx[5] > 0) {
       const tip = `2nd-touch: ${bx[4]} kill${bx[4] === 1 ? "" : "s"} / ${bx[5]} plays · ${bx[6]} err/stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-btag">2T</span><span class="mr-bval">${bx[4]}</span><span class="mr-bden">/${bx[5]}</span></td>`;
     } else if (bx[1] > 0 && (r[6] || 0) > 0) {
@@ -157,17 +172,17 @@
 
     const hasSetSub = r.length > 17 && r[17] !== undefined;
     const pureN = hasSetSub ? Math.max(0, (r[8] || 0) - (r[15] || 0)) : 0;
-    const setCell = (it.role === "set" && pureN > 0)
+    const setCell = ((it.role === "set" || bx[5] > 0) && pureN > 0)
       ? `<td title="${esc(`${pureN} pure sets · ${r[16]}/${r[17]} assists`)}"><span class="mr-bval">${pureN}</span> <span class="mr-bden">· ${r[16]} ast</span></td>`
       : `<td class="mr-dash">-</td>`;
 
-    const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined;
-    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} err${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
+    const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined && r[19] !== null && r[19] !== undefined;
+    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} lost${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
     const defCell = bx[15] > 0
       ? `<td title="${esc(defTip)}"><span class="mr-bval">${bx[15]}</span></td>`
       : `<td class="mr-dash">-</td>`;
 
-    return `<tr${attr}>${nameCell}${epaCell}${ptsCell}${atkCell}${blkCell}${setCell}${defCell}</tr>`;
+    return `<tr${attr}>${nameCell}${epaCell}${ptsCell}${errCell}${atkCell}${blkCell}${setCell}${defCell}</tr>`;
   }
 
   function mrAdvRow(it, scale) {
@@ -381,7 +396,7 @@
     }
 
     mrSetHeaderState(metaParts.join(" · "), ts, true);
-    const { items, teamWon, teamDir } = mrParseRows(grades, winSide, winTeam, loseTeam, mode);
+    const { items, teamWon, teamDir, teamErr } = mrParseRows(grades, winSide, winTeam, loseTeam, mode);
     const maxAbsEpa = Math.max(3.0, ...items.map(it => Math.abs(it.epa)));
     const allWin = items.filter(it => it.isWin);
     const allLoss = items.filter(it => !it.isWin);
@@ -394,13 +409,25 @@
     const loseCpu = loseTeam.filter(i => i < 0).length;
     const scaleTxt = fmt(maxAbsEpa, 1);
 
-    const bandStat = (side, sideSubs) => {
-      if (!teamWon || !teamDir || !teamWon[side]) return "";
-      const won = teamWon[side], dir = teamDir[side], oppErr = Math.max(0, won - dir);
-      const tip = `${dir} from kills, 2T, blocks & aces${sideSubs ? " (incl. fill-ins)" : ""} · ${oppErr} from opponent errors`;
+    const bandStat = (side, sideSubs, oppSubs, sideCpu, oppCpu) => {
+      if (!teamWon || teamWon[side] === undefined || teamWon[side] === null) return "";
+      const won = Number(teamWon[side] || 0);
+      const inclNote = (hasS, hasC) => (hasS && hasC) ? " (incl. fill-ins & CPUs)" : (hasS ? " (incl. fill-ins)" : (hasC ? " (incl. CPUs)" : ""));
+      if (teamErr) {
+        const ownErr = Number(teamErr[side] || 0), oppErr = Number(teamErr[1 - side] || 0);
+        if (won === 0 && ownErr === 0) return "";
+        const earned = Math.max(0, won - oppErr);
+        const ownNote = inclNote(sideSubs > 0, sideCpu > 0);
+        const oppNote = inclNote(oppSubs > 0, oppCpu > 0);
+        const tip = `${earned} earned on plays${ownNote} · ${oppErr} from opponent errors${oppNote} · ${ownErr} own errors made${ownNote}`;
+        return `<span class="mr-band-stat" title="${esc(tip)}">${earned} / ${won} earned · ${ownErr} err</span>`;
+      }
+      if (!won || !teamDir) return "";
+      const dir = Number(teamDir[side] || 0), oppErr = Math.max(0, won - dir);
+      const tip = `${dir} from kills, 2T, blocks & aces${inclNote(sideSubs > 0, sideCpu > 0)} · ${oppErr} from opponent errors`;
       return `<span class="mr-band-stat" title="${esc(tip)}">${dir} / ${won} on plays</span>`;
     };
-    const cpuBox = n => n > 0 ? Array.from({ length: n }, () => `<tr class="mr-brow"><td class="left"><div class="mr-bcell"><span class="mr-role-ic is-sub mr-role-cpu">—</span><span class="muted">[CPU]</span></div></td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`).join("") : "";
+    const cpuBox = n => n > 0 ? Array.from({ length: n }, () => `<tr class="mr-brow"><td class="left"><div class="mr-bcell"><span class="mr-role-ic is-sub mr-role-cpu">—</span><span class="muted">[CPU]</span></div></td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`).join("") : "";
     const cpuAdv = n => n > 0 ? Array.from({ length: n }, () => `<tr class="mr-arow is-sub"><td class="left"><div class="mr-aname"><span class="mr-role-ic is-sub mr-role-cpu">—</span><div><span class="muted">[CPU]</span></div></div></td><td class="muted">-</td><td></td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`).join("") : "";
 
     const subHintParts = [];
@@ -416,23 +443,24 @@
         <div class="mr-box-wrap">
           <table class="mr-box">
             <colgroup>
-              <col style="width:27%"><col style="width:13%"><col style="width:9%">
-              <col style="width:14%"><col style="width:11%"><col style="width:15%"><col style="width:11%">
+              <col style="width:24%"><col style="width:12%"><col style="width:8%"><col style="width:8%">
+              <col style="width:13%"><col style="width:10%"><col style="width:15%"><col style="width:10%">
             </colgroup>
             <thead><tr>
               <th class="left">player</th>
               <th>EPA</th>
               <th>pts</th>
+              <th title="Self-inflicted errors: bad serves, hit outs/nets, bad sets, and ball-handling faults">err</th>
               <th><span class="th-ic"><span style="color:var(--role-spiker);display:inline-flex;">${MR_IC.spkSm}</span>attack</span></th>
               <th><span class="th-ic"><span style="color:var(--role-blocker);display:inline-flex;">${MR_IC.blkSm}</span>blk</span></th>
               <th><span class="th-ic"><span style="color:var(--role-setter);display:inline-flex;">${MR_IC.setSm}</span>set · ast</span></th>
               <th><span class="th-ic"><span style="color:var(--role-libero-ink);display:inline-flex;">${MR_IC.libSm}</span>def</span></th>
             </tr></thead>
             <tbody>
-              <tr class="mr-box-band is-win"><td colspan="7"><div class="mr-band-flex"><span>${esc(winLabel)}</span>${bandStat(winSide, winSubs)}</div></td></tr>
+              <tr class="mr-box-band is-win"><td colspan="8"><div class="mr-band-flex"><span>${esc(winLabel)}</span>${bandStat(winSide, winSubs, loseSubs, winCpu, loseCpu)}</div></td></tr>
               ${coreWin.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}${cpuBox(winCpu)}
-              <tr class="mr-box-spacer"><td colspan="7"></td></tr>
-              <tr class="mr-box-band is-loss"><td colspan="7"><div class="mr-band-flex"><span>${esc(loseLabel)}</span>${bandStat(loseSide, loseSubs)}</div></td></tr>
+              <tr class="mr-box-spacer"><td colspan="8"></td></tr>
+              <tr class="mr-box-band is-loss"><td colspan="8"><div class="mr-band-flex"><span>${esc(loseLabel)}</span>${bandStat(loseSide, loseSubs, winSubs, loseCpu, winCpu)}</div></td></tr>
               ${coreLoss.map(it => mrSimpleRow(it, maxAbsEpa)).join("")}${cpuBox(loseCpu)}
             </tbody>
           </table>
@@ -445,13 +473,13 @@
         <div class="mr-adv-bar">
           <div class="mr-adv-controls">
             <div class="mr-seg" role="tablist" aria-label="Player grouping">
-              <button type="button" data-mr-group="team" class="${mrUi.group === "team" ? "is-active" : ""}">By team</button>
-              <button type="button" data-mr-group="rank" class="${mrUi.group === "rank" ? "is-active" : ""}">Rank all</button>
+              <button type="button" role="tab" aria-selected="${mrUi.group === "team" ? "true" : "false"}" data-mr-group="team" class="${mrUi.group === "team" ? "is-active" : ""}">By team</button>
+              <button type="button" role="tab" aria-selected="${mrUi.group === "rank" ? "true" : "false"}" data-mr-group="rank" class="${mrUi.group === "rank" ? "is-active" : ""}">Rank all</button>
             </div>
             ${subCount > 0 ? `<span class="mr-adv-sep"></span>
             <div class="mr-seg" role="tablist" aria-label="Roster filter">
-              <button type="button" data-mr-subs="hide" class="${!mrUi.showSubs ? "is-active" : ""}">Core ${items.length - subCount}</button>
-              <button type="button" data-mr-subs="show" class="${mrUi.showSubs ? "is-active" : ""}">All ${items.length}</button>
+              <button type="button" role="tab" aria-selected="${!mrUi.showSubs ? "true" : "false"}" data-mr-subs="hide" class="${!mrUi.showSubs ? "is-active" : ""}">Core ${items.length - subCount}</button>
+              <button type="button" role="tab" aria-selected="${mrUi.showSubs ? "true" : "false"}" data-mr-subs="show" class="${mrUi.showSubs ? "is-active" : ""}">All ${items.length}</button>
             </div>` : ""}
           </div>
           <div class="mr-adv-key">
@@ -519,7 +547,11 @@
       openAdvBtn.addEventListener("click", () => {
         if (subCount > 0) {
           mrUi.showSubs = true;
-          body.querySelectorAll("[data-mr-subs]").forEach(b => b.classList.toggle("is-active", b.dataset.mrSubs === "show"));
+          body.querySelectorAll("[data-mr-subs]").forEach(b => {
+            const active = b.dataset.mrSubs === "show";
+            b.classList.toggle("is-active", active);
+            b.setAttribute("aria-selected", active ? "true" : "false");
+          });
         }
         renderAdvBody();
         applyMode("advanced");
@@ -527,12 +559,18 @@
     }
     body.querySelectorAll("[data-mr-group]").forEach(b => b.addEventListener("click", () => {
       mrUi.group = b.dataset.mrGroup;
-      body.querySelectorAll("[data-mr-group]").forEach(x => x.classList.toggle("is-active", x === b));
+      body.querySelectorAll("[data-mr-group]").forEach(x => {
+        x.classList.toggle("is-active", x === b);
+        x.setAttribute("aria-selected", x === b ? "true" : "false");
+      });
       renderAdvBody();
     }));
     body.querySelectorAll("[data-mr-subs]").forEach(b => b.addEventListener("click", () => {
       mrUi.showSubs = b.dataset.mrSubs === "show";
-      body.querySelectorAll("[data-mr-subs]").forEach(x => x.classList.toggle("is-active", x === b));
+      body.querySelectorAll("[data-mr-subs]").forEach(x => {
+        x.classList.toggle("is-active", x === b);
+        x.setAttribute("aria-selected", x === b ? "true" : "false");
+      });
       renderAdvBody();
     }));
 

@@ -80,7 +80,7 @@
 }
 
 .mr-box-wrap { width: 100%; overflow-x: auto; }
-table.mr-box { width: 100%; border-collapse: collapse; min-width: 620px; font-size: 0.86rem; }
+table.mr-box { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 620px; font-size: 0.86rem; }
 table.mr-box thead th {
   position: static; background: transparent; padding: 0 8px 9px;
   text-align: center; font-size: 0.76rem; font-weight: 700; color: var(--ink-muted);
@@ -107,9 +107,10 @@ table.mr-box tr.mr-brow td[title]:hover { box-shadow: inset 0 -2px 0 color-mix(i
 .mr-bname { font-size: 0.9rem; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mr-mvp-pill {
   display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 9999px;
-  font-size: 0.68rem; font-weight: 800; background: var(--warn); color: #111827; flex-shrink: 0;
+  font-size: 0.68rem; font-weight: 800; background: #facc15; color: #111827; flex-shrink: 0;
 }
 .mr-bpts { font-size: 0.98rem; font-weight: 800; color: var(--ink); }
+.mr-berr { font-size: 0.92rem; font-weight: 700; color: var(--neg); }
 .mr-bval { font-size: 0.88rem; font-weight: 700; color: var(--ink); }
 .mr-bden { font-size: 0.74rem; font-weight: 500; color: var(--ink-muted); }
 .mr-btag { font-size: 0.64rem; font-weight: 800; color: var(--role-setter); margin-right: 3px; }

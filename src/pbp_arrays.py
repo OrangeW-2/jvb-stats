@@ -390,11 +390,11 @@ def pack_rallies(
     if n_c:
         change = (~p.c_is_first) & (p.c_side != p.c_prev_side)
         cc = np.cumsum(change.astype(np.int32))
-        p.c_net_cross = cc - cc[r_starts][p.c_rally]
+        c_rstarts = r_starts[p.c_rally]
+        p.c_net_cross = cc - cc[c_rstarts]
         ones = (p.c_side == 1).astype(np.int32)
         cum1 = np.cumsum(ones, dtype=np.int32)
-        prefix_before = cum1[r_starts] - ones[r_starts]
-        before1 = cum1 - ones - prefix_before[p.c_rally]
+        before1 = cum1 - ones - (cum1[c_rstarts] - ones[c_rstarts])
         p.c_prior_same = np.where(p.c_side == 1, before1, p.c_pos - before1).astype(np.int32)
         p.c_prior_opp = (p.c_pos - p.c_prior_same).astype(np.int32)
         r_tot_pos = np.bincount(p.c_rally, weights=ones, minlength=n_r).astype(np.int32)

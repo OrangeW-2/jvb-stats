@@ -13,7 +13,6 @@
     }
 
     const latest = entries[0];
-    let lastFocus = null;
 
     function fmtInline(raw) {
       return esc(String(raw || ""))
@@ -52,15 +51,10 @@
 
     function closeChangelog() {
       markSeen();
-      modal.classList.add("hidden");
-      if (lastFocus && typeof lastFocus.focus === "function" && lastFocus.isConnected) {
-        try { lastFocus.focus({ preventScroll: true }); } catch (_) {}
-      }
-      lastFocus = null;
+      closeModal(modal);
     }
 
-    function openChangelog(triggerEl) {
-      lastFocus = triggerEl || document.activeElement;
+    function openChangelog() {
       if (titleEl) titleEl.textContent = "What's new";
       const olderHtml = entries.slice(1).map(e => renderEntry(e, false)).join("");
       bodyEl.innerHTML = [
@@ -73,12 +67,11 @@
       ].join("");
       const gotIt = document.getElementById("changelog-got-it");
       if (gotIt) gotIt.addEventListener("click", closeChangelog);
-      modal.classList.remove("hidden");
-      if (gotIt) gotIt.focus();
+      openModal(modal, gotIt || closeBtn);
     }
 
     if (closeBtn) closeBtn.addEventListener("click", closeChangelog);
-    if (openBtn) openBtn.addEventListener("click", () => openChangelog(openBtn));
+    if (openBtn) openBtn.addEventListener("click", () => openChangelog());
     modal.addEventListener("click", e => { if (e.target === modal) closeChangelog(); });
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && !modal.classList.contains("hidden")) closeChangelog();
@@ -91,7 +84,7 @@
     let seenId = "";
     try { seenId = localStorage.getItem(SEEN_KEY) || ""; } catch (_) {}
     const currentId = String(latest.id || latest.date || "");
-    if (!hasDirectMatch && currentId && seenId !== currentId) {
-      openChangelog(null);
+    if (!hasDirectMatch && !isAnyModalOpen() && currentId && seenId !== currentId) {
+      openChangelog();
     }
   })();
