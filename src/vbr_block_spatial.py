@@ -1,4 +1,4 @@
-"""Spatial block context, near-drop handoff (A), and plane blow-by penalties (B) for Match Recaps."""
+"""Spatial block context, gated near-drop handoff (A), and nonlinear incoming-speed expectation for Match Recaps."""
 
 from __future__ import annotations
 
@@ -8,17 +8,20 @@ from typing import Any
 
 import numpy as np
 
-BLK_SPD_LAM = 50.0
+import fast_ml
+
+BLK_NL_ALPHA = 20.0
 BLK_NET_Z_MAX = 2.8
 BLK_ATT_X_MAX = 2.5
-BLK_PLANE_X_MAX = 2.5
-BLK_DROP_RADIUS_M = 4.0
+BLK_DROP_RADIUS_M = 3.5
+BLK_DROP_MAX_T = 0.65
+BLK_DROP_BEHIND_Z_MAX = 1.8
+BLK_DROP_BEHIND_Y_MIN = 2.2
 BLK_MIN_AIR_Y = 0.05
-BLK_PLANE_MIN_VZ = 0.5
-BLK_PLANE_MAX_T = 2.5
-BLK_MISS_MIN_SAMPLES = 20
-BLK_SLOPE_MIN_SAMPLES = 50
-_BLK_DROP_KINDS = frozenset({"attack", "tip", "dump"})
+BLK_MIN_SAMPLES = 20
+BLK_MODEL_MIN_SAMPLES = 50
+BLK_DEFAULT_ATT_Y = 3.5
+_PASS_PRECEDING_KINDS = frozenset({"receive", "dig", "bump", "shank", "carom"})
 
 
 def _is_air_blocker(
@@ -63,26 +66,33 @@ def find_near_blocker_drop(
     snaps: list[list[Any]],
     snap_ts: list[float],
 ) -> str | None:
-    """Return closest airborne net defender key for a terminal untouched drop inside 4 m (and closer than grounded defenders)."""
-    from vbr_spatial import SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK, find_snap_at
+    """Return closest attacker-aligned airborne net defender for a fast attack drop near the net."""
+    from vbr_spatial import BALL_FLOOR_Y, SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK, find_snap_at, is_valid_floor_p, predict_landing_xz
 
-    if c["kind"] not in _BLK_DROP_KINDS:
+    if c["kind"] != "attack":
         return None
     smap = r.get("_slot_map")
     fp = r.get("floor_p")
-    cp, ct = c.get("p"), c.get("t")
-    if not smap or not isinstance(fp, (list, tuple)) or len(fp) != 3:
+    cp, cd, ct = c.get("p"), c.get("d"), c.get("t")
+    if not smap or not isinstance(cp, (list, tuple)) or len(cp) != 3 or ct is None:
         return None
-    if not isinstance(cp, (list, tuple)) or len(cp) != 3 or ct is None:
+    if not is_valid_floor_p(fp, ref_z=float(cp[2])):
         return None
-    fx, fz = float(fp[0]), float(fp[2])
-    if (fz > 0.0) == (float(cp[2]) > 0.0):
-        return None
+    if isinstance(cd, (list, tuple)) and len(cd) == 3:
+        pred = predict_landing_xz(
+            float(cp[0]), float(cp[1]), float(cp[2]),
+            float(cd[0]), float(cd[1]), float(cd[2]),
+            target_y=BALL_FLOOR_Y, kind="attack", is_float=False,
+        )
+        if pred is not None and pred[2] > BLK_DROP_MAX_T:
+            return None
     sn = find_snap_at(snaps, snap_ts, float(ct), "c")
     if sn is None:
         return None
+    fx, fz = float(fp[0]), float(fp[2])
+    att_x = float(cp[0])
     def_side = -int(c["side"])
-    best_kp: str | None = None
+    best_ab: tuple[str, float, float, float] | None = None
     best_d = math.inf
     grd_d = math.inf
     for pl in sn[9]:
@@ -91,56 +101,42 @@ def find_near_blocker_drop(
             continue
         ab = _is_air_blocker(pl, def_side, smap, SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK)
         if ab is not None:
+            if abs(ab[1] - att_x) >= BLK_ATT_X_MAX:
+                continue
             d = math.hypot(ab[1] - fx, ab[3] - fz)
             if d < best_d:
                 best_d = d
-                best_kp = ab[0]
+                best_ab = ab
         elif not (pl[4] & SNAP_FLAG_AIR):
             d = math.hypot(float(pl[1]) - fx, float(pl[3]) - fz)
             if d < grd_d:
                 grd_d = d
-    if best_kp is not None and best_d < BLK_DROP_RADIUS_M and best_d <= grd_d:
-        return best_kp
+    if best_ab is not None and best_d < BLK_DROP_RADIUS_M and best_d <= grd_d:
+        # Reject drops landing well behind a full-apex blocker (backcourt coverage drop, not blocker fault).
+        if abs(fz) > abs(best_ab[3]) + BLK_DROP_BEHIND_Z_MAX and best_ab[2] >= BLK_DROP_BEHIND_Y_MIN:
+            return None
+        return best_ab[0]
     return None
 
 
-def _ball_x_at_z(cp: list[Any], cd: list[Any], target_z: float) -> float | None:
-    vz = float(cd[2])
-    if abs(vz) < BLK_PLANE_MIN_VZ:
-        return None
-    t = (target_z - float(cp[2])) / vz
-    if t <= 0.0 or t > BLK_PLANE_MAX_T:
-        return None
-    return float(cp[0]) + float(cd[0]) * t
-
-
-def _find_plane_blowby(
-    sn: list[Any],
-    smap: dict[int, tuple[str, int]],
-    att_side: int,
-    cp: list[Any],
-    cd: list[Any],
-) -> tuple[bool, str | None]:
-    """Return `(has_near_air_blocker, closest_blowby_key_if_within_plane_band)`."""
-    from vbr_spatial import SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK
-
-    def_side = -att_side
-    bx = float(cp[0])
-    has_near = False
-    best_dx = BLK_PLANE_X_MAX
-    best_kp: str | None = None
-    for pl in sn[9]:
-        ab = _is_air_blocker(pl, def_side, smap, SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK)
-        if ab is None or abs(ab[1] - bx) >= BLK_ATT_X_MAX:
-            continue
-        has_near = True
-        x_at = _ball_x_at_z(cp, cd, ab[3])
-        if x_at is not None:
-            dx = abs(x_at - ab[1])
-            if dx < best_dx:
-                best_dx = dx
-                best_kp = ab[0]
-    return has_near, best_kp
+def _blk_nl_features(prev_c: dict[str, Any], spd: float) -> list[float]:
+    pk = prev_c["kind"]
+    is_a = 1.0 if pk == "attack" else 0.0
+    is_t = 1.0 if pk in ("tip", "dump") else 0.0
+    is_p = 1.0 if pk in _PASS_PRECEDING_KINDS else 0.0
+    pt2 = 1.0 if prev_c.get("touch_no") == 2 else 0.0
+    p0_pos = prev_c.get("p")
+    att_y = float(p0_pos[1]) if (isinstance(p0_pos, (list, tuple)) and len(p0_pos) == 3) else BLK_DEFAULT_ATT_Y
+    return [
+        is_a,
+        is_t,
+        is_p,
+        pt2,
+        is_a * spd / 30.0,
+        is_a * max(0.0, spd - 28.0) / 15.0,
+        is_a * max(0.0, 22.0 - spd) / 15.0,
+        att_y / 5.0,
+    ]
 
 
 def _med(xs: list[float]) -> float | None:
@@ -163,79 +159,43 @@ def attach_match_role_spatial_ctx(
     display_names: dict[str, str],
     a_claims: dict[tuple[int, int], tuple[str, float]] | None = None,
 ) -> None:
-    """Speed-adjust touched Block EPA, apply A (near-drop handoff) & B (plane blow-by), and attach `row[21]` context."""
+    """Apply OOF nonlinear speed/kind/height touched Block EPA adjustment, Mech A handoff, and `row[21]` context."""
     from vbr_spatial import find_snap_at
 
     claims = a_claims or {}
-    blk_samples: list[tuple[int, float, float]] = []
-    open_samples: list[tuple[int, float]] = []
-    miss_samples: list[tuple[int, float]] = []
+    blk_samples: list[tuple[int, int, int, list[float], float]] = []
 
     for sname, sr_list in sess_to_rallies.items():
         fold = _fold_of_session(sname)
         for ri, r in sr_list:
             cs = r["contacts"]
             w = r["winner_side"]
-            L = len(cs)
-            snaps = r["_snaps"]
-            smap = r["_slot_map"]
-            sts = [float(sn[0]) for sn in snaps]
             for j, c in enumerate(cs):
-                ck = c["kind"]
-                if ck == "block" and j > 0 and c.get("key") and not c["key"].startswith("CPU::"):
-                    d0 = cs[j - 1].get("d")
+                if c["kind"] == "block" and j > 0 and c.get("key") and not c["key"].startswith("CPU::"):
+                    p0 = cs[j - 1]
+                    d0 = p0.get("d")
                     if isinstance(d0, (list, tuple)) and len(d0) == 3:
                         spd = math.sqrt(float(d0[0]) ** 2 + float(d0[1]) ** 2 + float(d0[2]) ** 2)
-                        blk_samples.append((fold, spd, 1.0 if c["side"] == w else 0.0))
-                if ck == "attack" and c.get("touch_no") != 2:
-                    cp, cd, ct = c.get("p"), c.get("d"), c.get("t")
-                    if not isinstance(cp, (list, tuple)) or len(cp) != 3:
-                        continue
-                    if not isinstance(cd, (list, tuple)) or len(cd) != 3 or ct is None:
-                        continue
-                    sn = find_snap_at(snaps, sts, float(ct), "c")
-                    if sn is None:
-                        continue
-                    att_side = int(c["side"])
-                    def_side = -att_side
-                    def_won = 1.0 if w == def_side else 0.0
-                    has_near, blow_kp = _find_plane_blowby(sn, smap, att_side, cp, cd)
-                    if not has_near:
-                        open_samples.append((fold, def_won))
-                    elif (ri, j) not in claims:
-                        nxt = cs[j + 1] if j + 1 < L else None
-                        is_blk = bool(nxt and nxt["side"] == def_side and nxt["kind"] == "block")
-                        if not is_blk and blow_kp is not None:
-                            miss_samples.append((fold, def_won))
+                        feat = _blk_nl_features(p0, spd)
+                        blk_samples.append((fold, ri, j, feat, 1.0 if c["side"] == w else 0.0))
 
-    blk_slope_by_fold: dict[int, tuple[float, float]] = {}
-    if len(blk_samples) >= BLK_SLOPE_MIN_SAMPLES:
+    blk_nl_adj: dict[tuple[int, int], float] = {}
+    if len(blk_samples) >= BLK_MODEL_MIN_SAMPLES:
         f_arr = np.array([x[0] for x in blk_samples], dtype=np.int32)
-        s_arr = np.array([x[1] for x in blk_samples], dtype=np.float64)
-        y_arr = np.array([x[2] for x in blk_samples], dtype=np.float64)
+        X_arr = np.array([x[3] for x in blk_samples], dtype=np.float64)
+        y_arr = np.array([x[4] for x in blk_samples], dtype=np.float64)
         for fold in range(5):
             tr = f_arr != fold
-            if int(tr.sum()) < BLK_MISS_MIN_SAMPLES:
-                blk_slope_by_fold[fold] = (float(s_arr.mean()), 0.0)
+            va = f_arr == fold
+            if not va.any() or int(tr.sum()) < BLK_MIN_SAMPLES:
                 continue
-            mu_s = float(s_arr[tr].mean())
-            sc = s_arr[tr] - mu_s
-            beta = float(np.dot(sc, y_arr[tr] - float(y_arr[tr].mean())) / (float(np.dot(sc, sc)) + BLK_SPD_LAM))
-            blk_slope_by_fold[fold] = (mu_s, beta)
-
-    pen_b_by_fold: dict[int, float] = {}
-    if len(open_samples) >= BLK_MISS_MIN_SAMPLES and len(miss_samples) >= BLK_MISS_MIN_SAMPLES:
-        of_arr = np.array([x[0] for x in open_samples], dtype=np.int32)
-        oy_arr = np.array([x[1] for x in open_samples], dtype=np.float64)
-        mf_arr = np.array([x[0] for x in miss_samples], dtype=np.int32)
-        my_arr = np.array([x[1] for x in miss_samples], dtype=np.float64)
-        for fold in range(5):
-            otr = of_arr != fold
-            mtr = mf_arr != fold
-            if int(otr.sum()) < BLK_MISS_MIN_SAMPLES or int(mtr.sum()) < BLK_MISS_MIN_SAMPLES:
-                pen_b_by_fold[fold] = 0.0
-            else:
-                pen_b_by_fold[fold] = min(0.0, float(my_arr[mtr].mean()) - float(oy_arr[otr].mean()))
+            mu_y = float(y_arr[tr].mean())
+            w_nl, b_nl = fast_ml.ridge_solve_dense(X_arr[tr], y_arr[tr], alpha=BLK_NL_ALPHA, fit_intercept=True)
+            pred_va = np.clip(X_arr[va] @ w_nl + b_nl, 0.05, 0.95)
+            for loc_i, g_i in enumerate(np.flatnonzero(va)):
+                _, ri, j, _, _ = blk_samples[int(g_i)]
+                # Higher expected difficulty (lower predicted win%) credits a positive adjustment to the blocker.
+                blk_nl_adj[(ri, j)] = mu_y - float(pred_va[loc_i])
 
     for mi, sname in match_to_sess_name.items():
         sr_list = sess_to_rallies.get(sname)
@@ -259,19 +219,14 @@ def attach_match_role_spatial_ctx(
                 return (midx, nm_k)
             return unique_name_ident[nm_k] if (nm_k not in dup_names and nm_k in unique_name_ident) else (-1, nm_k)
 
-        fold = _fold_of_session(sname)
-        mu_s, beta_s = blk_slope_by_fold.get(fold, (0.0, 0.0))
-        pen_b = pen_b_by_fold.get(fold, 0.0)
         st_acc: dict[tuple[int, str], list[float]] = {}
         bl_acc: dict[tuple[int, str], list[Any]] = {}
         a_acc: dict[tuple[int, str], list[float]] = {}
-        b_acc: dict[tuple[int, str], int] = {}
         tm_open: dict[int, list[int]] = {0: [0, 0], 1: [0, 0]}
         row_team = {(int(r[1]), str(r[0])): int(r[2]) for r in rows}
 
         for ri, r in sr_list:
             cs = r["contacts"]
-            L = len(cs)
             snaps = r["_snaps"]
             smap = r["_slot_map"]
             sts = [float(sn[0]) for sn in snaps]
@@ -286,17 +241,12 @@ def attach_match_role_spatial_ctx(
                         slot_a[1] -= float(drop_val)
                 kp = c.get("key")
                 ck = c["kind"]
-                cp, cd, ct = c.get("p"), c.get("d"), c.get("t")
+                cp, ct = c.get("p"), c.get("t")
                 if ck == "attack" and c.get("touch_no") != 2 and isinstance(cp, (list, tuple)) and len(cp) == 3 and ct is not None:
                     sn = find_snap_at(snaps, sts, float(ct), "c")
                     if sn is not None:
                         att_side = int(c["side"])
-                        def_side = -att_side
-                        if isinstance(cd, (list, tuple)) and len(cd) == 3:
-                            has_near, blow_kp = _find_plane_blowby(sn, smap, att_side, cp, cd)
-                        else:
-                            has_near = count_near_air_blockers(sn, smap, att_side, float(cp[0])) > 0
-                            blow_kp = None
+                        has_near = count_near_air_blockers(sn, smap, att_side, float(cp[0])) > 0
                         if kp and not kp.startswith("CPU::"):
                             att_tm = row_team.get(_ident(kp))
                             if att_tm in (0, 1):
@@ -304,26 +254,19 @@ def attach_match_role_spatial_ctx(
                                 tm_open[def_tm][1] += 1
                                 if not has_near:
                                     tm_open[def_tm][0] += 1
-                        if claim is None and blow_kp is not None and not blow_kp.startswith("CPU::"):
-                            nxt = cs[j + 1] if j + 1 < L else None
-                            is_blk = bool(nxt and nxt["side"] == def_side and nxt["kind"] == "block")
-                            if not is_blk:
-                                bk = _ident(blow_kp)
-                                b_acc[bk] = b_acc.get(bk, 0) + 1
                         if j > 0 and cs[j - 1]["side"] == c["side"] and cs[j - 1]["kind"] == "set" and cs[j - 1].get("t") is not None:
                             sp_k = cs[j - 1].get("key")
                             if sp_k and not sp_k.startswith("CPU::"):
                                 st_acc.setdefault(_ident(sp_k), []).append(float(ct) - float(cs[j - 1]["t"]))
                 if not kp or kp.startswith("CPU::"):
                     continue
-                ik = _ident(kp)
                 if ck == "block" and j > 0:
                     d0 = cs[j - 1].get("d")
                     if isinstance(d0, (list, tuple)) and len(d0) == 3:
                         spd = math.sqrt(float(d0[0]) ** 2 + float(d0[1]) ** 2 + float(d0[2]) ** 2)
+                        ik = _ident(kp)
                         ba = bl_acc.setdefault(ik, [0.0, []])
-                        # Higher incoming speed lowers expected block win%, so credit positive adjustment above mean speed.
-                        ba[0] += beta_s * (mu_s - spd)
+                        ba[0] += blk_nl_adj.get((ri, j), 0.0)
                         ba[1].append(spd)
 
         for row in rows:
@@ -335,18 +278,16 @@ def attach_match_role_spatial_ctx(
             a_entry = a_acc.get(ik)
             a_n = int(a_entry[0]) if a_entry else 0
             a_pen = float(a_entry[1]) if a_entry else 0.0
-            b_n = b_acc.get(ik, 0)
-            b_pen = b_n * pen_b
-            if has_touch or a_n > 0 or b_n > 0:
+            if has_touch or a_n > 0:
                 ba = bl_acc.get(ik) if has_touch else None
                 raw_b = float(row[11]) if has_touch else None
                 spd_adj = float(ba[0]) if (ba and ba[1]) else 0.0
                 med_spd = _med(ba[1]) if (ba and ba[1]) else None
-                row[11] = round((raw_b if raw_b is not None else 0.0) + spd_adj + a_pen + b_pen, 2)
+                row[11] = round((raw_b if raw_b is not None else 0.0) + spd_adj + a_pen, 2)
                 to = tm_open.get(int(row[2]), [0, 0])
                 ctx["bl"] = [
                     round(raw_b, 2) if raw_b is not None else None,
-                    med_spd, to[0], to[1], a_n, round(a_pen, 2), b_n, round(b_pen, 2),
+                    med_spd, to[0], to[1], a_n, round(a_pen, 2), 0, 0.0,
                 ]
             if ctx:
                 while len(row) < 21:

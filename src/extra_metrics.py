@@ -17,13 +17,14 @@ import pbp_arrays as pa
 import role_metrics as rm
 import role_fast as rf
 import sanitize
+import serve_metrics as sm
 
 RECENT_WINDOW_DAYS = 7
-SRV_EFF_SHRINK = 40.0
+SRV_EFF_SHRINK = sm.SRV_EFF_SHRINK
 BLK_EFF_SHRINK = 25.0
 SPEC_VPM_SHRINK = 150.0
-SRV_QUAL_MIN_RALLIES = 300
-SRV_QUAL_MIN_N = 35
+SRV_QUAL_MIN_RALLIES = sm.SRV_QUAL_MIN_RALLIES
+SRV_QUAL_MIN_N = sm.SRV_QUAL_MIN_N
 BLK_QUAL_MIN_RALLIES = 100
 BLK_QUAL_MIN_N = 15
 SERVE_FAILED_RETURN_KINDS = pa.SERVE_FAILED_RETURN_KINDS
@@ -81,116 +82,80 @@ def compute_specialist_metrics(
     packed=None,
     std_epas_flat: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute OOF Serve Pressure (SP-Eff) and Front-Row Blocking (Blk-Eff) ratings."""
+    """Compute OOF Serve Pressure (RB-SR-Eq + M2 Serve-RAPM) and Front-Row Blocking ratings."""
     if not rallies:
         return {"meta": {}, "servers": [], "blockers": []}
+    servers, srv_meta = sm.compute_serve_metrics(
+        rallies, sess_fold, mmr_key_to_idx, display_names,
+        vpm_map, p_rallies, p_names, packed=packed,
+    )
     if packed is not None:
-        return _compute_specialist_packed(
-            rallies, packed, sess_fold, v_pg_by_rally, mmr_key_to_idx, display_names,
+        blk_res = _compute_blockers_packed(
+            rallies, packed, sess_fold, mmr_key_to_idx, display_names,
             vpm_map, p_rallies, p_names, std_epas_flat,
         )
+    else:
+        blk_res = _compute_blockers_unpacked(
+            rallies, sess_fold, oof_std_epas, mmr_key_to_idx, display_names,
+            vpm_map, p_rallies, p_names,
+        )
+    meta = {**srv_meta, **blk_res["meta"]}
+    return {"meta": meta, "servers": servers, "blockers": blk_res["blockers"]}
 
+
+def _compute_blockers_unpacked(
+    rallies: list[dict[str, Any]],
+    sess_fold: dict[str, int],
+    oof_std_epas: list[list[float]],
+    mmr_key_to_idx: dict[str, int],
+    display_names: dict[str, str],
+    vpm_map: dict[str, dict[str, Any]],
+    p_rallies: Counter[str],
+    p_names: dict[str, str],
+) -> dict[str, Any]:
     rec_cutoff = max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0
     n_folds = rm.N_FOLDS
-    srv_events: list[tuple[int, int, str, bool, bool, bool, float, int, int, int]] = []
     blk_events: list[tuple[int, int, str, bool, float, int, int, int]] = []
-    srv_sum_f = [0.0] * n_folds
-    srv_cnt_f = [0] * n_folds
     blk_sum_f = [0.0] * n_folds
     blk_cnt_f = [0] * n_folds
-    pass_grade_fn = rm.pass_grade_dv
 
-    # Pass 1: collect raw serve-pressure outcome (serving-team win value) & raw block EPA
     for ri, r in enumerate(rallies):
         cs = r["contacts"]
         w = r["winner_side"]
         L = len(cs)
         fold = sess_fold[r["session"]]
         is_rec = r["ts"] >= rec_cutoff
-        v_pg = v_pg_by_rally[ri]
         std_epas = oof_std_epas[ri]
         # `.vbr` reconstruction cannot attribute ~25-30% of non-combo blocks to a
         # slot, which biases Stuff% / Blk-Eff, so Blocker metrics skip `src == "vbr"`.
         block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
+        if not block_ok:
+            continue
         for i, c in enumerate(cs):
             k = c.get("key")
-            if not k or k.startswith("CPU::"):
+            if not k or k.startswith("CPU::") or c["kind"] != "block":
                 continue
-            kind = c["kind"]
             side = c["side"]
-            if kind == "serve":
-                if i == L - 1:
-                    won = 1 if side == w else 0
-                    val = float(won)
-                    srv_sum_f[fold] += val
-                    srv_cnt_f[fold] += 1
-                    srv_events.append((ri, fold, k, is_rec, bool(c.get("is_float")), False, val, int(won == 1), int(won == 0), 0))
-                elif i + 1 < L and cs[i + 1]["side"] != side and cs[i + 1]["kind"] != "block":
-                    g = pass_grade_fn(cs, i + 1, w)
-                    val = 1.0 - float(v_pg[g])
-                    nxt_k = cs[i + 1]["kind"]
-                    is_ace = int(i + 1 == L - 1 and side == w and nxt_k in SERVE_FAILED_RETURN_KINDS)
-                    is_g3 = int(g == "G3_insys_att")
-                    srv_sum_f[fold] += val
-                    srv_cnt_f[fold] += 1
-                    srv_events.append((ri, fold, k, is_rec, bool(c.get("is_float")), True, val, is_ace, 0, is_g3))
-            elif kind == "block" and block_ok:
-                val = float(std_epas[i])
-                is_stuff = int(i == L - 1 and side == w)
-                is_err = int(i == L - 1 and side != w)
-                is_inplay = int(i < L - 1)
-                blk_sum_f[fold] += val
-                blk_cnt_f[fold] += 1
-                blk_events.append((ri, fold, k, is_rec, val, is_stuff, is_inplay, is_err))
+            val = float(std_epas[i])
+            is_stuff = int(i == L - 1 and side == w)
+            is_err = int(i == L - 1 and side != w)
+            is_inplay = int(i < L - 1)
+            blk_sum_f[fold] += val
+            blk_cnt_f[fold] += 1
+            blk_events.append((ri, fold, k, is_rec, val, is_stuff, is_inplay, is_err))
 
-    # Pass 2: 5-fold session-grouped OOF centering against human serve / block baselines
-    tot_srv_s, tot_srv_n = sum(srv_sum_f), sum(srv_cnt_f)
     tot_blk_s, tot_blk_n = sum(blk_sum_f), sum(blk_cnt_f)
-    mu_srv_f = [
-        ((tot_srv_s - srv_sum_f[f]) / (tot_srv_n - srv_cnt_f[f])) if (tot_srv_n - srv_cnt_f[f]) else 0.45
-        for f in range(n_folds)
-    ]
     mu_blk_f = [
         ((tot_blk_s - blk_sum_f[f]) / (tot_blk_n - blk_cnt_f[f])) if (tot_blk_n - blk_cnt_f[f]) else 0.0
         for f in range(n_folds)
     ]
-
-    srv_acc: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {
-            "n": 0, "jmp_n": 0, "flt_n": 0, "sum_d": 0.0, "jmp_d": 0.0, "flt_d": 0.0,
-            "ace": 0, "err": 0, "rcv": 0, "g3": 0, "rec_d": 0.0, "rec_n": 0,
-        }
-    )
     blk_acc: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
             "n": 0, "stuff": 0, "inplay": 0, "err": 0, "sum_d": 0.0, "sum_std": 0.0,
             "rec_d": 0.0, "rec_n": 0,
         }
     )
-    ev_srv: list[tuple[int, str, float]] = []
     ev_blk: list[tuple[int, str, float]] = []
-
-    for ri, fold, k, is_rec, is_flt, has_rcv, val, is_ace, is_err, is_g3 in srv_events:
-        d = val - mu_srv_f[fold]
-        sa = srv_acc[k]
-        sa["n"] += 1
-        sa["sum_d"] += d
-        sa["ace"] += is_ace
-        sa["err"] += is_err
-        if has_rcv:
-            sa["rcv"] += 1
-            sa["g3"] += is_g3
-        if is_flt:
-            sa["flt_n"] += 1
-            sa["flt_d"] += d
-        else:
-            sa["jmp_n"] += 1
-            sa["jmp_d"] += d
-        if is_rec:
-            sa["rec_d"] += d
-            sa["rec_n"] += 1
-        ev_srv.append((ri, k, d))
-
     for ri, fold, k, is_rec, val, is_stuff, is_inplay, is_err in blk_events:
         d = val - mu_blk_f[fold]
         ba = blk_acc[k]
@@ -205,80 +170,56 @@ def compute_specialist_metrics(
             ba["rec_n"] += 1
         ev_blk.append((ri, k, d))
 
-    srv_items = []
-    for k, sa in srv_acc.items():
-        if sa["n"] < 20 or p_rallies[k] == 0:
-            continue
-        vr = vpm_map.get(k, {})
-        nr = int(p_rallies[k])
-        n = sa["n"]
-        sp_eff = 100.0 * sa["sum_d"] / (n + SRV_EFF_SHRINK)
-        sp_raw = 100.0 * sa["sum_d"] / n
-        sp_vpm = 100.0 * sa["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= SRV_QUAL_MIN_RALLIES and n >= SRV_QUAL_MIN_N)
-        rec_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + SRV_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
-        jmp_eff = (100.0 * sa["jmp_d"] / (sa["jmp_n"] + 25.0)) if sa["jmp_n"] >= 5 else None
-        flt_eff = (100.0 * sa["flt_d"] / (sa["flt_n"] + 25.0)) if sa["flt_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
-        srv_items.append((
-            qual, sp_eff,
-            [
-                nm, rm._short_id(k), mmr_key_to_idx.get(k, -1), int(qual), nr,
-                n, sa["jmp_n"], sa["flt_n"],
-                round(sa["sum_d"], 4), rm._clean_num(sp_raw, 2), rm._clean_num(sp_vpm, 2),
-                rm._clean_num(100.0 * sa["ace"] / n, 1), rm._clean_num(100.0 * sa["err"] / n, 1),
-                rm._clean_num(100.0 * sa["g3"] / sa["rcv"], 1) if sa["rcv"] else None,
-                rm._clean_num(100.0 * sa["flt_n"] / n, 1), rm._clean_num(vr.get("vpm"), 2),
-                rm._clean_num(rec_eff, 2), sa["rec_n"],
-                rm._clean_num(jmp_eff, 2), rm._clean_num(flt_eff, 2),
-            ],
-        ))
+    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_rallies, p_names)
+    blk_sb = rm.split_half_corr(ev_blk, 10)
+    return {
+        "meta": {
+            "blk_events_human": len(ev_blk),
+            "blk_sigma": round(float(np.std([e[2] for e in ev_blk])) * 100.0, 2) if ev_blk else 30.0,
+            "blk_qual_n": sum(1 for x in blk_items if x[0]),
+            "blk_sb": blk_sb[1] if blk_sb else None,
+        },
+        "blockers": [x[2] for x in blk_items],
+    }
 
+
+def _format_blocker_items(
+    blk_acc: dict[str, dict[str, Any]],
+    mmr_key_to_idx: dict[str, int],
+    display_names: dict[str, str],
+    vpm_map: dict[str, dict[str, Any]],
+    p_rallies: Counter[str],
+    p_names: dict[str, str],
+) -> list[tuple[bool, float, list[Any]]]:
     blk_items = []
     for k, ba in blk_acc.items():
         if ba["n"] < 10 or p_rallies[k] == 0:
             continue
         vr = vpm_map.get(k, {})
         nr = int(p_rallies[k])
-        n = ba["n"]
-        b_eff = 100.0 * ba["sum_d"] / (n + BLK_EFF_SHRINK)
-        b_raw = 100.0 * ba["sum_d"] / n
+        nn = ba["n"]
+        b_eff = 100.0 * ba["sum_d"] / (nn + BLK_EFF_SHRINK)
+        b_raw = 100.0 * ba["sum_d"] / nn
         b_vpm = 100.0 * ba["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= BLK_QUAL_MIN_RALLIES and n >= BLK_QUAL_MIN_N)
+        qual = bool(nr >= BLK_QUAL_MIN_RALLIES and nn >= BLK_QUAL_MIN_N)
         rec_eff = (100.0 * ba["rec_d"] / (ba["rec_n"] + BLK_EFF_SHRINK)) if ba["rec_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
+        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (
+            f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1]
+        )
         blk_items.append((
             qual, b_eff,
             [
                 nm, rm._short_id(k), mmr_key_to_idx.get(k, -1), int(qual), nr,
-                n, ba["stuff"], ba["inplay"], ba["err"],
+                nn, ba["stuff"], ba["inplay"], ba["err"],
                 round(ba["sum_d"], 4), rm._clean_num(b_raw, 2), rm._clean_num(b_vpm, 2),
-                rm._clean_num(100.0 * ba["stuff"] / n, 1), rm._clean_num(100.0 * ba["inplay"] / n, 1),
-                rm._clean_num(100.0 * ba["err"] / n, 1), rm._clean_num(100.0 * ba["sum_std"] / nr, 2),
+                rm._clean_num(100.0 * ba["stuff"] / nn, 1), rm._clean_num(100.0 * ba["inplay"] / nn, 1),
+                rm._clean_num(100.0 * ba["err"] / nn, 1), rm._clean_num(100.0 * ba["sum_std"] / nr, 2),
                 rm._clean_num(vr.get("vpm"), 2), rm._clean_num(rec_eff, 2), ba["rec_n"],
                 rm._clean_num(vr.get("srv_rapm"), 2),
             ],
         ))
-
-    srv_items.sort(key=lambda x: (not x[0], -x[1]))
     blk_items.sort(key=lambda x: (not x[0], -x[1]))
-
-    srv_sb = rm.split_half_corr(ev_srv, 15)
-    blk_sb = rm.split_half_corr(ev_blk, 10)
-    return {
-        "meta": {
-            "srv_events_human": len(ev_srv),
-            "blk_events_human": len(ev_blk),
-            "srv_sigma": round(float(np.std([e[2] for e in ev_srv])) * 100.0, 2) if ev_srv else 20.0,
-            "blk_sigma": round(float(np.std([e[2] for e in ev_blk])) * 100.0, 2) if ev_blk else 30.0,
-            "srv_qual_n": sum(1 for x in srv_items if x[0]),
-            "blk_qual_n": sum(1 for x in blk_items if x[0]),
-            "srv_sb": srv_sb[1] if srv_sb else None,
-            "blk_sb": blk_sb[1] if blk_sb else None,
-        },
-        "servers": [x[2] for x in srv_items],
-        "blockers": [x[2] for x in blk_items],
-    }
+    return blk_items
 
 
 def _split_half_arrays(pid: np.ndarray, r_idx: np.ndarray, vals: np.ndarray, n_pid: int, min_each: int):
@@ -293,11 +234,10 @@ def _split_half_arrays(pid: np.ndarray, r_idx: np.ndarray, vals: np.ndarray, n_p
     return rm._sh_corr_arrays(se[ks] / ce[ks], so[ks] / co[ks])
 
 
-def _compute_specialist_packed(
+def _compute_blockers_packed(
     rallies: list[dict[str, Any]],
     p,
     sess_fold: dict[str, int],
-    v_pg_by_rally: list[dict[str, float]],
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
     vpm_map: dict[str, dict[str, Any]],
@@ -308,100 +248,13 @@ def _compute_specialist_packed(
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
     n_folds = rm.N_FOLDS
-    kind_to_id = p.kind_to_id
-    serve_id = kind_to_id.get("serve", -1)
-    block_id = kind_to_id.get("block", -1)
+    block_id = p.kind_to_id.get("block", -1)
     rec_cutoff = max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0
     r_is_rec = p.r_ts >= rec_cutoff
     fold_of_sess = np.array([int(sess_fold.get(s, 0)) for s in p.sess_names], dtype=np.int32) if p.n_r else np.zeros(0, dtype=np.int32)
     r_fold = fold_of_sess[p.r_sess] if p.n_r else np.zeros(0, dtype=np.int32)
     c_fold = r_fold[p.c_rally] if p.n_c else np.zeros(0, dtype=np.int32)
     c_hum = (p.c_pid >= 0) & pid_hum[np.clip(p.c_pid, 0, max(n_pid - 1, 0))] if p.n_c else np.zeros(0, dtype=bool)
-    # fold-specific pass-grade value tables (identical within a fold)
-    fold_vpg = np.zeros((n_folds, len(pa.PG_NAMES)), dtype=np.float64)
-    found_folds = np.zeros(n_folds, dtype=bool)
-    if p.n_r:
-        for ri in range(p.n_r):
-            f = int(r_fold[ri])
-            if not found_folds[f]:
-                d = v_pg_by_rally[ri]
-                fold_vpg[f] = [d[g] for g in pa.PG_NAMES]
-                found_folds[f] = True
-            if found_folds.all():
-                break
-    # ---- serve events ----
-    serve_mask = c_hum & (p.c_kind == serve_id) if p.n_c else np.zeros(0, dtype=bool)
-    srv_last_m = serve_mask & p.c_is_last if p.n_c else np.zeros(0, dtype=bool)
-    next_kind_safe = np.where(p.c_next_kind >= 0, p.c_next_kind, 0) if p.n_c else np.zeros(0, dtype=np.int32)
-    failed_k = np.zeros(len(p.kinds), dtype=bool)
-    for kn in SERVE_FAILED_RETURN_KINDS:
-        if kn in kind_to_id:
-            failed_k[kind_to_id[kn]] = True
-    srv_next_m = (
-        serve_mask
-        & ~p.c_is_last
-        & (p.c_next_side != p.c_side)
-        & (p.c_next_kind >= 0)
-        & (p.c_next_kind != block_id)
-    ) if p.n_c else np.zeros(0, dtype=bool)
-    idx_sv = np.flatnonzero(srv_last_m | srv_next_m)
-    if idx_sv.size:
-        next_sv = srv_next_m[idx_sv]
-        gid = np.zeros(idx_sv.size, dtype=np.int64)
-        next_idx = np.where(next_sv, idx_sv + 1, idx_sv)
-        gid[next_sv] = p.c_pg[next_idx[next_sv]]
-        fold_sv = c_fold[idx_sv]
-        vpg_vals = fold_vpg[fold_sv, gid]
-        won_sv = p.c_won[idx_sv]
-        val = np.where(next_sv, 1.0 - vpg_vals, won_sv)
-        side_won = p.c_won[idx_sv] == 1.0
-        last_sel = srv_last_m[idx_sv]
-        is_ace = np.zeros(idx_sv.size, dtype=np.int8)
-        is_ace[last_sel] = side_won[last_sel].astype(np.int8)
-        nxt_k = next_kind_safe[idx_sv]
-        is_ace[next_sv & p.c_is_penult[idx_sv] & side_won & failed_k[nxt_k]] = 1
-        is_err = np.zeros(idx_sv.size, dtype=np.int8)
-        is_err[last_sel] = (~side_won[last_sel]).astype(np.int8)
-        is_g3 = next_sv & (gid == pa.PG_ID["G3_insys_att"])
-        is_flt = p.c_is_flt[idx_sv].astype(bool)
-        has_rcv = next_sv
-        is_rec = r_is_rec[p.c_rally[idx_sv]]
-        srv_sum_f = np.bincount(fold_sv, weights=val, minlength=n_folds)
-        srv_cnt_f = np.bincount(fold_sv, minlength=n_folds)
-        tot_srv_s, tot_srv_n = float(srv_sum_f.sum()), int(srv_cnt_f.sum())
-        mu_srv_f = np.array([
-            ((tot_srv_s - srv_sum_f[f]) / (tot_srv_n - srv_cnt_f[f])) if (tot_srv_n - srv_cnt_f[f]) else 0.45
-            for f in range(n_folds)
-        ])
-        d = val - mu_srv_f[fold_sv]
-        spid = p.c_pid[idx_sv]
-        n = np.bincount(spid, minlength=n_pid).astype(np.float64)
-        sum_d = np.bincount(spid, weights=d, minlength=n_pid)
-        ace = np.bincount(spid, weights=is_ace.astype(np.float64), minlength=n_pid)
-        err = np.bincount(spid, weights=is_err.astype(np.float64), minlength=n_pid)
-        rcv = np.bincount(spid, weights=has_rcv.astype(np.float64), minlength=n_pid)
-        g3 = np.bincount(spid, weights=is_g3.astype(np.float64), minlength=n_pid)
-        flt_n = np.bincount(spid[is_flt], minlength=n_pid).astype(np.float64)
-        flt_d = np.bincount(spid[is_flt], weights=d[is_flt], minlength=n_pid)
-        jmp_n = np.bincount(spid[~is_flt], minlength=n_pid).astype(np.float64)
-        jmp_d = np.bincount(spid[~is_flt], weights=d[~is_flt], minlength=n_pid)
-        rec_n = np.bincount(spid[is_rec], minlength=n_pid).astype(np.float64)
-        rec_d = np.bincount(spid[is_rec], weights=d[is_rec], minlength=n_pid)
-        srv_sigma = round(float(np.std(d)) * 100.0, 2) if idx_sv.size else 20.0
-        srv_sb = _split_half_arrays(spid, p.c_rally[idx_sv], d, n_pid, 15)
-    else:
-        n = sum_d = ace = err = rcv = g3 = flt_n = flt_d = jmp_n = jmp_d = rec_n = rec_d = np.zeros(n_pid)
-        srv_sigma = 20.0
-        srv_sb = None
-    srv_acc: dict[str, dict[str, Any]] = {}
-    for pid in np.flatnonzero(n > 0):
-        srv_acc[p.pid_keys[int(pid)]] = {
-            "n": int(n[pid]), "jmp_n": int(jmp_n[pid]), "flt_n": int(flt_n[pid]),
-            "sum_d": float(sum_d[pid]), "jmp_d": float(jmp_d[pid]), "flt_d": float(flt_d[pid]),
-            "ace": int(ace[pid]), "err": int(err[pid]), "rcv": int(rcv[pid]), "g3": int(g3[pid]),
-            "rec_d": float(rec_d[pid]), "rec_n": int(rec_n[pid]),
-        }
-    # ---- block events ----
     if std_epas_flat is None:
         std_epas_flat = np.zeros(p.n_c, dtype=np.float64)
     blk_mask = c_hum & (p.c_kind == block_id) & p.r_block_ok[p.c_rally] if p.n_c else np.zeros(0, dtype=bool)
@@ -445,74 +298,14 @@ def _compute_specialist_packed(
             "err": int(berr[pid]), "sum_d": float(bsum_d[pid]), "sum_std": float(bsum_std[pid]),
             "rec_d": float(brec_d[pid]), "rec_n": int(brec_n[pid]),
         }
-
-    srv_items = []
-    for k, sa in srv_acc.items():
-        if sa["n"] < 20 or p_rallies[k] == 0:
-            continue
-        vr = vpm_map.get(k, {})
-        nr = int(p_rallies[k])
-        nn = sa["n"]
-        sp_eff = 100.0 * sa["sum_d"] / (nn + SRV_EFF_SHRINK)
-        sp_raw = 100.0 * sa["sum_d"] / nn
-        sp_vpm = 100.0 * sa["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= SRV_QUAL_MIN_RALLIES and nn >= SRV_QUAL_MIN_N)
-        rec_eff = (100.0 * sa["rec_d"] / (sa["rec_n"] + SRV_EFF_SHRINK)) if sa["rec_n"] >= 5 else None
-        jmp_eff = (100.0 * sa["jmp_d"] / (sa["jmp_n"] + 25.0)) if sa["jmp_n"] >= 5 else None
-        flt_eff = (100.0 * sa["flt_d"] / (sa["flt_n"] + 25.0)) if sa["flt_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
-        srv_items.append((
-            qual, sp_eff,
-            [
-                nm, rm._short_id(k), mmr_key_to_idx.get(k, -1), int(qual), nr,
-                nn, sa["jmp_n"], sa["flt_n"],
-                round(sa["sum_d"], 4), rm._clean_num(sp_raw, 2), rm._clean_num(sp_vpm, 2),
-                rm._clean_num(100.0 * sa["ace"] / nn, 1), rm._clean_num(100.0 * sa["err"] / nn, 1),
-                rm._clean_num(100.0 * sa["g3"] / sa["rcv"], 1) if sa["rcv"] else None,
-                rm._clean_num(100.0 * sa["flt_n"] / nn, 1), rm._clean_num(vr.get("vpm"), 2),
-                rm._clean_num(rec_eff, 2), sa["rec_n"],
-                rm._clean_num(jmp_eff, 2), rm._clean_num(flt_eff, 2),
-            ],
-        ))
-    blk_items = []
-    for k, ba in blk_acc.items():
-        if ba["n"] < 10 or p_rallies[k] == 0:
-            continue
-        vr = vpm_map.get(k, {})
-        nr = int(p_rallies[k])
-        nn = ba["n"]
-        b_eff = 100.0 * ba["sum_d"] / (nn + BLK_EFF_SHRINK)
-        b_raw = 100.0 * ba["sum_d"] / nn
-        b_vpm = 100.0 * ba["sum_d"] / (nr + SPEC_VPM_SHRINK)
-        qual = bool(nr >= BLK_QUAL_MIN_RALLIES and nn >= BLK_QUAL_MIN_N)
-        rec_eff = (100.0 * ba["rec_d"] / (ba["rec_n"] + BLK_EFF_SHRINK)) if ba["rec_n"] >= 5 else None
-        nm = vr.get("name") or display_names.get(k) or p_names.get(k) or (f"Player …{k[-4:]}" if k.startswith("SID::") else k.split("::", 1)[-1])
-        blk_items.append((
-            qual, b_eff,
-            [
-                nm, rm._short_id(k), mmr_key_to_idx.get(k, -1), int(qual), nr,
-                nn, ba["stuff"], ba["inplay"], ba["err"],
-                round(ba["sum_d"], 4), rm._clean_num(b_raw, 2), rm._clean_num(b_vpm, 2),
-                rm._clean_num(100.0 * ba["stuff"] / nn, 1), rm._clean_num(100.0 * ba["inplay"] / nn, 1),
-                rm._clean_num(100.0 * ba["err"] / nn, 1), rm._clean_num(100.0 * ba["sum_std"] / nr, 2),
-                rm._clean_num(vr.get("vpm"), 2), rm._clean_num(rec_eff, 2), ba["rec_n"],
-                rm._clean_num(vr.get("srv_rapm"), 2),
-            ],
-        ))
-    srv_items.sort(key=lambda x: (not x[0], -x[1]))
-    blk_items.sort(key=lambda x: (not x[0], -x[1]))
+    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_rallies, p_names)
     return {
         "meta": {
-            "srv_events_human": int(np.flatnonzero(srv_last_m | srv_next_m).size) if p.n_c else 0,
             "blk_events_human": int(idx_b.size),
-            "srv_sigma": srv_sigma,
             "blk_sigma": blk_sigma,
-            "srv_qual_n": sum(1 for x in srv_items if x[0]),
             "blk_qual_n": sum(1 for x in blk_items if x[0]),
-            "srv_sb": srv_sb[1] if srv_sb else None,
             "blk_sb": blk_sb[1] if blk_sb else None,
         },
-        "servers": [x[2] for x in srv_items],
         "blockers": [x[2] for x in blk_items],
     }
 
@@ -804,6 +597,207 @@ def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:
     return match_to_sess
 
 
+def attach_match_box_counts_packed(
+    sheets: dict[str, list[list]],
+    match_to_sess_name: dict[int, str],
+    matches: list,
+    p: pa.PackedRallies,
+    mmr_key_to_idx: dict[str, int],
+    display_names: dict[str, str],
+) -> None:
+    """Vectorized per-match box-count attachment over PackedRallies."""
+    sess_to_id = {s: i for i, s in enumerate(p.sess_names)}
+    sess_to_matches: dict[int, list[int]] = defaultdict(list)
+    for mi, sname in match_to_sess_name.items():
+        if sheets.get(str(mi)) and sname in sess_to_id:
+            sess_to_matches[sess_to_id[sname]].append(mi)
+    if not sess_to_matches:
+        return
+
+    r_order = np.argsort(p.r_sess, kind="stable")
+    s_sorted = p.r_sess[r_order]
+    bounds = np.flatnonzero(np.diff(s_sorted)) + 1
+    starts = np.concatenate(([0], bounds))
+    ends = np.concatenate((bounds, [s_sorted.size]))
+    sess_r_slice: dict[int, np.ndarray] = {int(s_sorted[st]): r_order[st:en] for st, en in zip(starts, ends)}
+
+    k2id = p.kind_to_id
+    set_id = k2id.get("set", -1)
+    blk_id = k2id.get("block", -1)
+    srv_id = k2id.get("serve", -1)
+    rcv_id = k2id.get("receive", -1)
+    dig_id = k2id.get("dig", -1)
+    dmp_id = k2id.get("dump", -1)
+    n_k = len(p.kinds)
+    set_off_k = np.zeros(n_k, dtype=bool)
+    for kn in pa.SETTER_OFFENSE_KINDS:
+        if kn in k2id:
+            set_off_k[k2id[kn]] = True
+    spk_k = np.zeros(n_k, dtype=bool)
+    for kn in pa.SPIKER_KINDS:
+        if kn in k2id:
+            spk_k[k2id[kn]] = True
+    def_k = np.zeros(n_k, dtype=bool)
+    for kn in ("receive", "dig", "bump", "shank", "carom"):
+        if kn in k2id:
+            def_k[k2id[kn]] = True
+    dir_k = np.zeros(n_k, dtype=bool)
+    for kn in (pa.ATTACK_KINDS | {"block", "serve"}):
+        if kn in k2id:
+            dir_k[k2id[kn]] = True
+
+    n_pid = p.n_pid
+    pid_hum = rf.human_pid_mask(p)
+    pid_ident = [
+        (mmr_key_to_idx.get(pk, -1), display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1]))
+        for pk in p.pid_keys
+    ]
+
+    for si, mis in sess_to_matches.items():
+        r_idx = sess_r_slice.get(si)
+        if r_idx is None or r_idx.size == 0:
+            continue
+        rlens = p.r_lens[r_idx]
+        rstarts = p.r_starts[r_idx]
+        tot_c = int(rlens.sum())
+        if tot_c == 0:
+            continue
+        c_local_r = np.repeat(np.arange(r_idx.size, dtype=np.int32), rlens)
+        c_starts_rep = np.repeat(rstarts, rlens)
+        c_offs = np.arange(tot_c, dtype=np.int32) - np.repeat(np.cumsum(rlens) - rlens, rlens)
+        cidx = c_starts_rep + c_offs
+
+        ck = p.c_kind[cidx]
+        cs = p.c_side[cidx]
+        ct = p.c_touch[cidx]
+        cpid = p.c_pid[cidx]
+        clast = p.c_is_last[cidx]
+        cpen = p.c_is_penult[cidx]
+        cwon = p.c_won[cidx] == 1.0
+        cnxt_s = p.c_next_side[cidx]
+        cnxt_k = p.c_next_kind[cidx]
+        c_hum = (cpid >= 0) & pid_hum[np.clip(cpid, 0, n_pid - 1)]
+        c_blk_ok = p.r_block_ok[p.c_rally[cidx]]
+
+        tp_s = p.tp_pad[r_idx]
+        tn_s = p.tn_pad[r_idx]
+        tp_len = p.tp_len_pad[r_idx]
+        tn_len = p.tn_len_pad[r_idx]
+        sids = np.arange(tp_s.shape[1], dtype=np.int32)[None, :]
+        tp_v = sids < tp_len[:, None]
+        tn_v = sids < tn_len[:, None]
+        r_has_c = rlens > 0
+        r_last_c = p.r_ends[r_idx[r_has_c]] - 1
+        r_w = p.r_win[r_idx[r_has_c]]
+        r_last_is_dir = (p.c_side[r_last_c] == r_w) & dir_k[p.c_kind[r_last_c]]
+
+        for mi in mis:
+            rows = sheets.get(str(mi))
+            if not rows:
+                continue
+            m = matches[mi]
+            in_ta = np.zeros(n_pid, dtype=bool)
+            in_tb = np.zeros(n_pid, dtype=bool)
+            for k in m.team_a:
+                if (pid := p.key_to_pid.get(k)) is not None:
+                    in_ta[pid] = True
+            for k in m.team_b:
+                if (pid := p.key_to_pid.get(k)) is not None:
+                    in_tb[pid] = True
+            a_hit = (tp_v & in_ta[tp_s]).sum(axis=1) + (tn_v & in_tb[tn_s]).sum(axis=1)
+            b_hit = (tp_v & in_tb[tp_s]).sum(axis=1) + (tn_v & in_ta[tn_s]).sum(axis=1)
+            pos_ab = np.where(a_hit >= b_hit, 0, 1)
+            neg_ab = 1 - pos_ab
+            c_ab = np.where(cs == 1, pos_ab[c_local_r], neg_ab[c_local_r])
+
+            is_set2 = (ct == 2) & ((ck == set_id) | set_off_k[ck])
+            side_set2_0 = int((is_set2 & (c_ab == 0)).sum())
+            side_set2_1 = int((is_set2 & (c_ab == 1)).sum())
+            is_set2_h = is_set2 & c_hum
+            is_desig_pid = np.zeros(n_pid, dtype=bool)
+            if is_set2_h.any():
+                hp = cpid[is_set2_h]
+                hab = c_ab[is_set2_h]
+                v0 = np.bincount(hp[hab == 0], minlength=n_pid)
+                v1 = np.bincount(hp[hab == 1], minlength=n_pid)
+                tot_s = v0 + v1
+                dom_side_tot = np.where(v1 > v0, max(1, side_set2_1), max(1, side_set2_0))
+                is_desig_pid = (tot_s >= 4) & (tot_s >= 0.4 * dom_side_tot)
+
+            w_ab = np.where(r_w == 1, pos_ab[r_has_c], neg_ab[r_has_c])
+            tw = [int((w_ab == 0).sum()), int((w_ab == 1).sum())]
+            td = [int(((w_ab == 0) & r_last_is_dir).sum()), int(((w_ab == 1) & r_last_is_dir).sum())]
+
+            row_by_id = {(int(r[1]), str(r[0])): r for r in rows}
+            active_pids = np.unique(cpid[c_hum])
+            valid_pid_mask = np.zeros(n_pid, dtype=bool)
+            for ap in active_pids.tolist():
+                if pid_ident[ap] in row_by_id:
+                    valid_pid_mask[ap] = True
+            hm = c_hum & valid_pid_mask[np.clip(cpid, 0, n_pid - 1)]
+            if not hm.any():
+                bx_map = {}
+            else:
+                p_h = cpid[hm]
+                k_h = ck[hm]
+                t_h = ct[hm]
+                last_h = clast[hm]
+                pen_h = cpen[hm]
+                won_h = cwon[hm]
+                blk_nxt_loss = pen_h & (cnxt_s[hm] != cs[hm]) & (cnxt_k[hm] == blk_id) & (~won_h)
+                desig_h = is_desig_pid[p_h]
+                is_2t = (t_h == 2) & set_off_k[k_h] & desig_h
+                not_2t = ~is_2t
+                is_spk = not_2t & spk_k[k_h]
+                is_spk_ns = is_spk & (~desig_h)
+                is_blk = not_2t & (k_h == blk_id) & c_blk_ok[hm]
+                is_srv = not_2t & (k_h == srv_id)
+                is_def = not_2t & def_k[k_h]
+
+                conds = [
+                    is_spk_ns & last_h & won_h,
+                    is_spk_ns,
+                    is_spk_ns & last_h & (~won_h),
+                    is_spk_ns & (~last_h) & blk_nxt_loss,
+                    is_2t & last_h & won_h,
+                    is_2t,
+                    is_2t & ((last_h & (~won_h)) | ((~last_h) & blk_nxt_loss)),
+                    ((is_spk & desig_h) | (not_2t & (k_h == dmp_id))) & last_h & won_h,
+                    is_blk & last_h & won_h,
+                    is_blk,
+                    is_srv & last_h & won_h,
+                    is_srv,
+                    is_srv & last_h & (~won_h),
+                    is_def & (k_h == rcv_id),
+                    is_def & (k_h == dig_id),
+                    is_def,
+                    is_def & last_h & (~won_h),
+                ]
+                u_pids = np.unique(p_h)
+                loc = np.searchsorted(u_pids, p_h)
+                n_u = u_pids.size
+                mat = np.zeros((n_u, 17), dtype=np.int64)
+                for col_i, m_c in enumerate(conds):
+                    if m_c.any():
+                        mat[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
+                bx_map = {pid_ident[int(u_pids[j])]: mat[j].tolist() for j in range(n_u)}
+
+            for row_i, row in enumerate(rows):
+                ik = (int(row[1]), str(row[0]))
+                bx = bx_map.get(ik)
+                if bx is None and row_i != 0:
+                    continue
+                while len(row) < 22:
+                    row.append(None)
+                ctx = row[21] if isinstance(row[21], dict) else {}
+                if bx is not None:
+                    ctx["bx"] = bx
+                if row_i == 0:
+                    ctx["tw"] = tw
+                    ctx["td"] = td
+                row[21] = ctx
+
+
 def _compute_match_grade_sheets_packed(
     matches: list[Any],
     p,
@@ -987,5 +981,5 @@ def _compute_match_grade_sheets_packed(
     if lib_threat_p:
         import vbr_spatial
         vbr_spatial.attach_match_spatial_libero(sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names)
-    rf.attach_match_box_counts(sheets, m2s_names, matches, p.rallies, mmr_key_to_idx, display_names)
+    attach_match_box_counts_packed(sheets, m2s_names, matches, p, mmr_key_to_idx, display_names)
     return sheets

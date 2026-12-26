@@ -297,9 +297,10 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
     out: list[dict] = []
     own_burst = -1
     if is_preceding and own_t is not None:
-        for bi, ev in enumerate(buf):
-            if ev["k"] == "burst" and abs(ev["t"] - own_t) <= OWN_BURST_WINDOW_S:
+        for bi in range(len(buf) - 1, -1, -1):
+            if buf[bi]["k"] == "burst" and abs(buf[bi]["t"] - own_t) <= OWN_BURST_WINDOW_S:
                 own_burst = bi  # the burst paired with the following combo
+                break
     seen_bb_sfx: set[int] = set()
     for bi, ev in enumerate(buf):
         if ev["k"] != "burst" or bi == own_burst:
@@ -310,6 +311,7 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
         sfxs = flags["sfxs"]
         slot = -2
         power = 1.0
+        blk_sub: str | None = None
         ed = ev.get("d")
         raw_hint = ed.get("slot") if isinstance(ed, dict) else None
         hint_slot = int(raw_hint) if isinstance(raw_hint, (int, float)) and not isinstance(raw_hint, bool) and int(raw_hint) >= 0 else -1
@@ -323,15 +325,19 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
                 continue
             seen_bb_sfx.update(bb_idxs)
             slot = flags["block_break_slot"] if (flags["has_block_break"] and flags["block_break_slot"] >= 0) else hint_slot
-            kind = "block"
-            power = 1.0
+            kind, blk_sub, power = "block", "break", 1.0
         elif "block_hard" in sfxs:
-            slot, kind, power = hint_slot, "block", _burst_power(ev)
+            slot, kind, blk_sub, power = hint_slot, "block", "standalone", _burst_power(ev)
+        elif isinstance(ed, dict) and ed.get("_silent_blk"):
+            slot, kind, blk_sub, power = hint_slot, "block", "standalone", _burst_power(ev)
         elif "hit_soft" in sfxs and abs(_burst_power(ev) - 0.8) <= 0.01 and "block_soft" not in sfxs:
             slot, kind, power = hint_slot, "carom", 1.0
         else:
             continue
-        out.append({"slot": slot, "kind": kind, "power": power, "standalone": True, "t": bt, "p": flags["p"], "d": flags["d"]})
+        item_out = {"slot": slot, "kind": kind, "power": power, "standalone": True, "t": bt, "p": flags["p"], "d": flags["d"]}
+        if blk_sub is not None:
+            item_out["blk_sub"] = blk_sub
+        out.append(item_out)
     return out
 
 
@@ -403,6 +409,7 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
             is_float = False
             c_t = item.get("t")
             c_p, c_d, c_tier, c_hv = item.get("p"), item.get("d"), None, None
+            c_blk_sub = item.get("blk_sub") if kind == "block" else None
         else:
             combo = item["combo"]
             cd = combo["d"]
@@ -422,6 +429,7 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
             item["flags"] = flags
             c_t = combo["t"]
             c_p, c_d, c_tier, c_hv = flags["p"], flags["d"], flags["tier"], flags["hv"]
+            c_blk_sub = "combo" if kind == "block" else None
 
         if kind == "block":
             side_touch_no = last_touch_side = 0
@@ -448,6 +456,8 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
             entry["tier"] = c_tier
         if c_hv is not None:
             entry["hv"] = c_hv
+        if c_blk_sub is not None:
+            entry["blk_sub"] = c_blk_sub
         contacts.append(entry)
     normalize_t2_sets(contacts)
     return contacts

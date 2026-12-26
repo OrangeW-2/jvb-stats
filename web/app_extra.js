@@ -117,7 +117,9 @@
     idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
     n: r[5], jmp_n: r[6], flt_n: r[7], sum_d: r[8], eff_raw: r[9], sp_vpm: r[10],
     ace_pct: r[11], err_pct: r[12], opp_g3_pct: r[13], flt_pct: r[14], vpm: r[15],
-    rec_eff: r[16], rec_n: r[17], jmp_eff: r[18], flt_eff: r[19], is_primary: (r[14] ?? 0) < 50
+    rec_eff: r[16], rec_n: r[17], jmp_eff: r[18], flt_eff: r[19],
+    srv_rapm: r[20] ?? null, set_rcv_pct: r[21] ?? null, nonset_t2_pct: r[22] ?? null, opp_sos: r[23] ?? null,
+    is_primary: (r[14] ?? 0) < 50
   })) : [];
 
   const specBlockers = SPEC ? SPEC.blockers.map((r, i) => ({
@@ -145,7 +147,7 @@
     const specH2 = document.querySelector("#tab-specialists h2");
     if (specH2) specH2.textContent = "Serve pressure";
     const specSub = document.getElementById("spec-sub");
-    if (specSub) specSub.textContent = "DataVolley receive-disruption serve pressure (SP-Eff).";
+    if (specSub) specSub.textContent = "Independent RB-SR-Eq serve pressure (SP-Eff) and opponent/teammate-adjusted Serve-RAPM.";
   }
 
   Object.assign(state, {
@@ -186,7 +188,7 @@
     const lblEff = isSrv ? "SP-Eff" : "Blk-Eff";
     const subSb = isSrv ? `Serve SB ${fmt(sm.srv_sb, 3)}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
     document.getElementById("spec-sub").textContent = isSrv
-      ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves (receive-disruption + aces - faults; ${subSb}).`
+      ? `5-fold OOF RB-SR-Eq serve pressure across ${sm.srv_events_human.toLocaleString()} human serves (independent of Libero pass grades; ${subSb}).`
       : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human touched blocks (${subSb}). Blk-Eff scores touched blocks only; no-touch space coverage / funnel blocking shows up in Serve RAPM.`;
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
@@ -239,7 +241,7 @@
       yLabel: `${lblEff}${state.specRecent ? " (Last 7d)" : ""} (pts / 100, m=${mS})`,
       selIdx,
       tipHtml: p => isSrv
-        ? `<b>${esc(p.name)}</b><br/>SP-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SP-VPM: ${fmt(p.sp_vpm, 2, true)}<br/>Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt) · Ace%: ${fmt(p.ace_pct, 1)}% · OppG3: ${fmt(p.opp_g3_pct, 1)}%`
+        ? `<b>${esc(p.name)}</b><br/>SP-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SP-RAPM: ${fmt(p.srv_rapm, 2, true)}<br/>Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt) · Ace%: ${fmt(p.ace_pct, 1)}% · SetRcv%: ${p.set_rcv_pct !== null ? fmt(p.set_rcv_pct, 1) + "%" : "-"}`
         : `<b>${esc(p.name)}</b><br/>Blk-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SrvRAPM: ${fmt(p.srv_rapm, 2, true)}<br/>BlkEPA/100R: ${fmt(p.blk_epa_r, 2, true)} · Blk: ${p.n} (${p.stuff_n} stuff, ${p.inplay_n} touch, ${p.err_n} err)`,
       onSelect: pickSel
     });
@@ -256,14 +258,14 @@
         </div>
       </div>
       ${detailGridHtml(isSrv ? [
-        [`SP-Eff raw (m=0)`, fmt(p.eff_raw, 2, true), valCls(p.eff_raw)],
-        ["SP-VPM (/100R)", fmt(p.sp_vpm, 2, true), valCls(p.sp_vpm)],
+        ["SP-Eff raw (m=0) / RAPM", `${fmt(p.eff_raw, 2, true)} / ${fmt(p.srv_rapm, 2, true)}`, valCls(p.srv_rapm ?? p.eff_raw)],
+        ["SP-VPM (/100R) / OppSoS", `${fmt(p.sp_vpm, 2, true)} / ${fmt(p.opp_sos, 2, true)}`, ""],
         ["Jump / Float SP-Eff", `${fmt(p.jmp_eff, 1, true)} / ${fmt(p.flt_eff, 1, true)}`, ""],
         ["Serves (Jmp / Flt)", `${p.n} (${p.jmp_n} / ${p.flt_n})`, ""],
         ["TrueAce% / SrvErr%", `${fmt(p.ace_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
+        ["SetRcv% / NonSet2T%", `${p.set_rcv_pct !== null ? fmt(p.set_rcv_pct, 1) + "%" : "-"} / ${p.nonset_t2_pct !== null ? fmt(p.nonset_t2_pct, 1) + "%" : "-"}`, ""],
         ["Opp InSys% / Float%", `${fmt(p.opp_g3_pct, 1)}% / ${fmt(p.flt_pct, 1)}%`, ""],
-        [`Last 7d (${p.rec_n} srv)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
-        ["Overall VPM", fmt(p.vpm, 2, true), valCls(p.vpm)]
+        [`Last 7d (${p.rec_n} srv) · VPM`, `${fmt(p.rec_eff, 2, true)} · ${fmt(p.vpm, 2, true)}`, ""]
       ] : [
         ["Blk-Eff raw (m=0)", fmt(p.eff_raw, 2, true), valCls(p.eff_raw)],
         ["Blk-VPM (/100R)", fmt(p.blk_vpm, 2, true), valCls(p.blk_vpm)],
@@ -280,13 +282,15 @@
 
     const cols = isSrv ? [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
-      { k: "eff", lbl: "SP-Eff", tip: "Serve Pressure pts/100 serves above baseline" },
+      { k: "eff", lbl: "SP-Eff", tip: "RB-SR-Eq serve pressure pts/100 serves above baseline" },
+      { k: "srv_rapm", lbl: "SP-RAPM", tip: "Opponent- and teammate-adjusted RB-SR-Eq Serve-RAPM (pts/100 serves)" },
       { k: "sp_vpm", lbl: "SP-VPM", tip: "Serve Pressure per 100 rallies (m=150)" },
       { k: "n", lbl: "Srv", tip: "Total human serves tracked" },
-      { k: "jmp_eff", lbl: "JmpEff", tip: "Jump serve SP-Eff (m=25)" },
-      { k: "flt_eff", lbl: "FltEff", tip: "Float serve SP-Eff (m=25)" },
       { k: "ace_pct", lbl: "Ace%", tip: "True ace percentage" },
       { k: "err_pct", lbl: "Err%", tip: "Serve fault percentage" },
+      { k: "set_rcv_pct", lbl: "SetRcv%", tip: "Share of received serves forcing the opposing designated setter to take 1st contact" },
+      { k: "nonset_t2_pct", lbl: "NonSet2T%", tip: "Share of 2nd-touch sets taken by a non-designated setter" },
+      { k: "opp_sos", lbl: "OppSoS", tip: "Average receiving-team strength faced (pts/100; positive = tougher receivers)" },
       { k: "opp_g3_pct", lbl: "OppG3%", tip: "Opponent G3 in-system pass rate allowed" },
       { k: "rec_eff", lbl: "7d", tip: "Last 7 days SP-Eff" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
@@ -310,12 +314,14 @@
       r => isSrv ? `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
         <td class="right ${valCls(r.eff)}"><b>${fmt(r.eff, 2, true)}</b></td>
+        <td class="right ${valCls(r.srv_rapm)}">${fmt(r.srv_rapm, 2, true)}</td>
         <td class="right">${fmt(r.sp_vpm, 2, true)}</td>
         <td class="right">${r.n}</td>
-        <td class="right">${fmt(r.jmp_eff, 1, true)}</td>
-        <td class="right">${fmt(r.flt_eff, 1, true)}</td>
         <td class="right">${fmt(r.ace_pct, 1)}%</td>
         <td class="right">${fmt(r.err_pct, 1)}%</td>
+        <td class="right">${r.set_rcv_pct !== null ? fmt(r.set_rcv_pct, 1) + "%" : "-"}</td>
+        <td class="right">${r.nonset_t2_pct !== null ? fmt(r.nonset_t2_pct, 1) + "%" : "-"}</td>
+        <td class="right ${valCls(r.opp_sos)}">${fmt(r.opp_sos, 2, true)}</td>
         <td class="right">${r.opp_g3_pct !== null ? fmt(r.opp_g3_pct, 1) + "%" : "-"}</td>
         <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>` : `

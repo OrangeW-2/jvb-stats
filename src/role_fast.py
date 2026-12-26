@@ -510,12 +510,36 @@ def _bins(fold, kind_id, flt, pow_arr, tabs, serve_id):
     return pb
 
 
+_SUB_SESS_CACHE: tuple[list[dict], int, dict | None, dict | None, dict | None, dict[Any, list[dict]]] | None = None
+
+
+def _rallies_by_session(rallies: list[dict]) -> dict[Any, list[dict]]:
+    global _SUB_SESS_CACHE
+    n = len(rallies)
+    first = rallies[0] if n else None
+    mid = rallies[n // 2] if n else None
+    last = rallies[-1] if n else None
+    cached = _SUB_SESS_CACHE
+    if (
+        cached is not None
+        and cached[0] is rallies
+        and cached[1] == n
+        and cached[2] is first
+        and cached[3] is mid
+        and cached[4] is last
+    ):
+        return cached[5]
+    by_sess: dict[Any, list[dict]] = {}
+    for r in rallies:
+        by_sess.setdefault(r.get("session"), []).append(r)
+    _SUB_SESS_CACHE = (rallies, n, first, mid, last, by_sess)
+    return by_sess
+
+
 def infer_sub_team_ab(rallies: list[dict], sess: str, ta: set[str], tb: set[str]) -> dict[str, int]:
     """Infer team_a (0) or team_b (1) for non-roster fill-ins via teammate majority."""
     votes: dict[str, list[int]] = {}
-    for r in rallies:
-        if r.get("session") != sess:
-            continue
+    for r in _rallies_by_session(rallies).get(sess, ()):
         for tp, tn in ((r["team_pos"], r["team_neg"]), (r["team_neg"], r["team_pos"])):
             a_hit = sum(1 for k in tp if k in ta) + sum(1 for k in tn if k in tb)
             b_hit = sum(1 for k in tp if k in tb) + sum(1 for k in tn if k in ta)

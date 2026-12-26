@@ -10,6 +10,7 @@ import archetype_metrics as am
 import fast_ml
 import pbp_arrays as pa
 import role_fast as rf
+import setter_model as sm
 
 N_FOLDS = 5
 
@@ -57,14 +58,16 @@ def style_features(p, idx, net_cross, prior_same, prior_opp, is_rec_flags, is_5v
     num[:, 14] = set_power_num
     num[:, 15] = is_5v5_flags
     np.nan_to_num(num, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
-    kind_names_ext = p.kinds + ["none"]
-    pk_idx = np.where(first, len(p.kinds), prev_kind).astype(np.int64)
-    prev_kind_cat = [kind_names_ext[int(x)] for x in pk_idx]
-    phase_code = np.where(net_cross <= 1, 0, np.where(net_cross == 2, 1, np.where(net_cross == 3, 2, 3)))
+    kind_names_ext = tuple(p.kinds) + ("none",)
+    pk_idx = np.where(first, len(p.kinds), prev_kind).astype(np.int32)
+    phase_code = np.where(net_cross <= 1, 0, np.where(net_cross == 2, 1, np.where(net_cross == 3, 2, 3))).astype(np.int32)
     phase_names = ("sr", "t1", "t2", "ext")
-    phase_cat = [phase_names[int(x)] for x in phase_code]
-    kind_cat = [p.kinds[int(x)] for x in kind_id]
-    return num, (prev_kind_cat, phase_cat, kind_cat)
+    kind_cat = kind_id.astype(np.int32, copy=False)
+    return num, (
+        (pk_idx, kind_names_ext),
+        (phase_code, phase_names),
+        (kind_cat, tuple(p.kinds)),
+    )
 
 
 def _build_packed_events(p, event_pids, r_idx, delta, label, num_mat, cat_cols):
@@ -84,11 +87,25 @@ def _build_packed_events(p, event_pids, r_idx, delta, label, num_mat, cat_cols):
     cat_codes = np.empty((n, len(cat_cols)), dtype=np.int32)
     cat_n_levels: list[int] = []
     for j, col in enumerate(cat_cols):
-        vals = list(col)
-        levels = sorted(set(vals))
-        lmap = {v: i for i, v in enumerate(levels)}
-        cat_codes[:, j] = [lmap[v] for v in vals]
-        cat_n_levels.append(len(levels))
+        if isinstance(col, tuple) and len(col) == 2 and isinstance(col[0], np.ndarray):
+            arr, vocab = col
+            present = np.unique(arr)
+            if present.size and (int(present[0]) < 0 or int(present[-1]) >= len(vocab)):
+                raise ValueError(
+                    f"Category code out of bounds for col {j}: min={int(present[0])}, max={int(present[-1])}, vocab={len(vocab)}"
+                )
+            ordered = sorted(present.tolist(), key=lambda c: vocab[c])
+            lut = np.empty(len(vocab), dtype=np.int32)
+            for lvl_i, code in enumerate(ordered):
+                lut[code] = lvl_i
+            cat_codes[:, j] = lut[arr]
+            cat_n_levels.append(len(ordered))
+        else:
+            vals = list(col)
+            levels = sorted(set(vals))
+            lmap = {v: i for i, v in enumerate(levels)}
+            cat_codes[:, j] = [lmap[v] for v in vals]
+            cat_n_levels.append(len(levels))
     return am._PackedEvents(
         unique_keys, codes,
         np.asarray(r_idx, dtype=np.int32),
@@ -245,10 +262,12 @@ def accumulate_main(
         v_kp = tabs["set_kp"][fold_s, same_i, pk_s, pb_s]
         v_pk = tabs["set_pk"][fold_s, same_i, pk_s]
         e_s = np.where(np.isnan(v_kp), np.where(np.isnan(v_pk), tabs["set_h"][fold_s], v_pk), v_kp)
-        delta_s = base_s - e_s
+        delta_s_legacy = base_s - e_s
+        set_mod_res = sm.compute_setter_deltas_packed(p, idx_s, c_fold, check_invariants=check_invariants)
+        delta_s = set_mod_res["delta"]
         kind_s = p.c_kind[idx_s]
         is_dump_s = dump_mask[kind_s]
-        is_attable_s = np.isin(sg_s, [pa.SG_ID["S_att"], pa.SG_ID["D_win"], pa.SG_ID["D_alive"]])
+        is_attable_s = np.isin(sg_s, [pa.SG_ID["S_att"], pa.SG_ID["S_win"], pa.SG_ID["D_win"], pa.SG_ID["D_alive"]])
         is_sg_err_s = np.isin(sg_s, [pa.SG_ID["S_err"], pa.SG_ID["D_err"]])
         rec_s = r_is_rec[p.c_rally[idx_s]]
         set_act = _bc(spid)
@@ -286,13 +305,12 @@ def accumulate_main(
         set_n_d = int(idx_s.size)
         is_odd_s = (p.c_rally[idx_s] & 1).astype(bool)
         set_sh_arr = np.zeros((n_pid, 8), dtype=np.float64)
-        std_s = std_epas_flat[idx_s].astype(np.float64)
         for off, mask in ((0, ~is_odd_s), (4, is_odd_s)):
             if mask.any():
                 pm = spid[mask]
                 set_sh_arr[:, off] += _bc(pm, np.ones(int(mask.sum())))
                 set_sh_arr[:, off + 1] += _bc(pm, delta_s[mask])
-                set_sh_arr[:, off + 2] += _bc(pm, std_s[mask])
+                set_sh_arr[:, off + 2] += _bc(pm, delta_s_legacy[mask])
                 set_sh_arr[:, off + 3] += _bc(pm, is_attable_s[mask].astype(np.float64))
         # att_pairs
         next_is_spk = next_att & spk_kind_mask[np.where(p.c_next_kind[idx_s] >= 0, p.c_next_kind[idx_s], 0)] & (p.c_next_kind[idx_s] >= 0)
@@ -340,6 +358,7 @@ def accumulate_main(
         set_n_d = 0
         set_sh_arr = np.zeros((n_pid, 8), dtype=np.float64)
         att_pairs = []
+        set_mod_res = sm.compute_setter_deltas_packed(p, np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int32))
 
     # ---- Spiker events ----
     idx_k = _by_fold(np.flatnonzero(spk_ev))
@@ -582,4 +601,5 @@ def accumulate_main(
         "p_names": p_names,
         "p_set_blk_epa": p_set_blk_epa, "p_set_blk_n": p_set_blk_n,
         "p_spk_blk_epa": p_spk_blk_epa, "p_spk_blk_n": p_spk_blk_n,
+        "idx_s": idx_s, "idx_k": idx_k, "set_mod_res": set_mod_res,
     }

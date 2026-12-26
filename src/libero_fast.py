@@ -770,14 +770,106 @@ def compute_libero_engine_packed(
     dig_opp_sigma = round(float(np.std(dig_res)) * 100.0, 2) if dig_res.size else 38.0
     sec_sigma = round(float(np.std(sec_delta_arr)) * 100.0, 2) if n_sec else 16.0
     players = {}
+    # V4 strictly within-sample Multivariate EB over [SR, Dig, Cov, 2nd] for displayed sr_oaa/dig_oaa only.
+    # Global L-Eff (h1/h2/h4), cov_oaa, sec_eff, and unshrunk rel_* remain on V0.
+    v4_sr: dict[str, float] = {}
+    v4_dg: dict[str, float] = {}
+    v4_rel_sr = None
+    v4_rel_dg = None
+    sc_scale = lm.OAA_SCALE_DEFAULT * 100.0
+
+    def _fit_v4_eb(src_acc: dict, s_sr: float, s_dg: float, s_cv: float, s_sc: float) -> tuple[dict[str, float], dict[str, float]]:
+        ekeys = [k for k, a in src_acc.items() if a["sr_opp_n"] >= 30 and a["dig_opp_n"] >= 30 and a["opp_n"] > 0]
+        if len(ekeys) < 15:
+            return {}, {}
+        raw_m = np.array([
+            [
+                sc_scale * src_acc[k]["sr_oaa"] / src_acc[k]["sr_opp_n"],
+                sc_scale * src_acc[k]["dig_oaa"] / src_acc[k]["dig_opp_n"],
+                sc_scale * src_acc[k]["sum_cov"] / src_acc[k]["opp_n"],
+                (100.0 * src_acc[k]["sec_delta"] / src_acc[k]["sec_n"]) if src_acc[k]["sec_n"] >= 5 else 0.0,
+            ]
+            for k in ekeys
+        ], dtype=np.float64)
+        wts = np.array([src_acc[k]["opp_n"] for k in ekeys], dtype=np.float64)
+        wts /= wts.sum()
+        mu_m = (raw_m * wts[:, None]).sum(axis=0)
+        diff = raw_m - mu_m
+        cov_obs = (diff * wts[:, None]).T @ diff
+        nv_bar = np.array([
+            np.sum(wts * np.array([s_sr ** 2 / src_acc[k]["sr_opp_n"] for k in ekeys])),
+            np.sum(wts * np.array([s_dg ** 2 / src_acc[k]["dig_opp_n"] for k in ekeys])),
+            np.sum(wts * np.array([s_cv ** 2 / src_acc[k]["opp_n"] for k in ekeys])),
+            np.sum(wts * np.array([s_sc ** 2 / max(5, src_acc[k]["sec_n"]) for k in ekeys])),
+        ])
+        sig_cov = cov_obs - np.diag(nv_bar)
+        floor_ev = max(0.10 * float(np.mean(np.diag(cov_obs))), 1.0)
+        ev, evec = np.linalg.eigh(sig_cov)
+        sig_cov = (evec * np.maximum(ev, floor_ev)) @ evec.T
+        sig_inv = np.linalg.inv(sig_cov)
+        out_sr: dict[str, float] = {}
+        out_dg: dict[str, float] = {}
+        for k, a in src_acc.items():
+            if a["opp_n"] <= 0:
+                continue
+            xk = np.array([
+                sc_scale * a["sr_oaa"] / a["sr_opp_n"] if a["sr_opp_n"] > 0 else mu_m[0],
+                sc_scale * a["dig_oaa"] / a["dig_opp_n"] if a["dig_opp_n"] > 0 else mu_m[1],
+                sc_scale * a["sum_cov"] / a["opp_n"],
+                100.0 * a["sec_delta"] / a["sec_n"] if a["sec_n"] >= 5 else mu_m[3],
+            ])
+            nvk = np.array([
+                s_sr ** 2 / a["sr_opp_n"] if a["sr_opp_n"] > 0 else 1e7,
+                s_dg ** 2 / a["dig_opp_n"] if a["dig_opp_n"] > 0 else 1e7,
+                s_cv ** 2 / a["opp_n"],
+                s_sc ** 2 / a["sec_n"] if a["sec_n"] >= 5 else 1e7,
+            ])
+            prec_k = np.diag(1.0 / np.maximum(nvk, 1e-3))
+            post = np.linalg.solve(sig_inv + prec_k, sig_inv @ mu_m + prec_k @ xk)
+            if np.all(np.isfinite(post)):
+                if a["sr_opp_n"] > 0:
+                    out_sr[k] = float(post[0])
+                if a["dig_opp_n"] > 0:
+                    out_dg[k] = float(post[1])
+        return out_sr, out_dg
+
+    if n_def_cols and p_ti.size:
+        m_sr_p = tr_kind_cat[p_ti] == 0
+        m_dg_p = tr_kind_cat[p_ti] == 1
+        cd_q_hum = cd_qual_arr[(cd_toucher_pid >= 0) & (~cd_toucher_set)] if n_cd else np.empty(0)
+        s_sr_full = sc_scale * float(np.std(tot_d[m_sr_p])) if m_sr_p.any() else sr_opp_sigma
+        dg_all_v = np.concatenate([tot_d[m_dg_p], cd_q_hum]) if cd_q_hum.size else tot_d[m_dg_p]
+        s_dg_full = sc_scale * float(np.std(dg_all_v)) if dg_all_v.size else dig_opp_sigma
+        s_cv_full = sc_scale * float(np.std(cov_d)) if cov_d.size else opp_sigma
+        s_sc_full = sec_sigma if n_sec else 16.0
+        v4_sr, v4_dg = _fit_v4_eb(acc, s_sr_full, s_dg_full, s_cv_full, s_sc_full)
+        # Strictly within-half reliability check for V4 posterior SR / Dig
+        p_even_t = (tr_r[p_ti] & 1) == 0
+        cd_even_h = (cd_r[(cd_toucher_pid >= 0) & (~cd_toucher_set)] & 1) == 0 if n_cd else np.zeros(0, dtype=bool)
+        sec_even_h = (sec_r & 1) == 0 if n_sec else np.zeros(0, dtype=bool)
+        h_sr_maps, h_dg_maps = [], []
+        for hi, (hm_t, hm_cd, hm_sc) in enumerate(((p_even_t, cd_even_h, sec_even_h), (~p_even_t, ~cd_even_h, ~sec_even_h))):
+            ms = hm_t & m_sr_p
+            md = hm_t & m_dg_p
+            ss_h = sc_scale * float(np.std(tot_d[ms])) if ms.any() else s_sr_full
+            dv_h = np.concatenate([tot_d[md], cd_q_hum[hm_cd]]) if (cd_q_hum.size and hm_cd.any()) else tot_d[md]
+            sd_h = sc_scale * float(np.std(dv_h)) if dv_h.size else s_dg_full
+            sc_h = sc_scale * float(np.std(cov_d[hm_t])) if hm_t.any() else s_cv_full
+            s2_h = 100.0 * float(np.std(sec_delta_arr[hm_sc])) if (n_sec and hm_sc.any()) else s_sc_full
+            msr_h, mdg_h = _fit_v4_eb(halves[hi], ss_h, sd_h, sc_h, s2_h)
+            h_sr_maps.append({k: (v, halves[hi][k]["sr_opp_n"]) for k, v in msr_h.items()})
+            h_dg_maps.append({k: (v, halves[hi][k]["dig_opp_n"]) for k, v in mdg_h.items()})
+        v4_rel_sr = lm._sb_from_halves(h_sr_maps[0], h_sr_maps[1], lm.MIN_SPLIT_HALF_SUB_OPPS)
+        v4_rel_dg = lm._sb_from_halves(h_dg_maps[0], h_dg_maps[1], lm.MIN_SPLIT_HALF_SUB_OPPS)
+
     for k, a in acc.items():
         opp_n = a["opp_n"]
         h1_sum = a["sum_oaa"] + a["sec_pure_sum"]
         h1_sc = h1_scaled.get(k, 0.0)
         h2_v = h2_rapm.get(k, h1_sc)
         h4_v = h4_by_k.get(k, h1_sc)
-        sr_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["sr_oaa"] / (a["sr_opp_n"] + lm.OAA_SR_SHRINK)) if a["sr_opp_n"] > 0 else None
-        dig_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["dig_oaa"] / (a["dig_opp_n"] + lm.OAA_DIG_SHRINK)) if a["dig_opp_n"] > 0 else None
+        sr_oaa = v4_sr.get(k, (lm.OAA_SCALE_DEFAULT * 100.0 * a["sr_oaa"] / (a["sr_opp_n"] + lm.OAA_SR_SHRINK))) if a["sr_opp_n"] > 0 else None
+        dig_oaa = v4_dg.get(k, (lm.OAA_SCALE_DEFAULT * 100.0 * a["dig_oaa"] / (a["dig_opp_n"] + lm.OAA_DIG_SHRINK))) if a["dig_opp_n"] > 0 else None
         cov_oaa = (lm.OAA_SCALE_DEFAULT * 100.0 * a["sum_cov"] / (opp_n + lm.OAA_COV_SHRINK)) if opp_n > 0 else None
         sec_n = a["sec_n"]
         sec_eff = (100.0 * a["sec_delta"] / (sec_n + lm.SEC_SHRINK)) if sec_n >= lm.SEC_MIN_N else None
@@ -814,5 +906,6 @@ def compute_libero_engine_packed(
         "rel": {
             "h4": rel_h4, "h1": rel_h1, "sr_oaa": rel_sr_oaa,
             "dig_oaa": rel_dig_oaa, "cov_oaa": rel_cov_oaa, "sec_ns": rel_sec_ns,
+            "sr_oaa_v4": v4_rel_sr, "dig_oaa_v4": v4_rel_dg,
         },
     }

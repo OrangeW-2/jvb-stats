@@ -377,9 +377,13 @@ def _fit_packed(
         lab = packed.label[mask]
 
     n_players = len(unique_keys)
-    sd_d = float(np.std(d))
-    sd_l = float(np.std(lab))
-    q = 0.5 * d / (sd_d if sd_d > 1e-12 else 1.0) + 0.5 * lab / (sd_l if sd_l > 1e-12 else 1.0)
+    # Setters use pure contact delta with ANOVA EB shrinkage (no raw Att% leak, no K=2 clustering).
+    if role == "setter":
+        q = d
+    else:
+        sd_d = float(np.std(d))
+        sd_l = float(np.std(lab))
+        q = 0.5 * d / (sd_d if sd_d > 1e-12 else 1.0) + 0.5 * lab / (sd_l if sd_l > 1e-12 else 1.0)
     n_p = np.bincount(codes, minlength=n_players).astype(float)
     sum_q = np.bincount(codes, weights=q, minlength=n_players)
     mean_q = sum_q / np.maximum(n_p, 1.0)
@@ -399,9 +403,9 @@ def _fit_packed(
         var = (tau2 * sig2) / (sig2 + n * tau2) if (has_var and sig2 + n * tau2 > 0.0) else 0.0
         se[pk] = float(np.sqrt(max(0.0, var)))
         clusters[pk] = -1
-    if not has_var:
+    if not has_var or role == "setter":
         return {"ratings": ratings, "se": se, "lambdas": lambdas, "clusters": clusters, "raw": raw,
-                "k": k_use, "tau2": tau2, "sig2": sig2, "grand": grand}
+                "k": 1 if role == "setter" else k_use, "tau2": tau2, "sig2": sig2, "grand": grand}
     prof = _style_profile_packed(packed, mask, codes, n_players)
     eligible = [i for i in range(n_players) if n_p[i] >= min_style]
     if len(eligible) >= max(3, k_use + 1):

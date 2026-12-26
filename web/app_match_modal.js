@@ -151,7 +151,6 @@
     const blC = it.ctx && Array.isArray(it.ctx.bl) ? it.ctx.bl : null;
     const blMissParts = [];
     if (blC && (blC[4] || 0) > 0) blMissParts.push(`${blC[4]} near drop${blC[4] === 1 ? "" : "s"}`);
-    if (blC && (blC[6] || 0) > 0) blMissParts.push(`${blC[6]} blow-by${blC[6] === 1 ? "" : "s"}`);
     const blkCell = bx[9] > 0
       ? `<td title="${esc(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"} · ${bx[9]} block touch${bx[9] === 1 ? "" : "es"}${blMissParts.length ? ` · ${blMissParts.join(" · ")}` : ""}`)}"><span class="mr-bval">${bx[8]}</span><span class="mr-bden">/${bx[9]}</span></td>`
       : `<td class="mr-dash">-</td>`;
@@ -177,9 +176,8 @@
     const spTip = spC
       ? `vs block ${spC[2] + spC[3]}/${spC[0]} (open ${spC[1]}, solo ${spC[2]}, dbl ${spC[3]})${spC[4] !== null ? ` · med ${fmt(spC[4], 1)} m/s` : ""}${spC[5] !== null ? ` · hit ${fmt(spC[5], 2)}m` : ""}`
       : "";
-    const spSub = spC ? `${spC[2] + spC[3]}/${spC[0]} blk${spC[4] !== null ? ` · ${Math.round(spC[4])}m/s` : ""}` : "";
     const spk = (r[5] !== null && r[5] !== undefined)
-      ? `<span${spTip ? ` title="${esc(spTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[5])}">${fmt(r[5], 1, true)}</span><span class="mr-vn">(${r[6]})</span></span>${spSub ? `<span class="mr-vsub">${esc(spSub)}</span>` : ""}`
+      ? `<span${spTip ? ` title="${esc(spTip)}"` : ""}><span class="mr-vmain ${mrSignedCls(r[5])}">${fmt(r[5], 1, true)}</span><span class="mr-vn">(${r[6]})</span></span>`
       : '<span class="mr-dash">-</span>';
 
     const hasSetSub = r.length > 17 && r[17] !== undefined;
@@ -222,7 +220,6 @@
       else blTipParts.push("Block EPA (0 touches)");
       if (blC[1] !== null && blC[1] !== undefined) blTipParts.push(`med incoming ${fmt(blC[1], 1)} m/s`);
       if ((blC[4] || 0) > 0) blTipParts.push(`${blC[4]} near drop${blC[4] === 1 ? "" : "s"} (${fmt(blC[5] || 0, 2, true)})`);
-      if ((blC[6] || 0) > 0) blTipParts.push(`${blC[6]} blow-by${blC[6] === 1 ? "" : "s"} (${fmt(blC[7] || 0, 2, true)})`);
       if (blC[3] > 0) blTipParts.push(`Team left ${blC[2]}/${blC[3]} (${Math.round((100 * blC[2]) / blC[3])}%) open`);
     }
     const blTip = blTipParts.join(" · ");

@@ -124,7 +124,7 @@ def vbr_richness_tuple(
     events: list[Any], meta: dict[str, Any] | None, snaps: list[Any] | None = None
 ) -> tuple[int, int, int, int]:
     """Return replay richness tuple (ev_count, coord_count, has_spatial, has_blk_attr)."""
-    has_blk = int(bool(meta.get("blk_attr"))) if isinstance(meta, dict) else 0
+    has_blk = int(meta.get("blk_attr") or 0) if isinstance(meta, dict) else 0
     return (len(events), vbr_event_coord_count(events), int(bool(snaps)), has_blk)
 
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (

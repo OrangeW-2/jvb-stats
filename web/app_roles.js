@@ -6,7 +6,8 @@
     a_eff: (100 * r[9]) / (r[6] + 40), a_vpm: r[11], att_share: r[12], att_per_r: r[13],
     true_hit: r[14], kill_pct: r[15], err_pct: r[16], tip_pct: r[17],
     blk_epa: r[18], blk_n: r[19], o_vpm: r[20], vpm: r[21], rec_eff: r[22] ?? null, rec_n: r[23] ?? 0,
-    a_arch: r[24] ?? null, a_arch_se: r[25] ?? null, a_arch_lam: r[26] ?? null, a_arch_cluster: r[27] ?? -1
+    a_arch: r[24] ?? null, a_arch_se: r[25] ?? null, a_arch_lam: r[26] ?? null, a_arch_cluster: r[27] ?? -1,
+    fb3_pct: r[28] ?? null
   })) : [];
 
   const roleSetters = ROLES ? ROLES.setters.map((r, i) => ({
@@ -245,6 +246,8 @@
     D_win: "2nd-touch kill",
     S_win: "Set win",
     S_overpass: "Set overpass",
+    S_blk_alive: "Tight set blocked (alive)",
+    S_blk_stuff: "Tight set stuffed",
     S_att: "Attackable set",
     D_alive: "2nd-touch attack in play",
     S_reset: "Reset pass",
@@ -431,10 +434,10 @@
       xDec: 2,
       xFmt: (isLoad || isArch) ? null : v => fmtPct(v, 0),
       xLabel: (isLoad || isArch) ? "Attack workload (attempts / rally)" : "True hitting % ((kills - err) / att)",
-      yLabel: isArch ? `A-Arch (Archetype EB, K=${rm.spk_arch_k || 5})` : `A-Eff (attack EPA / 100 att, m=${state.rKM})`,
+      yLabel: isArch ? "A-RAPM (Causal Attack RAPM)" : `A-Eff (attack value / 100 att, m=${state.rKM})`,
       selIdx: state.rKSel,
       tipHtml: p => isArch
-        ? `<b>${esc(p.name)}</b><br/>A-Arch: <b>${fmt(p.a_arch, 2, true)}</b> (±${fmt(p.a_arch_se, 1)}) · A-Eff: ${fmt(p.a_eff, 2, true)}<br/>Att: ${p.att} · λ: ${fmt(p.a_arch_lam, 2)} · Arch ${p.a_arch_cluster}`
+        ? `<b>${esc(p.name)}</b><br/>A-RAPM: <b>${fmt(p.a_arch, 2, true)}</b> (±${fmt(p.a_arch_se, 1)}) · A-Eff: ${fmt(p.a_eff, 2, true)}<br/>Att: ${p.att} · TrueHit%: ${fmtPct(p.true_hit, 1)}`
         : `<b>${esc(p.name)}</b><br/>A-Eff: <b>${fmt(p.a_eff, 2, true)}</b> (±${fmt(p.a_se, 1)}) · A-VPM: ${fmt(p.a_vpm, 2, true)}<br/>Att: ${p.att} (${p.spk} spk, ${p.tip} tip) · TrueHit%: ${fmtPct(p.true_hit, 1)}`,
       onSelect: idx => { state.rKSel = idx; renderSpikerTab(); }
     });
@@ -457,8 +460,8 @@
         ["Attacks (Spk / Tip)", `${p.att} (${p.spk} / ${p.tip})`, ""],
         ["Att share / Att/R", `${fmt(p.att_share, 1)}% / ${fmt(p.att_per_r, 2)}`, ""],
         ["TrueHit%", fmtPct(p.true_hit, 1), valCls(p.true_hit)],
-        ["A-Arch (predictive)", fmt(p.a_arch, 2, true), valCls(p.a_arch)],
-        ["A-Arch λ / cluster", `${fmt(p.a_arch_lam, 2)} / ${p.a_arch_cluster}`, ""],
+        ["A-RAPM (Causal)", fmt(p.a_arch, 2, true), valCls(p.a_arch)],
+        ["3rd-Touch Free-Ball%", p.fb3_pct !== null ? `${fmt(p.fb3_pct, 1)}%` : "-", ""],
         ["Kill% / Err% / Tip%", `${fmt(p.kill_pct, 1)}% / ${fmt(p.err_pct, 1)}% / ${fmt(p.tip_pct, 1)}%`, ""],
         ["Block EPA/100R (Blk)", `${fmt(p.blk_epa, 2, true)} (${p.blk_n})`, valCls(p.blk_epa)],
         [`Last 7d (${p.rec_n} att)`, fmt(p.rec_eff, 2, true), valCls(p.rec_eff)],
@@ -471,8 +474,8 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary spiker (>=50% of rallies) vs Hybrid" },
-      { k: "a_eff", lbl: "A-Eff", tip: "Context-centered attack & tip EPA per 100 attempts above human baseline at shrinkage m" },
-      { k: "a_arch", lbl: "A-Arch", tip: "Archetype-EB predictive attack rating: 50% standardized A-Eff delta + 50% TrueHit event value, shrunk toward the player's pre-event style archetype" },
+      { k: "a_eff", lbl: "A-Eff", tip: "Opponent- and context-adjusted attack value per 100 attempts (full outcome ladder) at shrinkage m" },
+      { k: "a_arch", lbl: "A-RAPM", tip: "Pure outcome-only causal Attack RAPM adjusting simultaneously for opponent defenders" },
       { k: "a_vpm", lbl: "A-VPM", tip: "Attack value per 100 rallies (m=150)" },
       { k: "att", lbl: "Att", tip: "Total attack attempts (spikes + tips)" },
       { k: "att_share", lbl: "Att%T", tip: "Share of touches that are attacks" },
@@ -509,7 +512,7 @@
     if (!hasPbp || !roleSetters.length) return;
     const rm = ROLES.meta;
     document.getElementById("setter-sub").textContent =
-      `Latent-archetype EB S-Eff: 50% standardized set-delivery delta + 50% Attackable Set% per 2nd-touch action, shrunk toward a pre-event style archetype (K=${rm.set_arch_k || 2}) across ${rm.setter_events_human.toLocaleString()} actions.`;
+      `Contact-only Empirical-Bayes S-Eff: incoming-threat-adjusted set-delivery & 2nd-touch value per 100 actions across ${rm.setter_events_human.toLocaleString()} actions.`;
 
     const rows = roleSetters.map(p => ({
       ...p,
@@ -522,7 +525,7 @@
     const byAtt = [...qList].sort((a, b) => b.att_pct - a.att_pct);
     const primCnt = qList.filter(p => p.is_primary).length;
     renderRoleKpis("setter-kpis", [
-      byEff[0] ? { lbl: `Top Setter (S-Eff, Archetype EB, K=${rm.set_arch_k || 2})`, val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by latent-archetype empirical-Bayes delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
+      byEff[0] ? { lbl: "Top Setter (S-Eff, Contact EB)", val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by threat-adjusted empirical-Bayes delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
       byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
       { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=250R and >=100 2nd-touch actions across designated setter sessions)" }
@@ -538,7 +541,7 @@
       ySeFn: p => p.s_se, showErrBars: state.rSErr, dimLowConf: state.rSDimLow, isLowConfFn: p => p.low_conf,
       rFn: p => Math.max(4.5, Math.min(12.5, Math.sqrt(p.act) * 0.65)), xDec: 2,
       xLabel: "Setting workload (2nd-touch sets + attacks / rally)",
-      yLabel: "S-Eff (Archetype EB, legacy-scaled)",
+      yLabel: "S-Eff (Contact EB, pts / 100)",
       selIdx: state.rSSel,
       tipHtml: p => `<b>${esc(p.name)}</b><br/>S-Eff: <b>${fmt(p.s_eff, 2, true)}</b> (±${fmt(p.s_se, 1)}) · S-VPM: ${fmt(p.s_vpm, 2, true)}<br/>Acts: ${p.act} (${p.dumps} 2T att) · Att%: ${fmt(p.att_pct, 1)}%`,
       onSelect: idx => { state.rSSel = idx; renderSetterTab(); }
@@ -552,14 +555,14 @@
           <div class="muted">${p.is_primary ? "Primary setter" : "Secondary / spot"} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
-          <div class="muted">S-Eff (Archetype EB)</div>
+          <div class="muted">S-Eff (Contact EB)</div>
           <div class="kpi-val tabnum ${valCls(p.s_eff)}">${fmt(p.s_eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.s_se, 1)}</span></div>
         </div>
       </div>
       ${detailGridHtml([
-        ["Legacy S-Eff (m=40)", fmt(p.s_eff_legacy, 2, true), valCls(p.s_eff_legacy)],
-        ["Legacy S-Eff raw (m=0)", fmt(p.s_eff_raw, 2, true), valCls(p.s_eff_raw)],
-        ["Archetype λ / cluster", `${fmt(p.s_arch_lam, 2)} / ${p.s_arch_cluster}`, ""],
+        ["S-Eff (m=40)", fmt(p.s_eff_legacy, 2, true), valCls(p.s_eff_legacy)],
+        ["S-Eff raw (m=0)", fmt(p.s_eff_raw, 2, true), valCls(p.s_eff_raw)],
+        ["EB shrinkage λ", fmt(p.s_arch_lam, 2), ""],
         ["S-VPM (/100R)", fmt(p.s_vpm, 2, true), valCls(p.s_vpm)],
         ["Actions (2T Att)", `${p.act} (${p.dumps})`, ""],
         ["Set share / Acts/R", `${fmt(p.set_share, 1)}% / ${fmt(p.sets_per_r, 2)}`, ""],
@@ -578,7 +581,7 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary setter (>=50% of rallies in designated setter sessions) vs Spot" },
-      { k: "s_eff", lbl: "S-Eff", tip: "Latent-archetype empirical-Bayes setter rating: 50% standardized set-delivery delta + 50% Attackable Set%, shrunk toward the player's pre-event style archetype" },
+      { k: "s_eff", lbl: "S-Eff", tip: "Empirical-Bayes setter rating: incoming-threat-adjusted set-delivery and 2nd-touch offense value per 100 actions" },
       { k: "s_vpm", lbl: "S-VPM", tip: "Setting impact per 100 rallies played (m=150)" },
       { k: "act", lbl: "Act", tip: "Total 2nd-touch set + 2nd-touch attack, tip, and dump actions" },
       { k: "pure_set_eff", lbl: "Pure Set", tip: "Pure setting delivery delta (S_* actions only, excluding 2nd-touch attacks/tips/dumps)" },

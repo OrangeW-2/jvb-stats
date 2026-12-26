@@ -22,7 +22,7 @@ import vbr_reader
 
 SCHEMA_VERSION = 1
 VERIFY_COUNTS_VER = _cc.VERIFY_COUNTS_VER
-VBR_PBP_CACHE_VER = "v6"
+VBR_PBP_CACHE_VER = "v7"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"
@@ -671,13 +671,13 @@ def ingest_bundle(
 
         for rkey, (vbr_ts, item) in staged_vbr.items():
             snaps = item.get("snaps")
-            ev_count, coord_count, has_spatial, _ = sanitize.vbr_richness_tuple(item["events"], item["meta"], snaps)
-            new_rich = (ev_count, coord_count, has_spatial, int(bool(item["meta"].get("blk_attr"))))
+            ev_count, coord_count, has_spatial, has_blk = sanitize.vbr_richness_tuple(item["events"], item["meta"], snaps)
+            new_rich = (ev_count, coord_count, has_spatial, has_blk)
             row = conn.execute(
                 "SELECT event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
                 "json_extract(meta_json, '$.blk_attr') FROM vbr_replays WHERE replay_key = ?", (rkey,)
             ).fetchone()
-            old_rich = (int(row[0]), int(row[1] or 0), int(row[2] or 0), int(bool(row[3]))) if row is not None else None
+            old_rich = (int(row[0]), int(row[1] or 0), int(row[2] or 0), int(row[3] or 0)) if row is not None else None
             if old_rich is None or new_rich > old_rich:
                 match_ev_json = _dumps_compact(_cc.filter_match_events(item["events"]))
                 snaps_json = _dumps_compact(snaps) if snaps else None

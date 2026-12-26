@@ -13,11 +13,13 @@ from typing import Any
 
 import numpy as np
 
+import attack_grade as ag
 import libero_metrics as lm
 import archetype_metrics as am
 import role_fast
 import role_accum
 import pbp_arrays as pa
+import setter_model as sm
 
 CPU_KEY = "CPU::[CPU]"
 N_FOLDS = 5
@@ -179,41 +181,13 @@ def fit_std_markov_oof(rallies: list[dict[str, Any]], sess_fold: dict[str, int])
     return out_epas
 
 
-def pass_grade_dv(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
-    """DataVolley-style 1st-contact pass grade (non-block cross-net)."""
-    L = len(cs)
-    c = cs[i]
-    side = c["side"]
-    kind = c["kind"]
-    if i == L - 1:
-        return "G_overpass_nt" if side == winner_side else "G0_err"
-    # The engine tags hard-driven digs as "shank" even when the pass is clean,
-    # so grade shank contacts by their next-touch outcome. A carom stays on-side
-    # but out of system, so it keeps a separate grade.
-    if kind == "carom":
-        return "G1_carom_alive"
-    n1 = cs[i + 1]
-    if n1["side"] != side:
-        return "G2_blk_neutral" if n1["kind"] == "block" else "G_overpass_nt"
-    nk = n1["kind"]
-    if nk in ("dump", "attack"):
-        return "G3_insys_att"
-    if nk == "set":
-        if i + 2 < L and cs[i + 2]["side"] == side:
-            n2k = cs[i + 2]["kind"]
-            if n2k in ("attack", "dump"):
-                return "G3_insys_att"
-            if n2k == "tip":
-                return "G2_insys_tip"
-            return "G1_oos"
-        return "G2_set_neutral"
-    if nk == "tip":
-        return "G2_insys_tip"
-    return "G1_oos"
+def pass_grade_dv(cs: list[dict[str, Any]], i: int, winner_side: int, z_pos_sgn: int | None = None) -> str:
+    """DataVolley-style 1st-contact pass grade with spatial guard on opponent blocks."""
+    return ag._pass_grade_from_contacts(cs, i, winner_side, z_pos_sgn=z_pos_sgn)
 
 
 def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
-    """Setter action outcome grade covering 2nd-touch set and 2nd-touch attack/tip/dump."""
+    """Setter action outcome grade splitting tight opponent-blocked sets out of S_overpass."""
     L = len(cs)
     c = cs[i]
     side = c["side"]
@@ -231,6 +205,8 @@ def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
         return "S_win" if side == winner_side else "S_err"
     n1 = cs[i + 1]
     if n1["side"] != side:
+        if n1["kind"] == "block":
+            return "S_blk_stuff" if (i + 1 == L - 1 and side != winner_side) else "S_blk_alive"
         return "S_overpass"
     nk = n1["kind"]
     if nk in ("attack", "dump"):
@@ -411,7 +387,7 @@ def _build_fold_stats(
                 side, k = c["side"], c.get("key")
                 won, hum = (1 if side == w else 0), (k in human_keys)
                 if i > 0 and side != cs[i - 1]["side"] and kind != "block":
-                    g = pass_grade_dv(cs, i, w)
+                    g = pass_grade_dv(cs, i, w, z_pos_sgn=r.get("_z_pos_sgn"))
                     if not (g == "G_overpass_nt" and i == L - 1):
                         pgf[g][0] += won; pgf[g][1] += 1
                     if i + 1 < L and cs[i + 1]["side"] == side and cs[i + 1]["kind"] == "set" and i + 2 < L:
@@ -474,8 +450,8 @@ def _fit_fold_from_stats(stats: dict[str, Any], fold: int, check_invariants: boo
         fw, fn = pg_f.get(g, (0, 0))
         v_pg_map[g] = ((tw - fw) + GRADE_PRIOR_M * 0.5) / ((tn - fn) + GRADE_PRIOR_M)
 
-    v_sg_map = {"S_err": 0.0, "D_err": 0.0, "S_win": 1.0, "D_win": 1.0}
-    for sg in ("S_att", "S_tip", "S_reset", "S_oos", "S_overpass", "D_alive"):
+    v_sg_map = {"S_err": 0.0, "D_err": 0.0, "S_blk_stuff": 0.0, "S_win": 1.0, "D_win": 1.0}
+    for sg in ("S_att", "S_tip", "S_reset", "S_oos", "S_overpass", "S_blk_alive", "D_alive"):
         tw, tn = stats["tot_sg"].get(sg, (0, 0))
         fw, fn = sg_f.get(sg, (0, 0))
         v_sg_map[sg] = ((tw - fw) + GRADE_PRIOR_M * 0.5) / ((tn - fn) + GRADE_PRIOR_M)
@@ -659,6 +635,10 @@ def compute_role_metrics(
     v_sg_by_fold: dict[int, dict[str, float]] = {}
     rally_role_deltas: dict[tuple[int, int], tuple[str, float]] = {}
     role_code = role_delta = None
+    idx_k_packed = None
+    set_mod_res: dict[str, Any] | None = None
+    set_dict_events: list[dict[str, Any]] = []
+    set_dict_meta: list[tuple[str, int, int, float, bool, bool, bool]] = []
 
     if packed is not None:
         _st = role_accum.accumulate_main(
@@ -678,6 +658,7 @@ def compute_role_metrics(
         spk_arch_buf, set_arch_buf = _st["spk_arch_buf"], _st["set_arch_buf"]
         v_pg_by_rally, v_sg_by_fold = _st["v_pg_by_rally"], _st["v_sg_by_fold"]
         role_code, role_delta = _st["role_code"], _st["role_delta"]
+        idx_k_packed, set_mod_res = _st["idx_k"], _st["set_mod_res"]
 
     for fold in (range(N_FOLDS) if packed is None else ()):
         cuts, v_pg_map, v_sg_map, e_lib, e_set, e_spk = _fit_fold_from_stats(fold_stats, fold, check_invariants, len(r_by_fold[fold]) < len(rallies))
@@ -726,7 +707,7 @@ def compute_role_metrics(
 
                 if not is_desig_set and i > 0 and side != cs[i - 1]["side"] and kind != "block":
                     pc = cs[i - 1]
-                    g = pass_grade_dv(cs, i, w)
+                    g = pass_grade_dv(cs, i, w, z_pos_sgn=r.get("_z_pos_sgn"))
                     delta = v_pg_map[g] - e_lib(pc)
                     is_sc = int(kind == "carom")
                     is_err = int(g == "G0_err")
@@ -748,17 +729,15 @@ def compute_role_metrics(
 
                 if is_desig_set and c["touch_no"] == 2 and (kind == "set" or kind in SETTER_OFFENSE_KINDS):
                     sg = setter_grade(cs, i, w)
-                    delta = v_sg_map[sg] - e_set(cs, i)
-                    rally_role_deltas[(r_idx, i)] = ("set", delta)
+                    legacy_d = v_sg_map[sg] - e_set(cs, i)
                     is_dump = kind in SETTER_OFFENSE_KINDS
-                    is_attable = int(sg in ("S_att", "D_win", "D_alive"))
+                    is_attable = int(sg in ("S_att", "S_win", "D_win", "D_alive"))
+                    pc = cs[i - 1] if i > 0 else None
+                    pc2 = cs[i - 2] if i > 1 else None
                     sa = set_acc[k]
-                    sa["act"] += 1; sa["sum_delta"] += delta; sa["attable"] += is_attable
-                    sa["err"] += int(sg in ("S_err", "D_err"))
-                    if is_rec:
-                        sa["rec_d"] += delta; sa["rec_n"] += 1
+                    sa["act"] += 1; sa["attable"] += is_attable; sa["err"] += int(sg in ("S_err", "D_err"))
                     if is_dump:
-                        sa["dumps"] += 1; sa["dump_delta"] += delta
+                        sa["dumps"] += 1
                         if sg == "D_win":
                             sa["dump_win"] += 1
                     else:
@@ -776,42 +755,47 @@ def compute_role_metrics(
                                     sa["tm_err"] += 1
                                 hk = nc.get("key")
                                 if nc["kind"] in SPIKER_KINDS and hk in human_keys and i > 0:
-                                    pc = cs[i - 1]
                                     att_pairs.append((r_idx, k, hk, (pc["side"] == side, pc["kind"], power_bin(pc, cuts)), std_epas[i + 1]))
-                    set_sum_d += delta; set_sum_d2 += delta * delta; set_n_d += 1
-                    ssh = set_sh.get(k)
-                    if ssh is None:
-                        ssh = [0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0]; set_sh[k] = ssh
-                    b4 = 4 if is_odd_r else 0
-                    ssh[b4] += 1; ssh[b4 + 1] += delta; ssh[b4 + 2] += std_epas[i]; ssh[b4 + 3] += is_attable
-                    set_arch_buf.add(k, r_idx, delta, float(is_attable), cs, i, is_rec, is_5v5, net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp)
+                    set_dict_events.append({
+                        "ri": r_idx, "sess": sess, "fold": fold, "key": k, "sg": sg, "phase": sm.rally_phase(net_cross),
+                        "won": int(side == w), "is_5v5": is_5v5, "is_vbr": r.get("src", "archive") == "vbr",
+                        "has_snap": bool(r.get("_snaps") and r.get("_slot_map")),
+                        "prev_same": bool(pc and pc["side"] == side), "pk_raw": pc["kind"] if pc else "none",
+                        "prev_pow": float(pc.get("power") or 0.0) if pc else 0.0,
+                        "t_kind": pc2["kind"] if (pc2 and pc2["side"] != side) else "none",
+                        "t_pow": float(pc2.get("power") or 0.0) if (pc2 and pc2["side"] != side) else 0.0,
+                        "t_flt": bool(pc2 and pc2["side"] != side and pc2.get("is_float")),
+                    })
+                    set_dict_meta.append((k, r_idx, i, legacy_d, bool(is_rec), bool(is_dump), bool(is_odd_r)))
+                    set_arch_buf.add(k, r_idx, 0.0, float(is_attable), cs, i, is_rec, is_5v5, net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp)
 
                 if kind in SPIKER_KINDS and is_desig_spk:
                     rem_len = L - i - 1
                     same_after = rem_len - opp_after
                     is_tk = int(same_after == 0 and opp_after <= 1 and side == w)
                     is_ae = int((rem_len == 0 and side != w) or (rem_len == 1 and cs[i + 1]["side"] != side and cs[i + 1]["kind"] == "block" and side != w))
-                    delta_spk = std_epas[i] - e_spk(cs, i)
-                    rally_role_deltas[(r_idx, i)] = ("spk", delta_spk)
                     ska = spk_acc[k]
-                    ska["att_n"] += 1; ska["sum_epa"] += delta_spk; ska["true_kills"] += is_tk; ska["att_err"] += is_ae
-                    if kind == "attack":
-                        ska["spk_n"] += 1
-                    elif kind == "tip":
-                        ska["tip_n"] += 1
+                    ska["att_n"] += 1; ska["true_kills"] += is_tk; ska["att_err"] += is_ae
+                    ska["spk_n" if kind == "attack" else "tip_n"] += 1
                     if is_rec:
-                        ska["rec_d"] += delta_spk; ska["rec_n"] += 1
-                    spk_sum_d += delta_spk; spk_sum_d2 += delta_spk * delta_spk; spk_n_d += 1
-                    sph = spk_sh.get(k)
-                    if sph is None:
-                        sph = [0, 0.0, 0.0, 0, 0.0, 0.0]; spk_sh[k] = sph
-                    hit_v = float(is_tk - is_ae)
-                    b3 = 3 if is_odd_r else 0
-                    sph[b3] += 1; sph[b3 + 1] += delta_spk; sph[b3 + 2] += hit_v
-                    spk_arch_buf.add(k, r_idx, delta_spk, hit_v, cs, i, is_rec, is_5v5, net_cross=net_cross, prior_same=prior_same, prior_opp=prior_opp)
+                        ska["rec_n"] += 1
 
     if packed is None:
+        set_mod_res = sm.compute_setter_deltas_dict(set_dict_events, check_invariants=check_invariants)
+        set_sum_d, set_sum_d2, set_n_d = sm.apply_setter_dict_deltas(
+            set_mod_res, set_dict_meta, set_acc, set_sh, set_arch_buf, rally_role_deltas,
+        )
         spk_arch_buf.pack(); set_arch_buf.pack()
+
+    spk_up = ag.compute_spiker_upgrade(
+        rallies, sess_fold, desig_setters, desig_spikers,
+        packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants,
+    )
+    spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(
+        spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff,
+        packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta,
+    )
+
     if packed is not None:
         _lib_ex = ThreadPoolExecutor(max_workers=1)
         _lib_fut = _lib_ex.submit(
@@ -819,17 +803,16 @@ def compute_role_metrics(
             rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas,
             packed=packed, role_code=role_code, role_delta=role_delta,
         )
-    spk_arch = am.fit_archetype(spk_arch_buf, "spiker")
     set_arch = am.fit_archetype(set_arch_buf, "setter")
-    spk_arch_rel = am.split_half_reliability(spk_arch_buf, "spiker")
     set_arch_rel = am.split_half_reliability(set_arch_buf, "setter")
     hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
-    spk_ref = {k: 100.0 * spk_acc[k]["sum_epa"] / (spk_acc[k]["att_n"] + ROLE_EFF_SHRINK)
-               for k in spk_arch["ratings"] if spk_acc[k]["att_n"] >= 20}
-    set_ref = {k: 100.0 * set_acc[k]["sum_delta"] / (set_acc[k]["act"] + ROLE_EFF_SHRINK)
-               for k in set_arch["ratings"] if set_acc[k]["act"] >= 35}
-    spk_arch["ratings"], spk_arch["se"] = am.scale_to_reference(spk_arch["ratings"], spk_arch["se"], spk_ref)
-    set_arch["ratings"], set_arch["se"] = am.scale_to_reference(set_arch["ratings"], set_arch["se"], set_ref)
+    # Express Setter ANOVA EB directly in win-prob pts/100 without affine rescaling to m=40.
+    set_arch["ratings"] = {k: 100.0 * v for k, v in set_arch["ratings"].items()}
+    set_arch["se"] = {k: 100.0 * v for k, v in set_arch["se"].items()}
+    spk_arch = {
+        "ratings": spk_up["c3_ratings"], "se": spk_up["c3_se"], "lambdas": spk_up["c3_lam"],
+        "clusters": {k: -1 for k in spk_up["c3_ratings"]}, "k": 1,
+    }
 
     if packed is not None:
         lib_eng = _lib_fut.result()
@@ -917,13 +900,16 @@ def compute_role_metrics(
             qual_k = bool(k_nr >= SPK_QUAL_MIN_RALLIES and attn >= SPK_QUAL_MIN_ATT)
             rec_a_eff = (100.0 * ska["rec_d"] / (ska["rec_n"] + ROLE_EFF_SHRINK)) if ska["rec_n"] >= 5 else None
             a_arch = spk_arch["ratings"].get(k)
-            spiker_items.append((qual_k, a_eff, [
+            fb3_info = spk_up["fb3_by_key"].get(k)
+            fb3_pct = _clean_num(fb3_info[2], 1) if fb3_info else None
+            spiker_items.append((qual_k, a_arch if a_arch is not None else a_eff, [
                 name, sid4, mmr_idx, int((k_nr / max(1, nr)) >= 0.50), int(qual_k), k_nr, attn, ska["spk_n"], ska["tip_n"],
                 _clean_num(ska["sum_epa"], 4), _clean_num(100.0 * ska["sum_epa"] / attn, 2), _clean_num(100.0 * ska["sum_epa"] / (k_nr + ROLE_VPM_SHRINK), 2),
                 _clean_num(100.0 * attn / max(1, k_nt), 1), _clean_num(attn / k_nr, 3), _clean_num((ska["true_kills"] - ska["att_err"]) / attn, 3),
                 _clean_num(100.0 * ska["true_kills"] / attn, 1), _clean_num(100.0 * ska["att_err"] / attn, 1), _clean_num(100.0 * ska["tip_n"] / attn, 1),
                 _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2), p_spk_blk_n[k], _clean_num(o_vpm, 2), _clean_num(vpm, 2), _clean_num(rec_a_eff, 2), ska["rec_n"],
                 _clean_num(a_arch, 4), _clean_num(spk_arch["se"].get(k), 4), _clean_num(spk_arch["lambdas"].get(k), 4), spk_arch["clusters"].get(k, -1),
+                fb3_pct,
             ]))
 
     for lst in (setter_items, libero_items, spiker_items):
@@ -934,9 +920,10 @@ def compute_role_metrics(
     qual_lib = [r for r in qual_pbp if r["key"] in lib_by_k and lib_by_k[r["key"]]["qualified"]]
 
     rel_specs = [
-        ("Spiker Attack EPA (A-Eff)", _sh_corr_slot(spk_sh, 1, 0, 4, 3, 15), "spk"),
+        ("Spiker Causal RAPM (C3)", spk_up["c3_sh_ev"], "spk"),
+        ("Spiker Attack Val (V_att)", spk_up["vatt_sh_ev"], "spk"),
         ("Spiker TrueHit%", _sh_corr_slot(spk_sh, 2, 0, 5, 3, 15), "spk"),
-        ("Spiker Archetype EB (New)", spk_arch_rel, "spk"),
+        ("Spiker 3rd-Touch Free-Ball%", spk_up["fb3_sh"], "spk"),
         ("OAA + Def-RAPM L-Eff (New)", lib_eng_rel["h4"], "lib"),
         ("Two-Way OAA Prior", lib_eng_rel["h1"], "lib"),
         ("Floor Dig-OAA", lib_eng_rel["dig_oaa"], "lib"),
@@ -946,9 +933,9 @@ def compute_role_metrics(
         ("Carom %", _sh_corr_slot(lib_sh, 3, 0, 7, 4, 15), "lib"),
         ("Old Pass-Grade L-Eff (Old)", _sh_corr_slot(lib_sh, 1, 0, 5, 4, 15), "old"),
         ("1-Step Markov FC (Old)", _sh_corr_slot(lib_sh, 2, 0, 6, 4, 15), "old"),
-        ("Setter Archetype EB (New)", set_arch_rel, "set"),
-        ("Set Delivery S-Eff (Legacy)", _sh_corr_slot(set_sh, 1, 0, 5, 4, 15), "set"),
-        ("1-Step Markov Set (Old)", _sh_corr_slot(set_sh, 2, 0, 6, 4, 15), "old"),
+        ("Setter Contact EB (S-Val)", set_arch_rel, "set"),
+        ("Set Delivery S-Val (Raw)", _sh_corr_slot(set_sh, 1, 0, 5, 4, 15), "set"),
+        ("Set Delivery S-Eff (Old)", _sh_corr_slot(set_sh, 2, 0, 6, 4, 15), "old"),
         ("Attackable Set %", _sh_corr_slot(set_sh, 3, 0, 7, 4, 15), "set"),
         ("Hitter-Adj Ridge (Rej.)", hitter_adj_rel, "rej"),
     ]
@@ -961,10 +948,12 @@ def compute_role_metrics(
     ]
     set_ladder = [
         [g, overall_sg_cnt[g][1], round(100.0 * overall_sg_cnt[g][0] / overall_sg_cnt[g][1], 1)]
-        for g in ("D_win", "S_overpass", "S_att", "D_alive", "S_reset", "S_tip", "S_oos", "S_err", "D_err")
+        for g in ("D_win", "S_win", "S_att", "S_overpass", "D_alive", "S_blk_alive", "S_reset", "S_tip", "S_oos", "S_err", "D_err", "S_blk_stuff")
         if overall_sg_cnt[g][1] > 0
     ]
 
+    set_cent = set_mod_res["centering"] if set_mod_res else {"all": 0.0, "coord": 0.0, "no_coord": 0.0}
+    spk_cent = spk_up["centering"]["coh_oa"]
     return {
         "meta": {
             "total_rallies": len(rallies), "setter_events_human": set_n_d, "libero_events_human": lib_n_d, "spiker_events_human": spk_n_d,
@@ -973,6 +962,8 @@ def compute_role_metrics(
             "libero_qualified_n": sum(1 for r in liberos if r[4] == 1), "libero_primary_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[3] == 1),
             "libero_2nd_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[24] >= SECOND_TOUCH_MIN_N),
             "mean_human_lib_delta_100": lib_eng_meta["mean_threat_res_100"], "mean_human_set_delta_100": round(mean_set_oof, 3), "mean_human_spk_delta_100": round(mean_spk_oof, 3),
+            "spk_coord_mean_100": round(spk_cent["coord"], 3), "spk_nocoord_mean_100": round(spk_cent["no_coord"], 3),
+            "set_coord_mean_100": round(set_cent["coord"], 3), "set_nocoord_mean_100": round(set_cent["no_coord"], 3),
             "spk_sigma": round(math.sqrt(max(0.0, spk_sum_d2 / spk_n_d - (spk_sum_d / spk_n_d) ** 2)) * 100.0, 2) if spk_n_d else 25.0,
             "set_sigma": round(math.sqrt(max(0.0, set_sum_d2 / set_n_d - (set_sum_d / set_n_d) ** 2)) * 100.0, 2) if set_n_d else 18.0,
             "lib_sigma": lib_eng_meta["lib_opp_sigma"], "lib2_sigma": lib_eng_meta["lib2_sigma"], "lib2_events_human": lib_eng_meta["lib2_events_human"],

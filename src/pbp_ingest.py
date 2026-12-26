@@ -22,6 +22,38 @@ _CONTACT_EVENT_TOKENS = (
     b'"combo"', b'"burst"', b'"bigspike"', b'"fx_impact"',
     b'"combo_burst"', b'"shock"', b'"float"', b'"sfx"',
 )
+VBR_PBP_EMPTY_CACHE_VER = "v7"
+
+
+def _load_empty_pbp_cache(cache_path: pathlib.Path | None) -> dict[str, dict]:
+    if cache_path is None or not cache_path.exists():
+        return {}
+    try:
+        doc = json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"WARN: Failed reading empty PBP cache {cache_path}: {exc}", file=sys.stderr)
+        return {}
+    if not isinstance(doc, dict) or doc.get("ver") != VBR_PBP_EMPTY_CACHE_VER:
+        return {}
+    files = doc.get("files")
+    return files if isinstance(files, dict) else {}
+
+
+def _write_json_atomic(path: pathlib.Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_path = pathlib.Path(tf.name)
+            tf.write(raw_bytes)
+        tmp_path.replace(path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _write_json_gz_atomic(path: pathlib.Path, payload: dict) -> None:
@@ -62,6 +94,11 @@ def _clean_contact(c: dict) -> dict:
         out["tier"] = int(c["tier"])
     if isinstance(c.get("hv"), bool):
         out["hv"] = c["hv"]
+    blk_sub = c.get("blk_sub")
+    if blk_sub is not None:
+        if not isinstance(blk_sub, (str, int, bool)):
+            raise ValueError(f"Unexpected blk_sub type: {type(blk_sub).__name__} ({blk_sub!r})")
+        out["blk_sub"] = blk_sub
     return out
 
 
@@ -221,6 +258,7 @@ def _collect_vbr_pbp_rallies(
     local_covered_seeds: set | None = None,
     preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
     prof_recs: list | None = None,
+    empty_cache_path: pathlib.Path | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
 
@@ -304,10 +342,28 @@ def _collect_vbr_pbp_rallies(
 
     if include_local and local_root and (local_root / "replays").exists():
         skip_local = covered_seeds | archived_seeds if local_covered_seeds is None else local_covered_seeds
+        empty_files = _load_empty_pbp_cache(empty_cache_path)
+        empty_dirty = False
+        replays_dir = local_root / "replays"
+        replays_prefix = str(replays_dir.resolve())
+        seen_empty_keys: set[str] = set()
+        path_meta: dict[pathlib.Path, tuple[str, int, int]] = {}
         uncovered_paths: list[tuple[pathlib.Path, Any]] = []
         preparsed_items: list[tuple[pathlib.Path, Any, tuple[float, dict, list, list]]] = []
-        for path in sorted((local_root / "replays").glob("*.vbr")):
+        for path in sorted(replays_dir.glob("*.vbr")):
             stats["local_vbr_scanned"] += 1
+            ekey = str(path.resolve())
+            seen_empty_keys.add(ekey)
+            pst = path.stat()
+            path_meta[path] = (ekey, pst.st_size, pst.st_mtime_ns)
+            ec = empty_files.get(ekey)
+            if (
+                isinstance(ec, dict)
+                and ec.get("size") == pst.st_size
+                and ec.get("mtime_ns") == pst.st_mtime_ns
+            ):
+                stats["local_vbr_skipped_empty"] += 1
+                continue
             cached_ent = preparsed_vbr.get(path.name) if preparsed_vbr else None
             if cached_ent is not None:
                 seed = cached_ent[1].get("match_seed")
@@ -360,10 +416,27 @@ def _collect_vbr_pbp_rallies(
         else:
             parsed_local.extend(_parse_local(item) for item in uncovered_paths)
         for lp, lseed, rs in parsed_local:
+            ekey, psize, pmtime = path_meta[lp]
             if rs is None:
                 stats["vbr_read_errors"] += 1
+            elif not rs:
+                empty_files[ekey] = {"size": psize, "mtime_ns": pmtime, "seed": lseed}
+                empty_dirty = True
             else:
+                if ekey in empty_files:
+                    del empty_files[ekey]
+                    empty_dirty = True
                 keep(("seed", lseed) if lseed is not None else ("file", lp.name), rs)
+        stale_keys = [
+            k for k in empty_files
+            if k not in seen_empty_keys and pathlib.Path(k).parent == pathlib.Path(replays_prefix)
+        ]
+        if stale_keys:
+            for k in stale_keys:
+                del empty_files[k]
+            empty_dirty = True
+        if empty_dirty and empty_cache_path is not None:
+            _write_json_atomic(empty_cache_path, {"ver": VBR_PBP_EMPTY_CACHE_VER, "files": empty_files})
 
     out: list[dict] = []
     for rallies in best.values():
@@ -384,6 +457,7 @@ def extract_pbp_rallies(
     preloaded_archive_doc: dict | None = None,
     preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
     prof_recs: list | None = None,
+    empty_cache_path: pathlib.Path | None = None,
 ) -> dict:
     """Extract contact-only PBP rallies from `.vbr` replays and existing contact archives."""
     stats = Counter()
@@ -465,6 +539,7 @@ def extract_pbp_rallies(
         local_covered_seeds=all_archived_seeds,
         preparsed_vbr=preparsed_vbr,
         prof_recs=prof_recs,
+        empty_cache_path=empty_cache_path,
     )
 
     rallies_out: list[dict] = []

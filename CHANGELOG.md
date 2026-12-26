@@ -1,5 +1,13 @@
 # What's New
 
+## 2026-12-26 — Fairer Player Ratings & Match Recaps
+
+- **Spiker scores make more sense:** Spikes that score off a block, get cleanly dug, or get stuffed now actually count differently instead of getting lumped together. You will also see a new **A-RAPM** score (which adjusts for how good the defenders were) and how often a spiker sends over a free ball on 3rd touch.
+- **Fairer Setter scores:** Setter ratings now give you credit when you handle a tough pass instead of judging every set the same, and stop inflating scores just for setting easy balls. Direct set points now count in your favor, and tight sets that get blocked are tracked separately from normal overpasses.
+- **Better Server leaderboard:** Serving now has its own scoring instead of borrowing Libero pass rules, so tough serves that force bad touches or easy points get proper credit. The Server table now shows **SP-RAPM** (adjusted for who you served against), how often you force the enemy setter to take the first ball, how often a non-setter has to set 2nd touch, and how strong the opposing receivers were.
+- **More accurate Match Recaps (Pass & Block):** On matches with replay snapshots, your Pass score now knows when you were out of stamina, stuck in a dive, or had no chance at a rocket, so unsaveable hits will not tank your grade. Blockers are no longer unfairly docked when a spike flies past them or when a slow tip drops nearby, and replays count blocks and broken blocks much more accurately.
+- **Steadier Receive & Dig splits:** Overall Libero scores stay on the same scale, while your separate Serve-Receive and Dig numbers jump around much less from one match to the next.
+
 ## 2026-12-24 — Missed-Block Drops & Blow-Bys
 
 - **Missed blocks now count on Match Recaps:** On matches with replay snapshots, when you jump to block near the net and the ball drops untouched within 4 meters of you (closer than grounded teammates), that drop now moves off your team's Pass/Libero score and onto your Block score. When an attack blows untouched past your blocking spot into the backcourt, your Block score also takes a small missed-contest penalty (never double-counted with near drops). Hovering any Block cell shows the exact breakdown of touches, near drops, and blow-bys.

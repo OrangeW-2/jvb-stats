@@ -71,6 +71,35 @@ def _vec3_r2(val: Any) -> list[float] | None:
 TIP_GRAVITY_RAMP = 80.0
 TIP_GRAVITY_CAP = -28.0
 FLOAT_DRAG_C = 0.032
+DOUBLE_COMBO_WINDOW_S = 0.10
+UNDERHAND_SERVE_MAX_PY = 2.35
+UNDERHAND_SERVE_MAX_SPD = 15.5
+FLOOR_P_MIN_Y = 0.04
+
+
+def is_valid_floor_p(
+    fp: Any,
+    ref_z: float | None = None,
+    hw: float | None = None,
+    hl: float | None = None,
+    oob_margin: float = 0.5,
+) -> bool:
+    """Reject missing, non-finite, jump-dust (`y < 0.04`), wrong-side, or out-of-bounds `floor_p`."""
+    if not isinstance(fp, (list, tuple)) or len(fp) != 3:
+        return False
+    try:
+        fx, fy, fz = float(fp[0]), float(fp[1]), float(fp[2])
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fz)) or fy < FLOOR_P_MIN_Y:
+        return False
+    if ref_z is not None and (fz > 0.0) == (float(ref_z) > 0.0):
+        return False
+    if hw is not None and abs(fx) > hw + oob_margin:
+        return False
+    if hl is not None and abs(fz) > hl + oob_margin:
+        return False
+    return True
 
 
 def predict_landing_xz(
@@ -102,7 +131,8 @@ def predict_landing_xz(
             if y <= target_y:
                 return (x, z, step * dt)
         return None
-    if kind == "serve" and is_float:
+    spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+    if kind == "serve" and is_float and not (py < UNDERHAND_SERVE_MAX_PY and spd < UNDERHAND_SERVE_MAX_SPD):
         x, y, z = px, py, pz
         cvx, cvy, cvz = vx, vy, vz
         dt = 0.005
@@ -259,6 +289,10 @@ def compact_replay_rallies(
     last_bt = -1e9
     last_sfx_near: list[tuple[float, str]] = []
     saw_combo = False
+    last_combo_s = -1
+    last_combo_n = -1
+    last_combo_f = False
+    last_combo_t = -1e9
     set0_flip = (-1) ** (int(set0) - 1)
     init_slots = [
         [str(s.get("name", "")).strip(), 1 if s.get("is_bot") else 0, int(_safe_float(s.get("side", 0))) * set0_flip]
@@ -306,10 +340,35 @@ def compact_replay_rallies(
             saw_combo = True
             s_idx = int(_safe_float(d.get("s"), -1))
             n_val = int(_safe_float(d.get("n"), -1))
+            f_val = bool(d.get("f"))
             bp = _vec3_r2(last_burst.get("p")) if (last_burst and abs(t - last_bt) <= 0.025) else None
             bd = _vec3_r2(last_burst.get("d")) if (last_burst and abs(t - last_bt) <= 0.025) else None
-            cur_c.append([_r3(t), s_idx, n_val, bp, bd, pending_tier, 1 if pending_hv else (0 if pending_hv is False else None), 0])
-            combo_ts.append(t)
+            # Match vbr_pbp._combo_segments: collapse adjacent (n=0,f=True)+(n=1,f=False) on same slot within 0.10 s.
+            if (
+                cur_c
+                and (len(cur_c[-1]) < 8 or cur_c[-1][7] == 0)
+                and last_combo_n == 0
+                and last_combo_f
+                and n_val == 1
+                and not f_val
+                and s_idx == last_combo_s
+                and abs(t - last_combo_t) <= DOUBLE_COMBO_WINDOW_S
+            ):
+                prev_c = cur_c[-1]
+                cur_c[-1] = [
+                    _r3(t), s_idx, n_val,
+                    bp if bp is not None else prev_c[3],
+                    bd if bd is not None else prev_c[4],
+                    pending_tier if pending_tier is not None else prev_c[5],
+                    (1 if pending_hv else (0 if pending_hv is False else prev_c[6])),
+                    0,
+                ]
+                if combo_ts:
+                    combo_ts[-1] = t
+            else:
+                cur_c.append([_r3(t), s_idx, n_val, bp, bd, pending_tier, 1 if pending_hv else (0 if pending_hv is False else None), 0])
+                combo_ts.append(t)
+            last_combo_s, last_combo_n, last_combo_f, last_combo_t = s_idx, n_val, f_val, t
             last_burst = None
             pending_tier = None
             pending_hv = None
@@ -326,6 +385,10 @@ def compact_replay_rallies(
             cur_crack = None
             last_burst = None
             saw_combo = False
+            last_combo_s = -1
+            last_combo_n = -1
+            last_combo_f = False
+            last_combo_t = -1e9
             pending_tier = None
             pending_hv = None
             last_sfx_near = []
@@ -359,54 +422,95 @@ def _rid_num(r: dict) -> int:
 
 
 def _align_seed_rallies(vr: list[dict], rr: list[list[Any]]) -> list[tuple[int, int]]:
-    """Monotonic banded DP aligning archive/vbr rallies to sidecar rallies by winner & contact count."""
+    """Monotonic banded flat-1D DP aligning archive/vbr rallies to sidecar rallies by winner & contact count."""
     n, m = len(vr), len(rr)
     if n == 0 or m == 0:
         return []
     band = max(12, abs(n - m) + 10)
+    v_la = [0] * n
+    v_nanb = [0] * n
+    v_win = [0] * n
+    for i, r in enumerate(vr):
+        cs = r["contacts"]
+        v_la[i] = len(cs)
+        nb = 0
+        for c in cs:
+            if c["kind"] != "block":
+                nb += 1
+        v_nanb[i] = nb
+        v_win[i] = int(r["winner_side"])
+    r_lb = [0] * m
+    r_nbco = [0] * m
+    r_wb = [0] * m
+    for j, row in enumerate(rr):
+        cc = row[4]
+        r_lb[j] = len(cc)
+        nco = 0
+        for x in cc:
+            if len(x) < 8 or x[7] == 0:
+                nco += 1
+        r_nbco[j] = nco
+        r_wb[j] = int(row[1]) if (int(row[0]) & 1) else -int(row[1])
+
     neg_inf = -10**9
-    dp: dict[tuple[int, int], int] = {(0, 0): 0}
-    bt: dict[tuple[int, int], tuple[int, int, bool]] = {}
+    stride = m + 1
+    size = (n + 1) * stride
+    dp = [neg_inf] * size
+    # bt_dir: 0=none, 1=match(i-1,j-1), 2=skip_i(i-1,j), 3=skip_j(i,j-1)
+    bt = bytearray(size)
+    dp[0] = 0
     for i in range(n + 1):
-        j_lo = max(0, i - band)
-        j_hi = min(m, i + band)
+        j_lo = i - band if i > band else 0
+        j_hi = i + band if i + band < m else m
+        row_off = i * stride
+        nxt_row_off = row_off + stride
+        has_i = i < n
+        if has_i:
+            la = v_la[i]
+            na_nb = v_nanb[i]
+            wa = v_win[i]
         for j in range(j_lo, j_hi + 1):
-            cur = dp.get((i, j), neg_inf)
+            cur = dp[row_off + j]
             if cur == neg_inf:
                 continue
-            if i < n and j < m:
-                cs = vr[i]["contacts"]
-                cc = rr[j][4]
-                la, lb = len(cs), len(cc)
-                na_nb = sum(1 for c in cs if c["kind"] != "block")
-                nb_co = sum(1 for x in cc if len(x) < 8 or x[7] == 0)
-                wb = int(rr[j][1]) * ((-1) ** (int(rr[j][0]) - 1))
-                sc = 2 if int(vr[i]["winner_side"]) == wb else -5
-                if la == lb:
+            if has_i and j < m:
+                sc = 2 if wa == r_wb[j] else -5
+                if la == r_lb[j]:
                     sc += 4
-                elif na_nb == nb_co:
-                    sc += 3
-                elif abs(na_nb - nb_co) == 1:
-                    sc += 1
                 else:
-                    sc -= 2
+                    d_nb = na_nb - r_nbco[j]
+                    sc += 3 if d_nb == 0 else (1 if (d_nb == 1 or d_nb == -1) else -2)
                 nxt = cur + sc
-                if dp.get((i + 1, j + 1), neg_inf) < nxt:
-                    dp[(i + 1, j + 1)] = nxt
-                    bt[(i + 1, j + 1)] = (i, j, True)
-            if i < n and dp.get((i + 1, j), neg_inf) < cur - 2:
-                dp[(i + 1, j)] = cur - 2
-                bt[(i + 1, j)] = (i, j, False)
-            if j < m and dp.get((i, j + 1), neg_inf) < cur - 2:
-                dp[(i, j + 1)] = cur - 2
-                bt[(i, j + 1)] = (i, j, False)
+                diag_idx = nxt_row_off + j + 1
+                if dp[diag_idx] < nxt:
+                    dp[diag_idx] = nxt
+                    bt[diag_idx] = 1
+            if has_i:
+                down_idx = nxt_row_off + j
+                c2 = cur - 2
+                if dp[down_idx] < c2:
+                    dp[down_idx] = c2
+                    bt[down_idx] = 2
+            if j < m:
+                right_idx = row_off + j + 1
+                c2 = cur - 2
+                if dp[right_idx] < c2:
+                    dp[right_idx] = c2
+                    bt[right_idx] = 3
     pairs: list[tuple[int, int]] = []
     ci, cj = n, m
-    while (ci, cj) != (0, 0) and (ci, cj) in bt:
-        pi, pj, is_match = bt[(ci, cj)]
-        if is_match:
-            pairs.append((pi, pj))
-        ci, cj = pi, pj
+    while ci > 0 or cj > 0:
+        d = bt[ci * stride + cj]
+        if d == 1:
+            ci -= 1
+            cj -= 1
+            pairs.append((ci, cj))
+        elif d == 2:
+            ci -= 1
+        elif d == 3:
+            cj -= 1
+        else:
+            break
     pairs.reverse()
     return pairs
 
@@ -587,9 +691,9 @@ def threat_spatial_info(
     c: dict,
     snaps: list[list[Any]] | None,
     snap_ts: list[float],
-    use_floor_p: bool = True,
+    use_floor_p: bool = False,
 ) -> tuple[list[float], list[tuple[str, float, float]]] | None:
-    """Return `(feat8, elig_list)` for one threat contact using threat-contact snapshot, or None."""
+    """Return `(feat8, elig_list)` for one threat contact using strictly pre-outcome contact data."""
     smap = r.get("_slot_map")
     if not snaps or not smap:
         return None
@@ -610,10 +714,9 @@ def threat_spatial_info(
     spin = float(sn[8] or 0.0)
     hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if r.get("mode") == "5v5" else 4, 7.0))
     hl = float(r.get("half_l") or DEFAULT_COURT_HL.get(5 if r.get("mode") == "5v5" else 4, 12.8))
-    has_fp = use_floor_p and isinstance(fp, (list, tuple)) and len(fp) == 3
-    # Non-float serves mix g=-11 flat and g=-29 topspin, so always trust observed floor_p on terminal non-float serves.
+    has_fp = use_floor_p and is_valid_floor_p(fp, ref_z=pz)
     pred_oob = pred is not None and (abs(pred[0]) > hw or abs(pred[1]) > hl)
-    fp_in = has_fp and abs(float(fp[0])) <= hw + 0.5 and abs(float(fp[2])) <= hl + 0.5
+    fp_in = has_fp and is_valid_floor_p(fp, ref_z=pz, hw=hw, hl=hl)
     if has_fp and (abs(spin) >= _SPIN_LANDING_THRESH or (ckind == "serve" and not is_flt) or (pred_oob and fp_in)):
         lx, lz = float(fp[0]), float(fp[2])
         t_fl = pred[2] if pred is not None else 0.5
@@ -660,7 +763,7 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
         for j, c in enumerate(r.get("contacts") or ()):
             if c["kind"] not in _THREAT_KINDS:
                 continue
-            res = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(j == len(r["contacts"]) - 1))
+            res = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=False)
             if res is not None:
                 feats[base + j] = res[0]
                 mask[base + j] = True
@@ -703,7 +806,8 @@ def attach_match_spatial_libero(
     display_names: dict[str, str],
     tau: float = SP_LIB_TAU,
 ) -> None:
-    """Replace `row[9]` with combined touch+spatial score and append `[scov_100, untch_w, tq_100]` at `[18..20]` on snapped matches."""
+    """Replace `row[9]` with combined touch+Tier-A-v2 competing-risks spatial score and append `[scov_100, untch_w, tq_100]` at `[18..20]`."""
+    del tau  # Retained for caller compatibility; hazard shares come from the Tier A v2 competing-risks oracle.
     if not rallies or not match_to_sess_name:
         return
     sess_to_rallies: dict[str, list[tuple[int, dict]]] = {}
@@ -712,14 +816,68 @@ def attach_match_spatial_libero(
             sess_to_rallies.setdefault(r["session"], []).append((ri, r))
     if not sess_to_rallies:
         return
+    import libero_spatial
     import vbr_block_spatial
 
     tp_map = lib_threat_p or {}
+    desig_setters = libero_spatial.find_designated_setters(rallies)
+
+    # Extract & cache all snapped threats once so OOF Tier A v2 fits globally across snapped sessions.
+    all_threats: list[dict[str, Any]] = []
+    sess_th_idx: dict[str, list[int]] = {}
     a_claims: dict[tuple[int, int], tuple[str, float]] = {}
+    for sname, sr_list in sess_to_rallies.items():
+        for ri, r in sr_list:
+            cs = r["contacts"]
+            w = r["winner_side"]
+            L = len(cs)
+            snaps = r["_snaps"]
+            snap_ts = [float(sn[0]) for sn in snaps]
+            for j, c in enumerate(cs):
+                if c["kind"] not in _THREAT_KINDS:
+                    continue
+                t_key: str | None = None
+                if j == L - 1:
+                    if c["side"] != w:
+                        continue
+                    touched = 0
+                else:
+                    nx = cs[j + 1]
+                    if nx["side"] != c["side"] and nx["kind"] != "block":
+                        touched = 1
+                        t_key = nx.get("key")
+                    else:
+                        continue
+                tp_val = tp_map.get((ri, j))
+                if tp_val is None:
+                    continue
+                p_est, v_tch = float(tp_val[0]), float(tp_val[1])
+                entry = libero_spatial.extract_threat_entry(
+                    r, c, ri, j, touched, t_key, p_est, v_tch, snaps, snap_ts, desig_setters
+                )
+                if entry is None:
+                    continue
+                idx_e = len(all_threats)
+                all_threats.append(entry)
+                sess_th_idx.setdefault(sname, []).append(idx_e)
+
+    p_oof, w_oof = libero_spatial.fit_predict_tier_a_v2(all_threats)
+
+    # Check gated Mech A handoff using calibrated Tier A v2 drop value.
+    for idx_e, th in enumerate(all_threats):
+        if th["touched"] == 0:
+            ri, j = th["ri"], th["j"]
+            r = rallies[ri]
+            snaps = r["_snaps"]
+            snap_ts = [float(sn[0]) for sn in snaps]
+            blk_kp = vbr_block_spatial.find_near_blocker_drop(r, r["contacts"][j], snaps, snap_ts)
+            if blk_kp is not None:
+                a_claims[(ri, j)] = (blk_kp, float(p_oof[idx_e]) * th["v_tch"])
+
     for mi, sname in match_to_sess_name.items():
-        sr_list = sess_to_rallies.get(sname)
+        th_indices = sess_th_idx.get(sname)
         rows = sheets.get(str(mi))
-        if not sr_list or not rows:
+        if not th_indices or not rows:
             continue
         p_sum: dict[tuple[int, str], float] = {}
         p_wt: dict[tuple[int, str], float] = {}
@@ -746,61 +904,30 @@ def attach_match_spatial_libero(
             return (-1, nm_k)
 
         has_any = False
-        for ri, r in sr_list:
-            cs = r["contacts"]
-            w = r["winner_side"]
-            L = len(cs)
-            snaps = r["_snaps"]
-            snap_ts = [float(sn[0]) for sn in snaps]
-            for j, c in enumerate(cs):
-                if c["kind"] not in _THREAT_KINDS:
-                    continue
-                t_key: str | None = None
-                if j == L - 1:
-                    if c["side"] != w:
+        for idx_e in th_indices:
+            th = all_threats[idx_e]
+            if (th["ri"], th["j"]) in a_claims:
+                continue
+            p_est = float(p_oof[idx_e])
+            v_tch = th["v_tch"]
+            has_any = True
+            if th["touched"] == 1:
+                t_key = th["t_key"]
+                # Credit saves strictly to the player who reached the ball (no free-rider credit for teammate rescues).
+                if t_key and not t_key.startswith("CPU::"):
+                    ik = _ident(t_key)
+                    p_sum[ik] = p_sum.get(ik, 0.0) + (1.0 - p_est)
+                    p_wt[ik] = p_wt.get(ik, 0.0) + 1.0
+                    p_save_pts[ik] = p_save_pts.get(ik, 0.0) + (1.0 - p_est) * v_tch
+            else:
+                for kp, wt in zip(th["def_keys"], w_oof[idx_e]):
+                    if kp.startswith("CPU::"):
                         continue
-                    touched = 0
-                else:
-                    nx = cs[j + 1]
-                    if nx["side"] != c["side"] and nx["kind"] != "block":
-                        touched = 1
-                        t_key = nx.get("key")
-                    else:
-                        continue
-                tp_val = tp_map.get((ri, j))
-                if tp_val is None:
-                    continue
-                p_est, v_tch = float(tp_val[0]), float(tp_val[1])
-                if touched == 0:
-                    blk_kp = vbr_block_spatial.find_near_blocker_drop(r, c, snaps, snap_ts)
-                    if blk_kp is not None:
-                        a_claims[(ri, j)] = (blk_kp, p_est * v_tch)
-                        continue
-                info = threat_spatial_info(r, c, snaps, snap_ts, use_floor_p=(touched == 0))
-                if info is None:
-                    continue
-                _, elig = info
-                has_any = True
-                if touched == 1:
-                    # Credit saves strictly to the player who reached the ball (no free-rider credit for teammate rescues).
-                    if t_key and not t_key.startswith("CPU::"):
-                        ik = _ident(t_key)
-                        p_sum[ik] = p_sum.get(ik, 0.0) + (1.0 - p_est)
-                        p_wt[ik] = p_wt.get(ik, 0.0) + 1.0
-                        p_save_pts[ik] = p_save_pts.get(ik, 0.0) + (1.0 - p_est) * v_tch
-                else:
-                    m0 = elig[0][2]
-                    exps = [math.exp(-max(-20.0, min(20.0, (e[2] - m0) / tau))) for e in elig]
-                    s_ex = sum(exps)
-                    for (kp, _, _), ev in zip(elig, exps):
-                        if kp.startswith("CPU::"):
-                            continue
-                        wt = ev / s_ex
-                        ik = _ident(kp)
-                        p_sum[ik] = p_sum.get(ik, 0.0) - wt * p_est
-                        p_wt[ik] = p_wt.get(ik, 0.0) + wt
-                        p_unt[ik] = p_unt.get(ik, 0.0) + wt
-                        p_drop_pts[ik] = p_drop_pts.get(ik, 0.0) + wt * p_est * v_tch
+                    ik = _ident(kp)
+                    p_sum[ik] = p_sum.get(ik, 0.0) - wt * p_est
+                    p_wt[ik] = p_wt.get(ik, 0.0) + wt
+                    p_unt[ik] = p_unt.get(ik, 0.0) + wt
+                    p_drop_pts[ik] = p_drop_pts.get(ik, 0.0) + wt * p_est * v_tch
         if not has_any:
             continue
         by_ident: dict[tuple[int, str], tuple[float, float, float, float]] = {

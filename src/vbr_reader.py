@@ -527,10 +527,16 @@ V10_F24_SPIKE_LIGHT = 1 << 18      # spike_light/spike_light_l 100%, spike 0%
 # a 0->1 rising edge of V10_F11_BLOCK_HIT (P[11] bit 5) near the ball over [-2..+4]
 # frames (the flag stays sticky on ~95% of subsequent events) and 3D carom distance.
 BLK_POSE_OFFSET = 22
+V10_PLY_CONTACT_STUN = 21
 BLK_POSE_BONUS = 1.0
 BLK_HIT_FLAG_BONUS = 10.0
+BLK_STUN_MIN = 0.85
+BLK_BASE_STUN_MAX = 0.5
+BLK_STUN_BONUS = 2.0
 BLK_HIT_MAX_D3 = 3.0
 BLK_HIT_ANY_SIDE_D3 = 2.5
+BLK_HIT_SIG_ANY_SIDE_D3 = 2.8
+BLK_SILENT_MAX_SCORE = 1.2
 BLK_AIR_MIN_Y = 0.25
 BLK_HAND_Y_OFFSET = 1.8
 CAROM_BODY_Y_OFFSET = 1.0
@@ -560,8 +566,10 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
         def scan_buf(b: list[dict], own_t: float | None) -> None:
             own_bi = -1
             if own_t is not None:
-                for bi, ev in enumerate(b):
-                    if ev.get("k") == "burst" and abs(_safe_float(ev.get("t")) - own_t) <= OWN_BURST_WINDOW_S:
+                # Reverse-scan so the burst immediately preceding the combo is paired as own_bi,
+                # rather than an earlier block_hard burst on the same tick.
+                for bi in range(len(b) - 1, -1, -1):
+                    if b[bi].get("k") == "burst" and abs(_safe_float(b[bi].get("t")) - own_t) <= OWN_BURST_WINDOW_S:
                         own_bi = bi
                         break
             seen_bb_sfx: set[int] = set()
@@ -577,6 +585,7 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
                 sfxs: set[str] = set()
                 bb_idxs: list[int] = []
                 has_bb_float = False
+                has_fxi = False
                 for xi, x in enumerate(b):
                     if abs(_safe_float(x.get("t")) - bt) > STANDALONE_WINDOW_S:
                         continue
@@ -589,17 +598,21 @@ def _standalone_burst_targets(events: list[dict], n_slots: int, slots: list[dict
                             bb_idxs.append(xi)
                     elif x.get("k") == "float" and xd.get("t") == "block broken!" and int(_safe_float(xd.get("s"), -1)) >= 0:
                         has_bb_float = True
+                    elif x.get("k") == "fx_impact":
+                        has_fxi = True
                 opp_side = -last_side if last_side in (1, -1) else 0
                 if "block_break" in sfxs:
                     if bb_idxs and all(xi in seen_bb_sfx for xi in bb_idxs):
                         continue
                     seen_bb_sfx.update(bb_idxs)
                     if not has_bb_float:
-                        targets.append((ev, "block", opp_side))
+                        targets.append((ev, "block_break", opp_side))
                 elif "block_hard" in sfxs:
                     targets.append((ev, "block", opp_side))
                 elif "hit_soft" in sfxs and abs(_safe_float(d.get("s")) - CAROM_POWER) <= 0.01 and "block_soft" not in sfxs:
                     targets.append((ev, "carom", opp_side))
+                elif has_fxi and not sfxs and abs(_safe_float(d.get("s")) - CAROM_POWER) <= 0.01:
+                    targets.append((ev, "silent_block", opp_side))
 
         for ev in raw:
             if ev.get("k") == "combo":
@@ -655,30 +668,31 @@ def _resolve_standalone_burst_slots(
     fps = ((n_frames - 1) / span) if span > 1.0 else ((n_frames / duration) if duration > 1.0 else 30.0)
     for ev, kind, opp_side in targets:
         t_ev = _safe_float(ev.get("t"))
+        if duration > 100.0 and abs(t_ev - duration) < 0.05:
+            continue
         est = max(0, min(n_frames - 1, int(round((t_ev - t0) * fps))))
         ft = read_frame(est)[0]
         if abs(ft - t_ev) > 0.05:
             est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * fps))))
         if est < n_frames - 1 and read_frame(est)[0] < t_ev:
             est += 1
-        base_fi = max(0, est - 3)
-        base_fr = read_frame(base_fi)
-        base_bh = [
-            bool(int(base_fr[FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s + V10_PLY_FLAGS]) & V10_F11_BLOCK_HIT)
-            for s in range(n_slots)
-        ]
-        lo = max(0, est - 2)
-        hi = min(n_frames - 1, est + 4)
-        best_slot = -1
-        best_score = float("inf")
-        best_rise_any_slot = -1
-        best_rise_any_d3 = float("inf")
+        base_fr = read_frame(max(0, est - 3))
+        base_bh = [bool(int(base_fr[FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s + V10_PLY_FLAGS]) & V10_F11_BLOCK_HIT) for s in range(n_slots)]
+        base_stun = [float(base_fr[FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s + V10_PLY_CONTACT_STUN]) for s in range(n_slots)]
+        ev_p = ev["d"].get("p")
+        use_ev_p = isinstance(ev_p, (list, tuple)) and len(ev_p) == 3
+        lo, hi = max(0, est - 2), min(n_frames - 1, est + 4)
+        best_slot, best_score = -1, float("inf")
+        best_sig_any_slot, best_sig_any_d3, has_strong = -1, float("inf"), False
+        y_off = CAROM_BODY_Y_OFFSET if kind == "carom" else BLK_HAND_Y_OFFSET
         for fi in range(lo, hi + 1):
             fr = read_frame(fi)
-            bx, by, bz = fr[2], fr[3], fr[4]
-            if by < -50.0:
-                continue
-            y_off = CAROM_BODY_Y_OFFSET if kind == "carom" else BLK_HAND_Y_OFFSET
+            if use_ev_p and kind == "block_break":
+                bx, by, bz = float(ev_p[0]), float(ev_p[1]), float(ev_p[2])
+            else:
+                bx, by, bz = fr[2], fr[3], fr[4]
+                if by < -50.0:
+                    continue
             for s in range(n_slots):
                 off = FRAME_HEADER_FLOATS + FRAME_PLAYER_FLOATS * s
                 px, py, pz = fr[off], fr[off + 1], fr[off + 2]
@@ -688,25 +702,36 @@ def _resolve_standalone_burst_slots(
                 is_rise = bh_now and not base_bh[s]
                 if bh_now:
                     base_bh[s] = True
-                dx, dy, dz = px - bx, py + y_off - by, pz - bz
-                d3 = (dx * dx + dy * dy + dz * dz) ** 0.5
-                if is_rise and d3 < best_rise_any_d3 and d3 <= BLK_HIT_ANY_SIDE_D3:
-                    best_rise_any_d3 = d3
-                    best_rise_any_slot = s
+                stun_now = float(fr[off + V10_PLY_CONTACT_STUN])
+                is_stun_blk = stun_now >= BLK_STUN_MIN and base_stun[s] < BLK_BASE_STUN_MAX
+                if stun_now >= BLK_STUN_MIN:
+                    base_stun[s] = stun_now
+                d3 = ((px - bx) ** 2 + (py + y_off - by) ** 2 + (pz - bz) ** 2) ** 0.5
+                if use_ev_p and kind != "block_break":
+                    d3_ev = ((px - float(ev_p[0])) ** 2 + (py + y_off - float(ev_p[1])) ** 2 + (pz - float(ev_p[2])) ** 2) ** 0.5
+                    if d3_ev < d3:
+                        d3 = d3_ev
+                sig = is_rise or is_stun_blk
+                if sig and d3 < best_sig_any_d3 and d3 <= BLK_HIT_SIG_ANY_SIDE_D3:
+                    best_sig_any_d3, best_sig_any_slot = d3, s
                 if opp_side and slot_sides[s] != opp_side:
                     continue
-                if is_rise and d3 <= BLK_HIT_MAX_D3:
-                    score = d3 - BLK_HIT_FLAG_BONUS
+                if sig and d3 <= BLK_HIT_MAX_D3:
+                    score = d3 - BLK_HIT_FLAG_BONUS - (BLK_STUN_BONUS if is_stun_blk else 0.0)
+                    has_strong = True
                 elif kind == "carom":
                     score = d3
                 else:
                     score = d3 - (BLK_POSE_BONUS if py > BLK_AIR_MIN_Y else 0.0)
                 if score < best_score:
-                    best_score = score
-                    best_slot = s
-        if best_score > -5.0 and best_rise_any_slot >= 0:
-            best_slot = best_rise_any_slot
-        if best_slot >= 0:
+                    best_score, best_slot = score, s
+        if best_score > -5.0 and best_sig_any_slot >= 0:
+            best_slot, has_strong = best_sig_any_slot, True
+        if kind == "silent_block":
+            if best_slot >= 0 and (has_strong or best_score < BLK_SILENT_MAX_SCORE):
+                ev["d"]["slot"] = best_slot
+                ev["d"]["_silent_blk"] = True
+        elif best_slot >= 0:
             ev["d"]["slot"] = best_slot
     return True
 
@@ -889,7 +914,7 @@ def _read_vbr_stream(
             if _resolve_standalone_burst_slots(
                 _read_frame, n_frames, len(slots), slots, events, _safe_float(meta.get("duration"))
             ):
-                meta["blk_attr"] = 1
+                meta["blk_attr"] = 2
                 if extract_snaps:
                     import vbr_spatial
                     meta["_snaps"] = vbr_spatial.extract_snaps_from_frames(

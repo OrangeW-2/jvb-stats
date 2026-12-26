@@ -65,7 +65,7 @@ PG_NAMES = (
 PG_ID = {g: i for i, g in enumerate(PG_NAMES)}
 SG_NAMES = (
     "D_win", "D_err", "D_alive", "S_win", "S_err", "S_overpass",
-    "S_att", "S_tip", "S_reset", "S_oos",
+    "S_blk_alive", "S_blk_stuff", "S_att", "S_tip", "S_reset", "S_oos",
 )
 SG_ID = {g: i for i, g in enumerate(SG_NAMES)}
 
@@ -108,6 +108,8 @@ def _pass_grade_vec(
     c_next2_kind: np.ndarray,
     c_is_penult: np.ndarray,
     kind_to_id: dict[str, int],
+    c_next_pz: np.ndarray | None = None,
+    c_z_pos_sgn: np.ndarray | None = None,
 ) -> np.ndarray:
     n = len(c_side)
     g = np.full(n, PG_ID["G1_oos"], dtype=np.int16)
@@ -123,7 +125,13 @@ def _pass_grade_vec(
     nonlast = ~c_is_last
     g[nonlast & (c_kind == carom)] = PG_ID["G1_carom_alive"]
     cross = nonlast & (c_kind != carom) & (c_next_side != c_side)
-    g[cross] = np.where(c_next_kind[cross] == block, PG_ID["G2_blk_neutral"], PG_ID["G_overpass_nt"])
+    is_cross_blk = c_next_kind[cross] == block
+    if c_next_pz is not None and c_z_pos_sgn is not None:
+        npz_c = c_next_pz[cross]
+        drifted = np.isfinite(npz_c) & ((npz_c * c_side[cross] * c_z_pos_sgn[cross]) < -0.10)
+        g[cross] = np.where(is_cross_blk & ~drifted, PG_ID["G2_blk_neutral"], PG_ID["G_overpass_nt"])
+    else:
+        g[cross] = np.where(is_cross_blk, PG_ID["G2_blk_neutral"], PG_ID["G_overpass_nt"])
     same = nonlast & (c_kind != carom) & (c_next_side == c_side)
     g[same & np.isin(c_next_kind, [dump, attack])] = PG_ID["G3_insys_att"]
     is_set = same & (c_next_kind == set_k)
@@ -161,7 +169,12 @@ def _setter_grade_vec(
     g[set_ & c_is_last & won] = SG_ID["S_win"]
     g[set_ & c_is_last & ~won] = SG_ID["S_err"]
     sl = set_ & ~c_is_last
-    g[sl & (c_next_side != c_side)] = SG_ID["S_overpass"]
+    cross_set = sl & (c_next_side != c_side)
+    block_id = kind_to_id.get("block", -1)
+    opp_blk = cross_set & (c_next_kind == block_id)
+    g[cross_set & (c_next_kind != block_id)] = SG_ID["S_overpass"]
+    g[opp_blk & c_is_penult & ~won] = SG_ID["S_blk_stuff"]
+    g[opp_blk & ~(c_is_penult & ~won)] = SG_ID["S_blk_alive"]
     same = sl & (c_next_side == c_side)
     g[same & np.isin(c_next_kind, [kind_to_id.get(k, -1) for k in ("attack", "dump")])] = SG_ID["S_att"]
     g[same & (c_next_kind == kind_to_id.get("tip", -1))] = SG_ID["S_tip"]
@@ -189,6 +202,7 @@ class PackedRallies:
         "c_is_lib", "c_pg", "c_sg", "r_tot_pos", "r_is_serve",
         "r_first_pg",
         "c_t", "c_px", "c_py", "c_pz", "c_vx", "c_vy", "c_vz", "c_has_coord",
+        "c_next_pz", "r_z_pos_sgn",
         "r_z_flip", "r_hw", "r_hl", "r_has_floor", "r_fx", "r_fz",
         "c_sp_feats", "c_has_sp",
     )
@@ -424,27 +438,6 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
     ) if n_c else np.empty(0, dtype=np.int32)
     p.c_is_hum = (p.c_pid >= 0) & (p.c_pid != p.cpu_pid)
 
-    # Grades
-    if n_c:
-        p.c_is_lib = (~p.c_is_first) & (p.c_side != p.c_prev_side) & (p.c_kind != kind_to_id.get("block", -1))
-        p.c_pg = _pass_grade_vec(
-            p.c_is_last, p.c_side, p.c_kind, p.c_won, p.c_next_side, p.c_next_kind,
-            p.c_next2_side, p.c_next2_kind, p.c_is_penult, kind_to_id,
-        )
-        p.c_sg = _setter_grade_vec(
-            p.c_is_last, p.c_is_penult, p.c_side, p.c_kind, p.c_won,
-            p.c_next_side, p.c_next_kind, kind_to_id,
-        )
-        p.r_is_serve = np.zeros(n_r, dtype=bool)
-        serve_c = p.c_kind == kind_to_id.get("serve", -1)
-        has = r_lens > 0
-        p.r_is_serve[has] = serve_c[r_starts[has]]
-    else:
-        p.c_is_lib = np.empty(0, dtype=bool)
-        p.c_pg = np.empty(0, dtype=np.int16)
-        p.c_sg = np.empty(0, dtype=np.int16)
-        p.r_is_serve = np.zeros(n_r, dtype=bool)
-
     # Optional spatial coordinates (strictly NaN + explicit mask when absent; never 0.0 fill).
     c_t = np.full(n_c, np.nan, dtype=np.float64)
     c_px = np.full(n_c, np.nan, dtype=np.float64)
@@ -467,6 +460,43 @@ def pack_rallies(rallies: list[dict], recent_days: float = RECENT_WINDOW_DAYS) -
     p.c_t, p.c_px, p.c_py, p.c_pz = c_t, c_px, c_py, c_pz
     p.c_vx, p.c_vy, p.c_vz = c_vx, c_vy, c_vz
     p.c_has_coord = np.isfinite(c_px) & np.isfinite(c_py) & np.isfinite(c_pz) & np.isfinite(c_vx) & np.isfinite(c_vy) & np.isfinite(c_vz)
+    p.c_next_pz = _next(c_pz, np.nan)
+    r_z_pos_sgn = np.ones(n_r, dtype=np.int8)
+    for ri, r in enumerate(rallies):
+        zs = r.get("_z_pos_sgn")
+        if zs is not None:
+            r_z_pos_sgn[ri] = 1 if int(zs) >= 0 else -1
+        elif n_c:
+            s_i, e_i = int(r_starts[ri]), int(r_ends[ri])
+            pz_r = c_pz[s_i:e_i]
+            m_r = np.isfinite(pz_r) & (np.abs(pz_r) > 1.0)
+            if m_r.any():
+                votes = int(np.sum(p.c_side[s_i:e_i][m_r] * np.where(pz_r[m_r] >= 0.0, 1, -1)))
+                r_z_pos_sgn[ri] = 1 if votes >= 0 else -1
+    p.r_z_pos_sgn = r_z_pos_sgn
+
+    # Grades
+    if n_c:
+        p.c_is_lib = (~p.c_is_first) & (p.c_side != p.c_prev_side) & (p.c_kind != kind_to_id.get("block", -1))
+        p.c_pg = _pass_grade_vec(
+            p.c_is_last, p.c_side, p.c_kind, p.c_won, p.c_next_side, p.c_next_kind,
+            p.c_next2_side, p.c_next2_kind, p.c_is_penult, kind_to_id,
+            c_next_pz=p.c_next_pz, c_z_pos_sgn=p.r_z_pos_sgn[p.c_rally],
+        )
+        p.c_sg = _setter_grade_vec(
+            p.c_is_last, p.c_is_penult, p.c_side, p.c_kind, p.c_won,
+            p.c_next_side, p.c_next_kind, kind_to_id,
+        )
+        p.r_is_serve = np.zeros(n_r, dtype=bool)
+        serve_c = p.c_kind == kind_to_id.get("serve", -1)
+        has = r_lens > 0
+        p.r_is_serve[has] = serve_c[r_starts[has]]
+    else:
+        p.c_is_lib = np.empty(0, dtype=bool)
+        p.c_pg = np.empty(0, dtype=np.int16)
+        p.c_sg = np.empty(0, dtype=np.int16)
+        p.r_is_serve = np.zeros(n_r, dtype=bool)
+
     r_zf = np.ones(n_r, dtype=np.int8)
     r_hw = np.full(n_r, np.nan, dtype=np.float64)
     r_hl = np.full(n_r, np.nan, dtype=np.float64)
