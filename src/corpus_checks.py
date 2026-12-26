@@ -144,7 +144,7 @@ def vbr_max_rich_by_seed(conn: sqlite3.Connection) -> dict[int, tuple[int, int, 
     for raw_seed, ev_n, cc, hs, b_attr in conn.execute(sql):
         if (s := cdb._as_seed_int(raw_seed)) is None:
             continue
-        r = (int(ev_n), int(cc or 0), int(hs or 0), int(bool(b_attr)))
+        r = (int(ev_n), int(cc or 0), int(hs or 0), int(b_attr or 0))
         if s not in out or r > out[s]:
             out[s] = r
     return out
@@ -197,7 +197,7 @@ def cache_vbr_pbp_rallies(
         if (s := cdb._as_seed_int(raw_seed)) is None:
             continue
         ev_i = int(ev_n)
-        r = (ev_i, int(cc or 0), int(hs or 0), int(bool(b_attr)))
+        r = (ev_i, int(cc or 0), int(hs or 0), int(b_attr or 0))
         rows_by_seed.setdefault(s, []).append(rk)
         if s not in max_ev or ev_i > max_ev[s]:
             max_ev[s] = ev_i

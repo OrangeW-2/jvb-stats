@@ -258,7 +258,8 @@ def run_compact(args: argparse.Namespace) -> int:
                     rs._quarantine_submission(lambda: client, k, bp, exc, dry_run=args.dry_run)
                     quarantined_keys.append(k)
 
-        if not merged_pairs and not needs_bootstrap:
+        cache_stale = not corpus_db._read_vbr_pbp_cache_meta(conn)[0]
+        if not merged_pairs and not needs_bootstrap and not cache_stale:
             seeded = not args.dry_run and not pending.get("history_exists") and player_history.push_to_r2(client, staging_dir, pending)
             if quarantined_keys and not args.dry_run:
                 pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
