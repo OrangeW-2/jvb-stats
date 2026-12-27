@@ -1208,12 +1208,43 @@ def test_supporters_hash_validation_and_export(tmp_path: pathlib.Path) -> None:
     out_a = tmp_path / "site_a" / "index.html"
     out_b = tmp_path / "site_b" / "index.html"
     web_dir = pathlib.Path(__file__).resolve().parent.parent / "web"
-    ge.export_site(base_bundle, web_dir, out_a, split=True)
+    ge.export_site(base_bundle, web_dir, out_a, split=True, player_buckets=2, match_buckets=2)
     bundle_b = {**base_bundle, "supporters": {"mmr": [0], "pbp": []}}
-    ge.export_site(bundle_b, web_dir, out_b, split=True)
+    ge.export_site(bundle_b, web_dir, out_b, split=True, player_buckets=2, match_buckets=2)
     sum_a = json.loads((out_a.parent / "data" / "summary.json").read_text(encoding="utf-8"))
     sum_b = json.loads((out_b.parent / "data" / "summary.json").read_text(encoding="utf-8"))
     assert sum_a["supporters"] == {"mmr": [], "pbp": []}
     assert sum_b["supporters"] == {"mmr": [0], "pbp": []}
     assert sum_a["meta"]["data_ver"] != sum_b["meta"]["data_ver"]
     assert sid not in (out_b.parent / "data" / "summary.json").read_text(encoding="utf-8")
+
+
+def test_supporter_cli_resolution_and_roundtrip(tmp_path: pathlib.Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "supporter_cli", pathlib.Path(__file__).resolve().parent.parent / "scripts" / "supporter.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    sid = "76561198060265728"
+    assert mod.resolve_steamid64(sid)[0] == sid
+    assert mod.resolve_steamid64(f"https://steamcommunity.com/profiles/{sid}/")[0] == sid
+    assert mod.resolve_steamid64("100000000")[0] == sid
+    xml_stub = f"<profile><steamID64>{sid}</steamID64></profile>".encode("utf-8")
+    assert mod.resolve_steamid64("https://steamcommunity.com/id/testplayer/", fetch_vanity=lambda _: xml_stub)[0] == sid
+
+    with pytest.raises(ValueError):
+        mod.resolve_steamid64("not-a-valid-steam-id")
+
+    sup_path = tmp_path / "supporters.json"
+    changed, _ = mod.update_supporter("add", "100000000", path=sup_path)
+    assert changed is True
+    assert sid not in sup_path.read_text(encoding="utf-8")
+    changed_again, _ = mod.update_supporter("add", f"https://steamcommunity.com/profiles/{sid}", path=sup_path)
+    assert changed_again is False
+    removed, _ = mod.update_supporter("remove", sid, path=sup_path)
+    assert removed is True
+    assert json.loads(sup_path.read_text(encoding="utf-8"))["sha256"] == []
