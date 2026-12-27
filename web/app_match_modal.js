@@ -292,6 +292,16 @@
     if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: false });
   }
 
+  function openMatchNotFound(rawMatch) {
+    const body = document.getElementById("match-modal-body");
+    if (!matchModalEl || !body) return;
+    state.openMatchIdx = -1;
+    delete matchModalEl.dataset.loadingMatch;
+    mrSetHeaderState("", "", false);
+    body.innerHTML = `<p class="muted">Match "${esc(String(rawMatch || ""))}" was not found in the current dataset.</p>`;
+    openModal(matchModalEl, closeMatchBtn);
+  }
+
   function mrSetHeaderState(metaText, tsTitle, showToggle) {
     const metaEl = document.getElementById("match-modal-meta");
     const segEl = document.getElementById("match-mode-switch");
@@ -328,17 +338,17 @@
       openModal(matchModalEl, closeMatchBtn);
       ensureMatchData(matchIdx).then(() => {
         if (!matchModalEl.classList.contains("hidden") && matchModalEl.dataset.loadingMatch === String(matchIdx)) {
-          openMatchModal(matchIdx, { skipUrl: true, preserveUi: true });
+          openMatchModal(matchIdx, { skipUrl: !!opts.skipUrl, preserveUi: true });
         }
       }).catch(err => {
         if (!matchModalEl.classList.contains("hidden") && matchModalEl.dataset.loadingMatch === String(matchIdx)) {
           const msg = err && err.message ? err.message : String(err);
           body.innerHTML = `<p class="neg">Failed to load match recap (${esc(msg)}).</p><button type="button" class="btn btn-sm" id="match-modal-retry">Retry</button>`;
           const rBtn = document.getElementById("match-modal-retry");
-          if (rBtn) rBtn.addEventListener("click", () => openMatchModal(matchIdx, { skipUrl: true, preserveUi: true }));
+          if (rBtn) rBtn.addEventListener("click", () => openMatchModal(matchIdx, { skipUrl: !!opts.skipUrl, preserveUi: true }));
         }
       });
-      if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: false });
+      if (m && !opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: false });
       return;
     }
     if (!m) {
@@ -604,7 +614,7 @@
     matchCopyBtn.addEventListener("click", () => {
       if (typeof syncUrlState === "function") syncUrlState({ push: false });
       const u = new URL(window.location.href);
-      if (state.openMatchIdx >= 0) u.searchParams.set("match", String(state.openMatchIdx));
+      if (state.openMatchIdx >= 0) u.searchParams.set("match", getMatchParam(state.openMatchIdx));
       copyText(u.toString(), matchCopyBtn, matchCopyBtn.querySelector("span"), "Copied");
     });
   }

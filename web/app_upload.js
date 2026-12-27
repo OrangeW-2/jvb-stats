@@ -640,7 +640,7 @@
           recordLastUpload(sid4);
           if (body.duplicate) setStatus("This exact bundle was already uploaded. No new data to add.", "ok");
           else {
-            const rebuildNote = body.rebuild_triggered ? "A site rebuild has been triggered (usually live in ~2 minutes)." : "The site rebuilds automatically every 4 hours.";
+            const rebuildNote = body.rebuild_triggered ? "A site rebuild has been triggered (usually live in ~2 minutes)." : "Queued for the next automatic rebuild (usually within ~5 minutes).";
             setStatus(`Uploaded for ${body.player_name || "player"} (${body.replays ?? 0} replays, ${body.profiles ?? 0} profile files). ${rebuildNote}`, "ok");
           }
         } else setStatus(body.error || `Upload failed (${xhr.status}).`, "err", retry);

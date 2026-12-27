@@ -21,16 +21,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   build:
-    runs-on: ubuntu-latest
+    needs: [ci]
+    if: ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     permissions:
       contents: read
       pages: write
       id-token: write
-    environment: github-pages
-    outputs:
-      has_work: ${{ steps.pull.outputs.has_work }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -65,47 +71,94 @@ jobs:
           python src/r2_sync.py pull --out-dir _r2_staging --pbp-archive _r2_staging/pbp_archive.json.gz --github-output "$GITHUB_OUTPUT" $SKIP_FLAG
 
       - name: Validate and quarantine pending R2 inbox
+        id: validate
         if: steps.pull.outputs.has_work == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python src/r2_sync.py validate-inbox --staging-dir _r2_staging
+        run: python src/r2_sync.py validate-inbox --staging-dir _r2_staging --github-output "$GITHUB_OUTPUT"
 
-      - name: Build site
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+      - name: Build and verify site
+        id: build_verify
+        if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
         run: |
-          mkdir -p _site
           PBP_FLAG="--no-pbp-archive"
           if [ -f _r2_staging/pbp_archive.json.gz ]; then
             PBP_FLAG="--pbp-archive _r2_staging/pbp_archive.json.gz"
           fi
           SUB_DIR="_r2_staging"
+          USED_VALIDATED="false"
           if [ -f _r2_staging/_validated/jvb.sqlite ]; then
             SUB_DIR="_r2_staging/_validated"
+            USED_VALIDATED="true"
           fi
-          python src/build_site.py --no-local --submissions "$SUB_DIR" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --out _site/index.html --split
-          test -d _site
+          run_build_verify() {
+            local sub_dir="$1"
+            rm -rf _site _r2_staging/player_history.new.json.gz && \
+            mkdir -p _site && \
+            python src/build_site.py --no-local --submissions "$sub_dir" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --out _site/index.html --split && \
+            test -d _site && \
+            python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
+          }
+          if run_build_verify "$SUB_DIR"; then
+            echo "needs_hold=false" >> "$GITHUB_OUTPUT"
+          elif [ "$USED_VALIDATED" = "true" ] && [ -f _r2_staging/jvb.sqlite ]; then
+            echo "::warning::Build or verify failed with validated inbox uploads; retrying with previous Silver DB."
+            rm -rf _r2_staging/_prev_fallback
+            mkdir -p _r2_staging/_prev_fallback
+            cp _r2_staging/jvb.sqlite _r2_staging/_prev_fallback/jvb.sqlite
+            if run_build_verify _r2_staging/_prev_fallback; then
+              echo "needs_hold=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Fallback build from previous Silver DB also failed; leaving R2 inbox untouched."
+              exit 1
+            fi
+          else
+            exit 1
+          fi
 
-      - name: Verify built output
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
-        run: python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
-
-      - name: Archive and compact R2 submissions into Silver SQLite
-        if: steps.pull.outputs.has_work == 'true'
+      - name: Hold crashing R2 inbox submissions
+        if: steps.build_verify.outputs.needs_hold == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python src/r2_sync.py compact --staging-dir _r2_staging
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python src/r2_sync.py hold-inbox --staging-dir _r2_staging --reason "Build or verify failed with validated inbox uploads; published fallback from previous Silver DB."
+          if [ -n "$DISCORD_WEBHOOK_URL" ]; then
+            python - <<'PY'
+          import json, os, sys, urllib.request
+          payload = json.dumps({
+              "content": f"jvb-stats build held crashing inbox uploads ({os.environ.get('GITHUB_EVENT_NAME', 'unknown')}) and published previous DB fallback: {os.environ['RUN_URL']}",
+              "allowed_mentions": {"parse": []},
+          }).encode("utf-8")
+          req = urllib.request.Request(
+              os.environ["DISCORD_WEBHOOK_URL"],
+              data=payload,
+              method="POST",
+              headers={"Content-Type": "application/json", "User-Agent": "jvb-stats-ci/1.0"},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  if resp.status >= 300:
+                      print(f"::warning::Discord held-inbox alert returned HTTP {resp.status}", file=sys.stderr)
+          except Exception as exc:
+              print(f"::warning::Discord held-inbox alert failed: {exc}", file=sys.stderr)
+          PY
+          fi
 
       - name: Write build summary
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+        if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_ACTOR: ${{ github.actor }}
+          HELD_FALLBACK: ${{ steps.build_verify.outputs.needs_hold }}
         run: |
           python - <<'PY'
           import json, os, pathlib
@@ -136,21 +189,33 @@ jobs:
               f"- Data version: `{meta.get('data_ver', '')}`",
               f"- Artifact size: `{site_bytes / (1024 * 1024):.2f} MB` ({site_bytes} bytes)",
           ]
+          if os.environ.get("HELD_FALLBACK") == "true":
+              lines.append("- Held fallback: `yes` (new inbox uploads moved to `held/`)")
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as fh:
                   fh.write("\n".join(lines) + "\n")
           PY
 
-      - name: Configure GitHub Pages
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
-
       - name: Upload Pages artifact
-        if: github.event_name != 'schedule' || steps.pull.outputs.has_work == 'true'
+        if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Archive and compact R2 submissions into Silver SQLite
+        if: steps.pull.outputs.has_work == 'true' && steps.build_verify.outputs.needs_hold != 'true'
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python src/r2_sync.py compact --staging-dir _r2_staging
 
       - name: Notify Discord on failure
         if: failure()
@@ -176,19 +241,3 @@ jobs:
                   raise RuntimeError(f"Discord webhook HTTP {resp.status}")
           PY
           fi
-
-  deploy:
-    needs: build
-    if: github.event_name != 'schedule' || needs.build.outputs.has_work == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

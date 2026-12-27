@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
-import worker, { inspectZip, triggerRebuild } from "../worker/index.js";
+import worker, { inspectZip, triggerRebuild, runScheduledCheck } from "../worker/index.js";
 
 const ALLOWED_ORIGIN = "https://orangew-2.github.io";
 const VALID_SID = "76561198012345678";
@@ -456,4 +456,54 @@ test("Unexpected R2 exception returns JSON 500 with CORS headers", async () => {
   const body = await res.json();
   assert.equal(body.ok, false);
   assert.equal(body.error, "Internal server error");
+});
+
+test("runScheduledCheck skips empty inbox and triggers rebuild for pending uploads", async () => {
+  const now = 1_700_000_000_000;
+  let dispatchCalls = 0;
+  const mockFetch = async () => {
+    dispatchCalls++;
+    return new Response(null, { status: 204 });
+  };
+
+  const emptyEnv = {
+    UPLOADS: createMockR2([{ key: "meta/dispatch_state.json", body: JSON.stringify({ timestamps: [] }) }]),
+    GITHUB_DISPATCH_TOKEN: "tok",
+    GITHUB_REPO: "OrangeW-2/jvb-stats",
+    GITHUB_WORKFLOW: "rebuild.yml"
+  };
+  const emptyRes = await runScheduledCheck(emptyEnv, mockFetch, now);
+  assert.deepEqual(emptyRes, { checked: true, pending: false, triggered: false, reason: "empty_inbox" });
+  assert.equal(dispatchCalls, 0);
+
+  const pendingR2 = createMockR2([{ key: "submissions/stranded.zip", body: new Uint8Array([1, 2, 3]) }]);
+  const pendingEnv = {
+    UPLOADS: pendingR2,
+    GITHUB_DISPATCH_TOKEN: "tok",
+    GITHUB_REPO: "OrangeW-2/jvb-stats",
+    GITHUB_WORKFLOW: "rebuild.yml"
+  };
+  const triggeredRes = await runScheduledCheck(pendingEnv, mockFetch, now);
+  assert.deepEqual(triggeredRes, { checked: true, pending: true, triggered: true, reason: "ok" });
+  assert.equal(dispatchCalls, 1);
+  assert.ok(pendingR2.store.has("meta/dispatch_state.json"));
+
+  const cooledRes = await runScheduledCheck(pendingEnv, mockFetch, now + 60_000);
+  assert.deepEqual(cooledRes, { checked: true, pending: true, triggered: false, reason: "cooldown" });
+  assert.equal(dispatchCalls, 1);
+});
+
+test("worker.scheduled passes promise to ctx.waitUntil and catches list errors", async () => {
+  let waited = null;
+  const ctx = {
+    waitUntil(p) { waited = p; }
+  };
+  const brokenEnv = {
+    UPLOADS: {
+      async list() { throw new Error("Simulated R2 list outage"); }
+    }
+  };
+  await worker.scheduled({}, brokenEnv, ctx);
+  assert.ok(waited && typeof waited.then === "function");
+  await assert.doesNotReject(waited);
 });

@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import sqlite3
 import sys
 import urllib.error
@@ -402,11 +403,17 @@ def test_validate_inbox_quarantines_forged_winner_and_preserves_valid(
     bad_bytes_1 = b"not-a-zip-one"
     bad_bytes_2 = b"not-a-zip-two"
     valid_zip = _make_profile_zip([_make_match("m_new_ok", base_ts + 600, winner_home=True)])
+    dedupe_bad1 = f"dedupe/{hashlib.sha256(bad_bytes_1).hexdigest()}"
+    dedupe_forged = f"dedupe/{hashlib.sha256(forged_zip).hexdigest()}"
+    dedupe_valid = f"dedupe/{hashlib.sha256(valid_zip).hexdigest()}"
 
     client.put_bytes("submissions/u1/dup.zip", bad_bytes_1, "application/zip")
     client.put_bytes("submissions/u2/dup.zip", bad_bytes_2, "application/zip")
     client.put_bytes("submissions/b_forged.zip", forged_zip, "application/zip")
     client.put_bytes("submissions/c_valid.zip", valid_zip, "application/zip")
+    client.put_bytes(dedupe_bad1, b"", "application/octet-stream")
+    client.put_bytes(dedupe_forged, b"", "application/octet-stream")
+    client.put_bytes(dedupe_valid, b"", "application/octet-stream")
 
     monkeypatch.setattr(r2_sync, "create_r2_client", lambda b=None: client)
     staging = tmp_path / "staging"
@@ -426,6 +433,9 @@ def test_validate_inbox_quarantines_forged_winner_and_preserves_valid(
     assert "submissions/u2/dup.zip" not in client.objects
     assert "submissions/b_forged.zip" not in client.objects
     assert "submissions/c_valid.zip" in client.objects
+    assert dedupe_bad1 not in client.objects
+    assert dedupe_forged not in client.objects
+    assert dedupe_valid in client.objects
 
     pending = json.loads((staging / ".pending_inbox.json").read_text(encoding="utf-8"))
     assert pending["keys"] == ["submissions/c_valid.zip"]
@@ -527,6 +537,7 @@ def _build_split_fixture(root: pathlib.Path, *, ver: str = "abc123def0", mmr_mat
         "roles": {"meta": {"mean_human_lib_delta_100": 0.01, "mean_human_set_delta_100": -0.02, "mean_human_spk_delta_100": 0.0}},
     }), encoding="utf-8")
     (data_dir / "matches_index.json").write_text(json.dumps({"matches": [[i] for i in range(mmr_matches)]}), encoding="utf-8")
+    (data_dir / "match_ids.json").write_text(json.dumps({"ver": ver, "ids": [f"m{i:010x}" for i in range(mmr_matches)]}), encoding="utf-8")
     for bi in range(2):
         (data_dir / "players" / f"b_{bi:02d}.json").write_text(json.dumps({"ver": ver, "items": {}}), encoding="utf-8")
         (data_dir / "matches" / f"b_{bi:02d}.json").write_text(json.dumps({"ver": ver, "items": {}}), encoding="utf-8")
@@ -558,6 +569,20 @@ def test_verify_split_and_prev_db_and_inline(tmp_path: pathlib.Path) -> None:
     (bad_b / "data" / "players" / "b_00.json").write_text(json.dumps({"ver": "stale", "items": {}}), encoding="utf-8")
     with pytest.raises(AssertionError, match="ver="):
         r2_sync.cmd_verify(argparse.Namespace(html=hp2, prev_db=None))
+
+    # match_ids.json version mismatch and duplicate ID checks
+    bad_mids = tmp_path / "site_mids_ver"
+    hp3 = _build_split_fixture(bad_mids)
+    ver3 = json.loads((bad_mids / "data" / "summary.json").read_text(encoding="utf-8"))["meta"]["data_ver"]
+    bad_b_mids = bad_mids / "data" / "match_ids.json"
+    bad_b_mids.write_text(json.dumps({"ver": "stale", "ids": []}), encoding="utf-8")
+    with pytest.raises(AssertionError, match="match_ids.json"):
+        r2_sync.cmd_verify(argparse.Namespace(html=hp3, prev_db=None))
+    dup_ids = [f"m{i:010x}" for i in range(320)]
+    dup_ids[1] = dup_ids[0]
+    bad_b_mids.write_text(json.dumps({"ver": ver3, "ids": dup_ids}), encoding="utf-8")
+    with pytest.raises(AssertionError, match="Duplicate"):
+        r2_sync.cmd_verify(argparse.Namespace(html=hp3, prev_db=None))
 
     # --prev-db >5% drop check
     prev_db = tmp_path / "prev.sqlite"
@@ -776,3 +801,301 @@ def test_sanitize_fast_paths_preserve_forbidden_key_and_nested_scrubbing() -> No
     assert cleaned["version"] == {}
     assert cleaned["profiles"][0]["stats"] == {"games": 1}
     assert cleaned["profiles"][0]["match_history"][0]["set_scores"] == [[21, 15], {}]
+
+
+def test_r3_r4_quarantine_sqlite_fallback_and_hold_inbox(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert sqlite3.Error in r2_sync.QUARANTINE_EXCS
+
+    # Missing dedupe marker (_R2NotFoundError) must not break quarantine.
+    class NotFoundDedupeClient(MockR2Client):
+        def delete_key(self, key: str) -> None:
+            if key.startswith("dedupe/"):
+                raise r2_sync._R2NotFoundError(key)
+            super().delete_key(key)
+
+    nf_client = NotFoundDedupeClient()
+    bad_bp = tmp_path / "bad_nf.zip"
+    bad_bp.write_bytes(b"corrupt")
+    nf_client.put_bytes("submissions/bad_nf.zip", b"corrupt", "application/zip")
+    rej_key = r2_sync._quarantine_submission(lambda: nf_client, "submissions/bad_nf.zip", bad_bp, ValueError("bad"), dry_run=False)
+    assert rej_key and rej_key.startswith("rejected/")
+    assert "submissions/bad_nf.zip" not in nf_client.objects
+
+    # sqlite3.DatabaseError during batch ingest isolates the bad file and preserves the valid sibling.
+    client = MockR2Client()
+    base_ts = 1736942400
+    client.put_bytes(corpus_db.CORPUS_R2_KEY, _seed_sqlite_bytes(tmp_path, matches=[_make_match("m0", base_ts)]), "application/zstd")
+    z_bad = _make_profile_zip([_make_match("m_bad", base_ts + 300)])
+    z_ok = _make_profile_zip([_make_match("m_ok", base_ts + 600)])
+    d_bad = f"dedupe/{hashlib.sha256(z_bad).hexdigest()}"
+    d_ok = f"dedupe/{hashlib.sha256(z_ok).hexdigest()}"
+    client.put_bytes("submissions/a_bad.zip", z_bad, "application/zip")
+    client.put_bytes("submissions/b_ok.zip", z_ok, "application/zip")
+    client.put_bytes(d_bad, b"", "application/octet-stream")
+    client.put_bytes(d_ok, b"", "application/octet-stream")
+
+    real_ingest = corpus_db.ingest_bundle
+
+    def _flaky_ingest(conn: sqlite3.Connection, bp: pathlib.Path, **kwargs: Any) -> dict[str, Any]:
+        if bp.read_bytes() == z_bad:
+            raise sqlite3.DatabaseError("simulated sqlite failure")
+        return real_ingest(conn, bp, **kwargs)
+
+    monkeypatch.setattr(corpus_db, "ingest_bundle", _flaky_ingest)
+    monkeypatch.setattr(r2_sync, "create_r2_client", lambda b=None: client)
+    staging = tmp_path / "staging_r4"
+    r2_sync.cmd_pull(argparse.Namespace(out_dir=staging, pbp_archive=staging / "pbp_archive.json.gz", bucket=None))
+    r2_sync.cmd_validate_inbox(argparse.Namespace(staging_dir=staging, bucket=None, dry_run=False))
+
+    assert "submissions/a_bad.zip" not in client.objects
+    assert "submissions/b_ok.zip" in client.objects
+    assert d_bad not in client.objects
+    assert d_ok in client.objects
+    assert any(k.startswith("rejected/") for k in client.objects)
+
+    # cmd_hold_inbox moves remaining pending bundles to held/, keeps dedupe markers, clears _validated and state files.
+    r2_sync.cmd_hold_inbox(argparse.Namespace(staging_dir=staging, bucket=None, dry_run=False, reason="test hold"))
+    assert "submissions/b_ok.zip" not in client.objects
+    assert any(k.startswith("held/") for k in client.objects)
+    assert d_ok in client.objects
+    assert not (staging / "_validated").exists()
+    assert json.loads((staging / ".pending_inbox.json").read_text(encoding="utf-8"))["keys"] == []
+    assert json.loads((staging / ".build_uploaders.json").read_text(encoding="utf-8")) == []
+
+
+def test_r5_stable_match_ids_and_p2_head_order(tmp_path: pathlib.Path) -> None:
+    import build_site
+    import gold_export
+
+    m1 = ingest.MatchRecord(
+        source="profiles", source_id="tok_a@100", ts=100.0, mode="4v4", stage="gym",
+        team_a=["SID::1"], team_b=["SID::2"], winner="A", sets_a=2, sets_b=0,
+    )
+    m2 = ingest.MatchRecord(
+        source="vbr", source_id="r.vbr", ts=200.0, mode="4v4", stage="gym",
+        team_a=["SID::1"], team_b=["SID::2"], winner="B", sets_a=0, sets_b=2, seed=777,
+    )
+    m2_dup = ingest.MatchRecord(
+        source="vbr", source_id="r2.vbr", ts=200.0, mode="4v4", stage="gym",
+        team_a=["SID::1"], team_b=["SID::2"], winner="B", sets_a=0, sets_b=2, seed=777,
+    )
+    m_old = ingest.MatchRecord(
+        source="profiles", source_id="tok_old", ts=50.0, mode="4v4", stage="gym",
+        team_a=["SID::1"], team_b=["SID::2"], winner="A", sets_a=2, sets_b=1,
+    )
+
+    ids_before = build_site._assign_match_ids([m1, m2, m2_dup])
+    assert len(set(ids_before)) == 3
+    assert all(re.fullmatch(r"m[0-9a-f]{10}", mid) for mid in ids_before)
+    # Prepending an older match shifts indices but preserves existing match IDs identically.
+    ids_after = build_site._assign_match_ids([m_old, m1, m2, m2_dup])
+    assert ids_after[1:] == ids_before
+
+    compact_matches = [
+        ["2026-01-01 00:00", "4v4", "gym", 2, 0, 1, [0], [1], 1, ids_before[0]],
+        ["2026-01-01 00:05", "4v4", "gym", 0, 2, 0, [0], [1], 0, ids_before[1]],
+        ["2026-01-01 00:10", "4v4", "gym", 0, 2, 0, [0], [1], 0, ids_before[2]],
+    ]
+    bundle = {
+        "meta": {"generated_utc": "2026-01-01 00:15 UTC", "mmr_matches": 3, "mmr_players": 2, "pbp_rallies": 0, "pbp_contacts": 0, "box_matches": 0},
+        "mmr_players": [
+            ["Alice", "…0001", 1510.0, 1510.0, 3, 1, 2, 50.0, None],
+            ["Bob", "…0002", 1490.0, 1490.0, 3, 2, 1, 50.0, None],
+        ],
+        "matches": compact_matches,
+        "match_grades": {},
+    }
+    root_dir = pathlib.Path(__file__).resolve().parent.parent
+    out_html = tmp_path / "site" / "index.html"
+    exp = gold_export.export_site(
+        bundle, root_dir / "web", out_html,
+        split=True, favicon_path=root_dir / "favicon.svg",
+        player_buckets=2, match_buckets=2, recent_matches_n=1,
+    )
+    assert exp["match_ids_bytes"] > 0
+
+    data_dir = out_html.parent / "data"
+    summary = json.loads((data_dir / "summary.json").read_text(encoding="utf-8"))
+    mids_doc = json.loads((data_dir / "match_ids.json").read_text(encoding="utf-8"))
+    assert mids_doc["ver"] == summary["meta"]["data_ver"]
+    assert mids_doc["ids"] == ids_before
+    assert summary["recent_matches"][0][1][9] == ids_before[2]
+    loaded_by_idx: dict[int, str] = {}
+    for bi in range(2):
+        b_doc = json.loads((data_dir / "matches" / f"b_{bi:02d}.json").read_text(encoding="utf-8"))
+        for k, entry in b_doc["items"].items():
+            loaded_by_idx[int(k)] = entry["m"][9]
+    assert [loaded_by_idx[i] for i in range(3)] == ids_before
+
+    html = out_html.read_text(encoding="utf-8")
+    theme_pos = html.index('localStorage.getItem("jv_theme")')
+    preload_pos = html.index('data/summary.json?v=')
+    fonts_pos = html.index("fonts.googleapis.com/css2")
+    assert theme_pos < fonts_pos
+    assert preload_pos < fonts_pos
+
+
+class CopyMockR2Client(MockR2Client):
+    """MockR2Client subclass supporting server-side copy_object with CopySourceIfMatch."""
+
+    def __init__(self, *, support_copy: bool = True) -> None:
+        super().__init__()
+        self.support_copy = support_copy
+        self.ops: list[tuple[str, str, str | None]] = []
+        self.on_copy: Any = None
+
+    def copy_object(self, src_key: str, dst_key: str, *, if_match: str | None = None) -> bool:
+        self.ops.append(("copy", f"{src_key}->{dst_key}", if_match))
+        if self.on_copy is not None:
+            self.on_copy(self, src_key, dst_key, if_match)
+        if not self.support_copy:
+            return False
+        if src_key not in self.objects:
+            raise KeyError(src_key)
+        if if_match is not None and self.etags.get(src_key) != if_match:
+            raise r2_sync.R2PreconditionError(
+                f"Copy ETag mismatch for {src_key}: {self.etags.get(src_key)!r} != {if_match!r}"
+            )
+        self.objects[dst_key] = self.objects[src_key]
+        self.etags[dst_key] = self.etags[src_key]
+        return True
+
+    def put_bytes(
+        self,
+        key: str,
+        data: bytes,
+        content_type: str = "application/octet-stream",
+        *,
+        if_match: str | None = None,
+        if_none_match: str | None = None,
+    ) -> str | None:
+        self.ops.append(("put", key, if_match))
+        return super().put_bytes(key, data, content_type, if_match=if_match, if_none_match=if_none_match)
+
+
+def test_compact_copy_object_order_cas_and_fallback(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zst = _seed_sqlite_bytes(tmp_path)
+    monkeypatch.setattr(r2_sync, "create_r2_client", lambda b=None: client)
+
+    # 1) copy_object enabled: prev copied BEFORE corpus overwritten, no fallback put to prev
+    client = CopyMockR2Client(support_copy=True)
+    client.put_bytes(corpus_db.CORPUS_R2_KEY, zst, "application/zstd")
+    orig_etag = client.etags[corpus_db.CORPUS_R2_KEY]
+    client.put_bytes("submissions/m2.zip", _make_profile_zip([_make_match("m2", 1736943600)]), "application/zip")
+    staging = tmp_path / "st_copy"
+    r2_sync.cmd_pull(argparse.Namespace(out_dir=staging, pbp_archive=staging / "pbp_archive.json.gz", bucket=None))
+    client.ops.clear()
+
+    # 412 mismatch on copy_object must abort before overwriting CORPUS_R2_KEY or CORPUS_PREV_R2_KEY
+    def _copy_race(cl: CopyMockR2Client, src: str, _dst: str, if_match: str | None) -> None:
+        if src == corpus_db.CORPUS_R2_KEY and if_match == orig_etag:
+            cl.etags[src] = '"other_writer"'
+
+    client.on_copy = _copy_race
+    with pytest.raises(r2_sync.R2PreconditionError):
+        r2_sync.cmd_compact(argparse.Namespace(staging_dir=staging, bucket=None, dry_run=False))
+    assert corpus_db.CORPUS_PREV_R2_KEY not in client.objects
+    assert not any(op == "put" and k == corpus_db.CORPUS_R2_KEY for op, k, _ in client.ops)
+
+    client.on_copy = None
+    client.etags[corpus_db.CORPUS_R2_KEY] = orig_etag
+    client.ops.clear()
+    r2_sync.cmd_compact(argparse.Namespace(staging_dir=staging, bucket=None, dry_run=False))
+    copy_idx = next(
+        i for i, (op, k, em) in enumerate(client.ops)
+        if op == "copy" and k == f"{corpus_db.CORPUS_R2_KEY}->{corpus_db.CORPUS_PREV_R2_KEY}" and em == orig_etag
+    )
+    put_idx = next(
+        i for i, (op, k, em) in enumerate(client.ops)
+        if op == "put" and k == corpus_db.CORPUS_R2_KEY and em == orig_etag
+    )
+    assert copy_idx < put_idx
+    assert not any(op == "put" and k == corpus_db.CORPUS_PREV_R2_KEY for op, k, _ in client.ops)
+    assert client.objects[corpus_db.CORPUS_PREV_R2_KEY] == zst
+
+    # 2) copy_object returns False: falls back to put_bytes(CORPUS_PREV_R2_KEY)
+    client = CopyMockR2Client(support_copy=False)
+    client.put_bytes(corpus_db.CORPUS_R2_KEY, zst, "application/zstd")
+    client.put_bytes("submissions/m3.zip", _make_profile_zip([_make_match("m3", 1736944600)]), "application/zip")
+    staging_fb = tmp_path / "st_fb"
+    r2_sync.cmd_pull(argparse.Namespace(out_dir=staging_fb, pbp_archive=staging_fb / "pbp_archive.json.gz", bucket=None))
+    client.ops.clear()
+    r2_sync.cmd_compact(argparse.Namespace(staging_dir=staging_fb, bucket=None, dry_run=False))
+    assert any(op == "copy" for op, _, _ in client.ops)
+    assert any(op == "put" and k == corpus_db.CORPUS_PREV_R2_KEY for op, k, _ in client.ops)
+    assert client.objects[corpus_db.CORPUS_PREV_R2_KEY] == zst
+
+
+def test_validate_inbox_github_output_data_changed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_ts = 1736942400
+    base_m = _make_match("m_base", base_ts, winner_home=True)
+    seed_zst = _seed_sqlite_bytes(tmp_path, matches=[base_m])
+
+    # Pre-warm VBR PBP cache meta so duplicate-only run isn't flagged stale.
+    warm_db = tmp_path / "warm.sqlite"
+    corpus_db.decompress_db_zst(seed_zst, warm_db)
+    wc = corpus_db.init_db(warm_db)
+    try:
+        corpus_db.cache_vbr_pbp_rallies(wc, vacuum=False)
+    finally:
+        wc.close()
+    warm_zst = corpus_db.compress_db_zst_checked(warm_db)
+
+    def _run_case(name: str, bundle_bytes: bytes | None) -> tuple[str, dict[str, Any]]:
+        cl = MockR2Client()
+        cl.put_bytes(corpus_db.CORPUS_R2_KEY, warm_zst, "application/zstd")
+        if bundle_bytes is not None:
+            cl.put_bytes(f"submissions/{name}.zip", bundle_bytes, "application/zip")
+        monkeypatch.setattr(r2_sync, "create_r2_client", lambda b=None: cl)
+        st = tmp_path / f"st_{name}"
+        r2_sync.cmd_pull(argparse.Namespace(out_dir=st, pbp_archive=st / "pbp_archive.json.gz", bucket=None))
+        gh_out = st / "gh_out.txt"
+        r2_sync.cmd_validate_inbox(
+            argparse.Namespace(staging_dir=st, bucket=None, dry_run=False, github_output=gh_out)
+        )
+        pending_path = st / ".pending_inbox.json"
+        pend = json.loads(pending_path.read_text(encoding="utf-8")) if pending_path.is_file() else {}
+        return gh_out.read_text(encoding="utf-8").strip(), pend
+
+    # Empty inbox -> data_changed=false
+    out_empty, _ = _run_case("empty", None)
+    assert out_empty == "data_changed=false"
+
+    # Duplicate already-ingested match -> data_changed=false, validated_integrity_ok recorded
+    out_dup, pend_dup = _run_case("dup", _make_profile_zip([base_m]))
+    assert out_dup == "data_changed=false"
+    assert pend_dup.get("validated_integrity_ok") is True
+    assert pend_dup.get("validated_data_changed") is False
+
+    # New match -> data_changed=true, validated_integrity_ok recorded
+    out_match, pend_match = _run_case("new_match", _make_profile_zip([_make_match("m_fresh", base_ts + 600)]))
+    assert out_match == "data_changed=true"
+    assert pend_match.get("validated_integrity_ok") is True
+    assert pend_match.get("validated_data_changed") is True
+
+    # Existing match + new PBP session -> data_changed=true
+    pbp_zip = _make_profile_zip([base_m], pbp_rallies=[_make_rally(1, "s_new_pbp", 99, "archive", ts=float(base_ts))])
+    out_pbp, pend_pbp = _run_case("new_pbp", pbp_zip)
+    assert out_pbp == "data_changed=true"
+    assert pend_pbp.get("validated_integrity_ok") is True
+    assert pend_pbp.get("validated_data_changed") is True
+
+
+def test_compress_db_zst_checked_default_level_3(tmp_path: pathlib.Path) -> None:
+    import inspect
+
+    sig = inspect.signature(corpus_db._cc.compress_db_zst_checked)
+    assert sig.parameters["level"].default == 3
+    db_path = tmp_path / "rt.sqlite"
+    zst_in = _seed_sqlite_bytes(tmp_path)
+    corpus_db.decompress_db_zst(zst_in, db_path)
+    zst_out = corpus_db.compress_db_zst_checked(db_path)
+    raw_out = tmp_path / "rt_out.sqlite"
+    corpus_db.decompress_db_zst(zst_out, raw_out)
+    assert hashlib.sha256(raw_out.read_bytes()).digest() == hashlib.sha256(db_path.read_bytes()).digest()

@@ -721,7 +721,7 @@ def upsert_staged_tables(
     return profile_added, profile_updated, vbr_added, vbr_updated, pbp_sessions_updated, pbp_deleted, uploads_added
 
 
-def compress_db_zst_checked(db_path: pathlib.Path, level: int = 6) -> bytes:
+def compress_db_zst_checked(db_path: pathlib.Path, level: int = 3) -> bytes:
     """Compress SQLite DB to zstd and verify byte-for-byte streaming SHA-256 round-trip."""
     import corpus_db as cdb
 

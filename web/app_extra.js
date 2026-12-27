@@ -3,11 +3,23 @@
   const MATCH_GRADES = SITE_DATA.match_grades || {};
   const RECENT_MATCHES = IS_SPLIT_DATA ? (SITE_DATA.recent_matches || []) : [];
   const MATCH_CACHE = new Map();
+  const MATCH_ID_RE = /^m[0-9a-f]{10}$/i;
+  const MATCH_ID_TO_IDX = new Map();
+  let _matchIdsPromise = null;
+  let _matchIdsLoaded = false;
+  function _indexMatchId(mi, m) {
+    if (m && typeof m[9] === "string" && m[9]) {
+      MATCH_ID_TO_IDX.set(m[9].toLowerCase(), mi);
+    }
+  }
   if (IS_SPLIT_DATA) {
     RECENT_MATCHES.forEach(([mi, m, grades]) => {
       MATCH_CACHE.set(mi, m);
+      _indexMatchId(mi, m);
       if (grades !== undefined) MATCH_GRADES[String(mi)] = grades;
     });
+  } else if (Array.isArray(SITE_DATA.matches)) {
+    SITE_DATA.matches.forEach((m, mi) => _indexMatchId(mi, m));
   }
   const _pBucketCache = new Map();
   const _mBucketCache = new Map();
@@ -93,7 +105,10 @@
         const raw = _unwrapBucket(bucket);
         for (const [k, entry] of Object.entries(raw)) {
           const mi = Number(k);
-          if (entry && entry.m) MATCH_CACHE.set(mi, entry.m);
+          if (entry && entry.m) {
+            MATCH_CACHE.set(mi, entry.m);
+            _indexMatchId(mi, entry.m);
+          }
           MATCH_GRADES[String(mi)] = entry ? (entry.grades ?? null) : null;
         }
         return raw;
@@ -109,6 +124,59 @@
       }
       return { m: MATCH_CACHE.get(matchIdx) || null, grades: MATCH_GRADES[String(matchIdx)] };
     });
+  }
+
+  function getMatchParam(mi) {
+    const m = getMatchByIdx(mi);
+    return (m && typeof m[9] === "string" && m[9]) ? m[9] : String(mi);
+  }
+
+  function resolveMatchParamSync(raw) {
+    const q = String(raw || "").trim();
+    if (!q) return { found: false, idx: -1, pending: false };
+    if (/^\d+$/.test(q)) {
+      const n = Number(q);
+      const total = IS_SPLIT_DATA
+        ? Number((SITE_DATA.meta && SITE_DATA.meta.total_matches) || 0)
+        : (Array.isArray(SITE_DATA.matches) ? SITE_DATA.matches.length : 0);
+      const ok = Number.isInteger(n) && n >= 0 && (!total || n < total);
+      return { found: ok, idx: ok ? n : -1, pending: false };
+    }
+    if (MATCH_ID_RE.test(q)) {
+      const key = q.toLowerCase();
+      if (MATCH_ID_TO_IDX.has(key)) return { found: true, idx: MATCH_ID_TO_IDX.get(key), pending: false };
+      if (!IS_SPLIT_DATA || _matchIdsLoaded) return { found: false, idx: -1, pending: false };
+      return { found: false, idx: -1, pending: true };
+    }
+    return { found: false, idx: -1, pending: false };
+  }
+
+  function resolveMatchParam(raw) {
+    const syncHit = resolveMatchParamSync(raw);
+    if (!syncHit.pending) return Promise.resolve(syncHit.idx);
+    const key = String(raw || "").trim().toLowerCase();
+    if (!_matchIdsPromise) {
+      _matchIdsPromise = fetchJsonWithTimeout(`data/match_ids.json${_dataQs()}`, 15000).then(doc => {
+        const expectedVer = (SITE_DATA.meta && SITE_DATA.meta.data_ver) || (typeof DATA_VER === "string" ? DATA_VER : "");
+        if (doc && typeof doc.ver === "string" && expectedVer && doc.ver !== expectedVer) {
+          showDataSkewBanner();
+          throw new Error("Site updated; please reload page");
+        }
+        if (!doc || !Array.isArray(doc.ids)) {
+          throw new Error("Invalid match ID index");
+        }
+        for (let mi = 0; mi < doc.ids.length; mi++) {
+          const mid = doc.ids[mi];
+          if (typeof mid === "string" && mid) MATCH_ID_TO_IDX.set(mid.toLowerCase(), mi);
+        }
+        _matchIdsLoaded = true;
+        return MATCH_ID_TO_IDX;
+      }).catch(err => {
+        _matchIdsPromise = null;
+        throw err;
+      });
+    }
+    return _matchIdsPromise.then(() => (MATCH_ID_TO_IDX.has(key) ? MATCH_ID_TO_IDX.get(key) : -1));
   }
 
   // SERVE PRESSURE, BLOCKING, PROFILE DOSSIER, MATCH GRADE SHEETS & COMPARE ROLES

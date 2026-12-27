@@ -13,6 +13,7 @@ import os
 import pathlib
 import posixpath
 import re
+import sqlite3
 import struct
 import sys
 import time
@@ -38,7 +39,7 @@ MAX_CORPUS_GZIP_DECOMP_BYTES = 1024 * 1024 * 1024
 QUARANTINE_EXCS = (
     zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, ValueError, KeyError,
     TypeError, IndexError, AttributeError, OverflowError, RecursionError, AssertionError,
-    struct.error, zlib.error, decimal.InvalidOperation, EOFError, OSError,
+    struct.error, zlib.error, decimal.InvalidOperation, EOFError, OSError, sqlite3.Error,
 )
 REQUIRED_STATIC_ASSETS = (
     "favicon.svg", "og-image.png", "apple-touch-icon.png",
@@ -375,6 +376,25 @@ class _R2Client:
                 pass
         return etag
 
+    def copy_object(self, src_key: str, dst_key: str, *, if_match: str | None = None) -> bool:
+        """Server-side copy within the R2 bucket in S3 mode; returns False if caller should fall back."""
+        if self.mode != "s3":
+            return False
+        kwargs: dict[str, Any] = {
+            "Bucket": self.bucket,
+            "CopySource": {"Bucket": self.bucket, "Key": src_key},
+            "Key": dst_key,
+        }
+        if if_match is not None:
+            kwargs["CopySourceIfMatch"] = if_match
+        try:
+            self._s3.copy_object(**kwargs)
+        except Exception as exc:
+            if _is_s3_code(exc, {"PreconditionFailed", "412"}, {412}):
+                raise R2PreconditionError(f"S3 R2 copy precondition failed for {src_key!r} -> {dst_key!r}: {exc}") from exc
+            raise
+        return True
+
     def delete_key(self, key: str) -> None:
         """Delete a single object key from the R2 bucket."""
         if self.mode == "s3":
@@ -528,20 +548,26 @@ def _quarantine_submission(client_fn: Any, key: str, bp: pathlib.Path, exc: Exce
         return None
     raw_bytes = bp.read_bytes()
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    sha12 = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    sha_full = hashlib.sha256(raw_bytes).hexdigest()
+    sha12 = sha_full[:12]
     safe_name = bronze_archive.sanitize_archive_name(posixpath.basename(key.replace("\\", "/")) or bp.name)
     rejected_key = f"rejected/{ts}_{sha12}_{safe_name}"
     client = client_fn()
     client.put_bytes(rejected_key, raw_bytes, "application/octet-stream")
     client.delete_key(key)
+    try:
+        client.delete_key(f"dedupe/{sha_full}")
+    except _R2NotFoundError:
+        pass
     return rejected_key
 
 
-def _write_github_output(out_path: pathlib.Path | None, *, has_work: bool) -> None:
+def _write_github_output(out_path: pathlib.Path | None, **fields: bool) -> None:
     if out_path is None:
         return
     with out_path.open("a", encoding="utf-8") as fh:
-        fh.write(f"has_work={'true' if has_work else 'false'}\n")
+        for key, val in fields.items():
+            fh.write(f"{key}={'true' if val else 'false'}\n")
 
 
 def cmd_pull(args: argparse.Namespace) -> int:
@@ -673,6 +699,12 @@ def cmd_compact(args: argparse.Namespace) -> int:
     return r2_pipeline.run_compact(args)
 
 
+def cmd_hold_inbox(args: argparse.Namespace) -> int:
+    """Move pending inbox bundles to held/ without deleting dedupe markers."""
+    import r2_pipeline
+    return r2_pipeline.run_hold_inbox(args)
+
+
 def cmd_archive_list(args: argparse.Namespace) -> int:
     """List immutable Bronze archive objects in R2."""
     import bronze_archive
@@ -789,6 +821,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     raise AssertionError(f"Bucket {bp} ver={b_obj.get('ver')!r} != {expected_ver!r}")
 
             mi_fut = ex.submit(_load_strict_no_sid64, data_dir / "matches_index.json", sid64_bre)
+            mids_fut = ex.submit(_load_strict_no_sid64, data_dir / "match_ids.json", sid64_bre)
             bucket_futs = [ex.submit(_check_bucket, bp) for bp in bucket_paths]
 
             for asset_name in REQUIRED_STATIC_ASSETS:
@@ -798,6 +831,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
             mi_doc = mi_fut.result()
             if len(mi_doc.get("matches") or []) != int(meta.get("mmr_matches", -1)):
                 raise AssertionError(f"matches_index.json length {len(mi_doc.get('matches') or [])} != meta.mmr_matches {meta.get('mmr_matches')}")
+            mids_doc = mids_fut.result()
+            if not isinstance(mids_doc, dict) or mids_doc.get("ver") != expected_ver or not isinstance(mids_doc.get("ids"), list):
+                raise AssertionError(f"Invalid match_ids.json schema or ver={mids_doc.get('ver') if isinstance(mids_doc, dict) else None!r} != {expected_ver!r}")
+            mids_list = mids_doc["ids"]
+            if len(mids_list) != int(meta.get("mmr_matches", -1)):
+                raise AssertionError(f"match_ids.json length {len(mids_list)} != meta.mmr_matches {meta.get('mmr_matches')}")
+            non_empty_mids = [str(x) for x in mids_list if isinstance(x, str) and x]
+            if len(non_empty_mids) != len(set(non_empty_mids)):
+                raise AssertionError("Duplicate match IDs found in match_ids.json")
             for bf in bucket_futs:
                 bf.result()
             mode_tag = f"split({meta['player_buckets']}p/{meta['match_buckets']}m)"
@@ -859,6 +901,13 @@ def main() -> int:
         p.add_argument("--staging-dir", type=pathlib.Path, required=True)
         p.add_argument("--bucket", default=None)
         p.add_argument("--dry-run", action="store_true")
+        if cname == "validate-inbox":
+            p.add_argument("--github-output", type=pathlib.Path, default=None)
+    p_hold = sub.add_parser("hold-inbox", help="Move pending inbox bundles to held/ without deleting dedupe markers.")
+    p_hold.add_argument("--staging-dir", type=pathlib.Path, required=True)
+    p_hold.add_argument("--bucket", default=None)
+    p_hold.add_argument("--dry-run", action="store_true")
+    p_hold.add_argument("--reason", default="")
     p_alist = sub.add_parser("archive-list", help="List immutable Bronze archive objects in R2.")
     p_alist.add_argument("--month", default=None, help="Optional YYYY-MM filter")
     p_alist.add_argument("--bucket", default=None)
@@ -873,7 +922,7 @@ def main() -> int:
     args = parser.parse_args()
     handlers = {
         "seed": cmd_seed, "pull": cmd_pull, "validate-inbox": cmd_validate_inbox,
-        "compact": cmd_compact, "archive-list": cmd_archive_list,
+        "compact": cmd_compact, "hold-inbox": cmd_hold_inbox, "archive-list": cmd_archive_list,
         "archive-replay": cmd_archive_replay, "verify": cmd_verify,
     }
     return handlers[args.cmd](args)

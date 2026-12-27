@@ -486,6 +486,22 @@ async function readSidRate(uploads, sidHash16, nowMs) {
   return { supported: true, limited: recent.length >= MAX_UPLOADS_PER_SID_PER_HOUR, rateKey, recent, etag };
 }
 
+export async function runScheduledCheck(env, fetchImpl = fetch, nowMs = Date.now()) {
+  if (!env || !env.UPLOADS || typeof env.UPLOADS.list !== "function") {
+    logEvent("scheduled_check_skipped", { reason: "no_uploads_binding" });
+    return { checked: false, pending: false, triggered: false, reason: "no_uploads_binding" };
+  }
+  const page = await env.UPLOADS.list({ prefix: "submissions/", limit: 1 });
+  const hasPending = Array.isArray(page && page.objects) && page.objects.length > 0;
+  if (!hasPending) {
+    return { checked: true, pending: false, triggered: false, reason: "empty_inbox" };
+  }
+  const dispatch = await triggerRebuild(env, fetchImpl, nowMs);
+  const reason = dispatch.reason || "ok";
+  logEvent("scheduled_rebuild_check", { pending: true, triggered: dispatch.triggered, reason });
+  return { checked: true, pending: true, triggered: dispatch.triggered, reason };
+}
+
 export default {
   async fetch(req, env, ctx) {
     try {
@@ -628,5 +644,16 @@ export default {
       }));
       return jsonRes({ ok: false, error: "Internal server error" }, 500, env);
     }
+  },
+
+  async scheduled(event, env, ctx) {
+    const work = runScheduledCheck(env).catch(err => {
+      console.error(JSON.stringify({
+        event: "scheduled_check_error",
+        error: err && err.message ? err.message : String(err)
+      }));
+    });
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(work);
+    else await work;
   }
 };

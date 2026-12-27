@@ -4,7 +4,7 @@ EPA, Rally RAPM, VPM, V-WAR) and build a standalone, player-agnostic HTML site.
 
 from __future__ import annotations
 
-import argparse, datetime as dt, gc, json, math, operator, os, pathlib, re, sys
+import argparse, datetime as dt, gc, hashlib, json, math, operator, os, pathlib, re, sys, time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -301,6 +301,32 @@ def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict
     return pbp_model.compute_pbp_and_rapm(rallies, box_res, display_names, mmr_rows, packed, keep_lists=keep_lists, diagnostics=diagnostics)
 
 
+def _stable_match_id_seed(m: ing.MatchRecord) -> str:
+    if m.source == "profiles":
+        base_tok = m.source_id.split("@", 1)[0]
+        return f"p|{base_tok}|{int(round(m.ts))}"
+    if m.source == "vbr" and m.seed is not None:
+        return f"v|{m.seed}|{int(round(m.ts))}|{m.mode}|{m.stage}"
+    return f"{m.source}|{m.source_id}|{int(round(m.ts))}"
+
+
+def _assign_match_ids(match_list: list[ing.MatchRecord]) -> list[str]:
+    used: set[str] = set()
+    out_ids: list[str] = []
+    for m in match_list:
+        seed_s = _stable_match_id_seed(m)
+        attempt = 0
+        while True:
+            raw = seed_s if attempt == 0 else f"{seed_s}#{attempt}"
+            cand = "m" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+            if cand not in used:
+                used.add(cand)
+                out_ids.append(cand)
+                break
+            attempt += 1
+    return out_ids
+
+
 def build_site(
     local_root: pathlib.Path | None,
     submissions_dir: pathlib.Path | None,
@@ -311,6 +337,7 @@ def build_site(
     history_in: pathlib.Path | None = None,
     history_out: pathlib.Path | None = None,
 ) -> None:
+    t0 = time.perf_counter()
     gc_was_enabled = gc.isenabled()
     gc.disable()
     sidecar_path = ROOT_DIR / "data" / "coord_sidecar.json.gz"
@@ -402,15 +429,18 @@ def build_site(
                     ])
             ranked_mmr_players.sort(key=lambda r: (-r[1], -r[3], mmr_objs[r[0]]["name"].lower()))
             ranked_date_min = dt.datetime.fromtimestamp(sanitize.validate_timestamp(ranked_matches[0].ts, allow_zero=True), tz=dt.timezone.utc).strftime("%Y-%m-%d")
+        match_ids = _assign_match_ids(matches)
         compact_matches = [
             [
                 dt.datetime.fromtimestamp(sanitize.validate_timestamp(m.ts, allow_zero=True), tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M"),
                 m.mode, m.stage, m.sets_a, m.sets_b, 1 if m.winner == "A" else 0,
                 [mmr_key_to_idx[k] for k in m.team_a], [mmr_key_to_idx[k] for k in m.team_b],
                 1 if m.kind == "ranked" else 0,
+                mid,
             ]
-            for m in matches
+            for m, mid in zip(matches, match_ids)
         ]
+        t_mmr = time.perf_counter()
 
         box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid, raw_by_token=raw_by_token)
         box_matches = [
@@ -448,6 +478,7 @@ def build_site(
                 print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
         has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
         packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
+        t_load = time.perf_counter()
         resolved_names = {k for k, v in display_names.items() if v != _safe_display_name(k)}
         if packed is not None and packed.n_c:
             unres = np.ones(packed.n_pid, dtype=bool)
@@ -485,6 +516,7 @@ def build_site(
         }
         if _desig_fut is not None:
             _desig_fut.result()
+        t_pbp = time.perf_counter()
 
         def _pack_pbp_rows(rows: list[dict]) -> list[list]:
             return [[
@@ -574,6 +606,7 @@ def build_site(
         if _hist_fut is not None:
             mmr_hist, pbp_only_hist, hist_meta = _hist_fut.result()
         recent_uploads = _uploads_fut.result()
+        t_roles = time.perf_counter()
 
         bundle = {
             "meta": {
@@ -604,10 +637,12 @@ def build_site(
             bundle, ROOT_DIR / "web", out_path,
             split=split, favicon_path=ROOT_DIR / "favicon.svg",
         )
+        t_export = time.perf_counter()
         rmeta = roles_res["meta"] if roles_res else None
         role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
         split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
         print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
+        print(f"Timings: total={t_export - t0:.1f}s (mmr={t_mmr - t0:.1f}s, load={t_load - t_mmr:.1f}s, pbp={t_pbp - t_load:.1f}s, roles={t_roles - t_pbp:.1f}s, export={t_export - t_roles:.1f}s)")
     finally:
         bg_ex.shutdown(wait=True)
         if gc_was_enabled:

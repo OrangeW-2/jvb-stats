@@ -1,4 +1,5 @@
   // SHAREABLE URLS, HISTORY HYDRATION & ROUTER INIT
+  let _matchResolveSeq = 0;
   function encodePlayerParam(pl) {
     if (!pl) return "";
     const d = String(pl.id || "").replace(/\D/g, "");
@@ -71,7 +72,7 @@
         if (aPl) sp.set("a", encodePlayerParam(aPl));
         if (bPl) sp.set("b", encodePlayerParam(bPl));
       }
-      if (state.openMatchIdx >= 0) sp.set("match", String(state.openMatchIdx));
+      if (state.openMatchIdx >= 0) sp.set("match", getMatchParam(state.openMatchIdx));
       const nextSearch = "?" + sp.toString();
       if (window.location.search === nextSearch) return;
       url.search = nextSearch;
@@ -149,9 +150,26 @@
     updateDocumentTitle();
 
     const rawMatch = (sp.get("match") ?? sp.get("m") ?? "").trim();
-    const matchNum = rawMatch !== "" && /^\d+$/.test(rawMatch) ? Number(rawMatch) : -1;
-    if (matchNum >= 0 && typeof openMatchModal === "function") openMatchModal(matchNum, { skipUrl: true });
-    else if (state.openMatchIdx >= 0 && typeof closeMatchModal === "function") closeMatchModal({ skipUrl: true });
+    const seq = ++_matchResolveSeq;
+    if (rawMatch) {
+      const syncHit = resolveMatchParamSync(rawMatch);
+      if (syncHit.found && typeof openMatchModal === "function") {
+        openMatchModal(syncHit.idx, { skipUrl: true });
+      } else if (syncHit.pending) {
+        resolveMatchParam(rawMatch).then(idx => {
+          if (seq !== _matchResolveSeq) return;
+          if (idx >= 0 && typeof openMatchModal === "function") openMatchModal(idx, { skipUrl: true });
+          else if (typeof openMatchNotFound === "function") openMatchNotFound(rawMatch);
+        }).catch(() => {
+          if (seq !== _matchResolveSeq) return;
+          if (typeof openMatchNotFound === "function") openMatchNotFound(rawMatch);
+        });
+      } else if (typeof openMatchNotFound === "function") {
+        openMatchNotFound(rawMatch);
+      }
+    } else if (state.openMatchIdx >= 0 && typeof closeMatchModal === "function") {
+      closeMatchModal({ skipUrl: true });
+    }
   }
 
   document.querySelectorAll("#pc-subtabs [data-pc-tab]").forEach(btn => {

@@ -494,6 +494,7 @@ def export_site(
             "html_bytes": html_bytes,
             "summary_bytes": 0,
             "matches_index_bytes": 0,
+            "match_ids_bytes": 0,
             "player_buckets_bytes": 0,
             "match_buckets_bytes": 0,
             "player_bucket_count": 0,
@@ -594,9 +595,14 @@ def export_site(
         stage_matches.mkdir(parents=True)
         stage_assets.mkdir(parents=True)
 
+        match_ids = [
+            str(m[9]) if (len(m) > 9 and isinstance(m[9], str) and m[9]) else ""
+            for m in matches
+        ]
         bucket_tasks: list[tuple[pathlib.Path, dict[str, Any]]] = [
             (stage_data / "summary.json", summary),
             (stage_data / "matches_index.json", {"matches": matches}),
+            (stage_data / "match_ids.json", {"ver": data_ver, "ids": match_ids}),
         ]
         for k, b_obj in enumerate(p_buckets):
             bucket_tasks.append((stage_players / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
@@ -628,8 +634,9 @@ def export_site(
 
         summary_bytes = bucket_sizes[0]
         matches_index_bytes = bucket_sizes[1]
-        player_buckets_bytes = sum(bucket_sizes[2 : 2 + len(p_buckets)])
-        match_buckets_bytes = sum(bucket_sizes[2 + len(p_buckets) :])
+        match_ids_bytes = bucket_sizes[2]
+        player_buckets_bytes = sum(bucket_sizes[3 : 3 + len(p_buckets)])
+        match_buckets_bytes = sum(bucket_sizes[3 + len(p_buckets) :])
         assets_bytes = sum(text_sizes[:3])
         html_bytes = text_sizes[3]
 
@@ -644,6 +651,7 @@ def export_site(
         "html_bytes": html_bytes,
         "summary_bytes": summary_bytes,
         "matches_index_bytes": matches_index_bytes,
+        "match_ids_bytes": match_ids_bytes,
         "player_buckets_bytes": player_buckets_bytes,
         "match_buckets_bytes": match_buckets_bytes,
         "player_bucket_count": player_buckets,

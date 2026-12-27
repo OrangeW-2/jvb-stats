@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
+import hashlib
 import json
 import pathlib
+import posixpath
 import shutil
+import sqlite3
 import tempfile
 from typing import Any
 
@@ -42,9 +45,11 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
     import r2_sync as rs
 
     staging_dir: pathlib.Path = args.staging_dir
+    gh_out: pathlib.Path | None = getattr(args, "github_output", None)
     pending_path = staging_dir / ".pending_inbox.json"
     pending, inbox_pairs, needs_bootstrap, bootstrap_files = rs._load_pending_inbox(staging_dir)
     if not pending_path.exists() or not inbox_pairs:
+        rs._write_github_output(gh_out, data_changed=False)
         print("No pending R2 submissions/ to validate.")
         return 0
 
@@ -54,6 +59,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
     quarantined_keys: list[str] = []
     manifest_map: dict[str, dict[str, Any]] = {}
     any_pbp_del = False
+    data_changed = bool(needs_bootstrap)
     dedup_ctx: tuple[dict[str, str], dict[str, str], list[Any], int] | None = None
 
     def _mark_quarantined(k: str, bp: pathlib.Path, exc: Exception) -> None:
@@ -88,7 +94,8 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 bc.close()
             shutil.copy2(good_db, batch_db)
 
-        batch_ok, batch_valid, batch_del, batch_changed, batch_man = False, [], False, False, {}
+        batch_ok, batch_valid, batch_del, batch_dedup_changed, batch_data_changed, batch_man = False, [], False, False, False, {}
+        batch_aborted = False
         batch_bad_ingest: list[tuple[str, pathlib.Path, Exception]] = []
         bc = corpus_db.init_db(batch_db)
         try:
@@ -105,36 +112,52 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                     batch_valid.append(k)
                     batch_man[k] = m_info
                     batch_del |= bool(res.get("pbp_deleted"))
-                    batch_changed |= bool(
-                        res.get("skipped", 0) == 0
-                        and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"])
-                    )
+                    if res.get("skipped", 0) == 0:
+                        match_changed = bool(
+                            res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]
+                        )
+                        batch_dedup_changed |= match_changed
+                        batch_data_changed |= bool(match_changed or res["pbp_sessions_updated"])
                 except rs.QUARANTINE_EXCS as exc:
-                    bc.execute(f"ROLLBACK TO {sp}")
-                    bc.execute(f"RELEASE {sp}")
+                    try:
+                        bc.execute(f"ROLLBACK TO {sp}")
+                        bc.execute(f"RELEASE {sp}")
+                    except sqlite3.Error:
+                        batch_aborted = True
+                        break
                     batch_bad_ingest.append((k, bp, exc))
-            bc.execute("COMMIT")
+            if not batch_aborted:
+                try:
+                    bc.execute("COMMIT")
+                except sqlite3.Error:
+                    batch_aborted = True
         finally:
             bc.close()
 
-        for k, bp, exc in batch_bad_ingest:
-            _mark_quarantined(k, bp, exc)
-        bad_set = {k for k, _, _ in batch_bad_ingest}
-        remaining_pairs = [(k, bp) for k, bp in inbox_pairs if k not in bad_set]
-        try:
-            if batch_valid and batch_changed:
-                dedup_ctx = _dedup_check_dir(ing, batch_dir)
-            if batch_valid:
-                batch_db.replace(good_db)
-                valid_keys.extend(batch_valid)
-                manifest_map.update(batch_man)
-                any_pbp_del |= batch_del
-            batch_ok = True
-        except rs.QUARANTINE_EXCS:
-            pass
-        finally:
+        if batch_aborted:
+            remaining_pairs = list(inbox_pairs)
             corpus_db.clear_read_caches(batch_db)
             shutil.rmtree(batch_dir, ignore_errors=True)
+        else:
+            for k, bp, exc in batch_bad_ingest:
+                _mark_quarantined(k, bp, exc)
+            bad_set = {k for k, _, _ in batch_bad_ingest}
+            remaining_pairs = [(k, bp) for k, bp in inbox_pairs if k not in bad_set]
+            try:
+                if batch_valid and batch_dedup_changed:
+                    dedup_ctx = _dedup_check_dir(ing, batch_dir)
+                if batch_valid:
+                    batch_db.replace(good_db)
+                    valid_keys.extend(batch_valid)
+                    manifest_map.update(batch_man)
+                    any_pbp_del |= batch_del
+                    data_changed |= batch_data_changed
+                batch_ok = True
+            except rs.QUARANTINE_EXCS:
+                pass
+            finally:
+                corpus_db.clear_read_caches(batch_db)
+                shutil.rmtree(batch_dir, ignore_errors=True)
 
         if not batch_ok:
             if has_src_db and not good_db.is_file():
@@ -153,12 +176,17 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                         res = corpus_db.ingest_bundle(cc, bp, vacuum=False, count_pbp=False, manifest_out=m_info)
                     finally:
                         cc.close()
-                    if res.get("skipped", 0) == 0 and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]):
+                    match_changed = bool(
+                        res.get("skipped", 0) == 0
+                        and (res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"])
+                    )
+                    if match_changed:
                         dedup_ctx = _dedup_check_dir(ing, cand_dir)
                     cand_db.replace(good_db)
                     valid_keys.append(k)
                     manifest_map[k] = m_info
                     any_pbp_del |= bool(res.get("pbp_deleted"))
+                    data_changed |= bool(match_changed or (res.get("skipped", 0) == 0 and res["pbp_sessions_updated"]))
                 except rs.QUARANTINE_EXCS as exc:
                     _mark_quarantined(k, bp, exc)
                 finally:
@@ -173,11 +201,29 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
             gc.execute("PRAGMA temp_store = MEMORY")
             try:
                 corpus_db.backfill_compat_columns(gc)
+                cache_was_stale = not corpus_db._read_vbr_pbp_cache_meta(gc)[0]
                 sl, n2s, pr, mmr_c = dedup_ctx if dedup_ctx is not None else (None, None, None, None)
                 cres = corpus_db.cache_vbr_pbp_rallies(gc, sid_latest=sl, name_to_sid=n2s, prof_recs=pr, vacuum=False)
                 any_pbp_del |= bool(cres.get("pbp_deleted"))
+                data_changed |= bool(
+                    cache_was_stale
+                    or cres.get("sessions_updated")
+                    or cres.get("rallies_written")
+                    or cres.get("pbp_deleted")
+                )
                 if mmr_c is not None:
                     corpus_db.write_verify_counts_meta(gc, mmr_count=mmr_c)
+                if has_src_db:
+                    prev_conn = corpus_db._open_existing_db(src_db)
+                    try:
+                        prev_counts = corpus_db.get_counts(prev_conn)
+                    finally:
+                        prev_conn.close()
+                else:
+                    prev_counts = {tbl: 0 for tbl in corpus_db.COUNT_TABLES}
+                cur_counts = corpus_db.get_counts(gc)
+                corpus_db.verify_monotonic(prev_counts, cur_counts)
+                corpus_db.verify_integrity(gc)
             finally:
                 gc.close()
             val_dir = staging_dir / "_validated"
@@ -188,6 +234,8 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 "validated_keys": valid_keys,
                 "validated_backfill_ran": True,
                 "validated_cache_ran": True,
+                "validated_integrity_ok": True,
+                "validated_data_changed": bool(data_changed),
                 "validated_pbp_deleted": bool(any_pbp_del),
                 "validated_submitted_at": {
                     k: manifest_map[k]["collected_at_utc"]
@@ -203,7 +251,8 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
         )
         if quarantined_keys or valid_keys or needs_bootstrap:
             pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
-    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}")
+    rs._write_github_output(gh_out, data_changed=data_changed)
+    print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}, data_changed={data_changed}")
     return 0
 
 
@@ -303,13 +352,18 @@ def run_compact(args: argparse.Namespace) -> int:
             corpus_db.backfill_compat_columns(conn)
         if not (val_ok and pending.get("validated_cache_ran")):
             any_deleted |= bool(corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False).get("pbp_deleted"))
+        did_vacuum = False
         if any_deleted and corpus_db._cc.should_vacuum(conn):
             conn.execute("VACUUM")
+            did_vacuum = True
         cur_counts = corpus_db.get_counts(conn)
-        corpus_db.verify_monotonic(prev_counts, cur_counts)
+        need_verify = not (val_ok and pending.get("validated_integrity_ok"))
+        if need_verify:
+            corpus_db.verify_monotonic(prev_counts, cur_counts)
         if corpus_db._cc._read_cached_verify_counts(conn) is None:
             corpus_db.write_verify_counts_meta(conn)
-        corpus_db.verify_integrity(conn)
+        if need_verify or did_vacuum:
+            corpus_db.verify_integrity(conn)
     finally:
         conn.close()
 
@@ -339,6 +393,9 @@ def run_compact(args: argparse.Namespace) -> int:
         )
         return 0
 
+    copied_prev = False
+    if prev_etag is not None and hasattr(client, "copy_object"):
+        copied_prev = bool(client.copy_object(corpus_db.CORPUS_R2_KEY, corpus_db.CORPUS_PREV_R2_KEY, if_match=prev_etag))
     put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
     uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
     bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
@@ -366,7 +423,7 @@ def run_compact(args: argparse.Namespace) -> int:
     tasks = [lambda: player_history.push_to_r2(client, staging_dir, pending)]
     if not (has_snap_index and snap_key in existing_snaps):
         tasks.append(_put_snap)
-    if prev_bytes is not None or prev_zst_path is not None:
+    if not copied_prev and (prev_bytes is not None or prev_zst_path is not None):
         def _put_prev() -> None:
             raw_prev = prev_bytes if prev_bytes is not None else prev_zst_path.read_bytes()
             client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, raw_prev, "application/zstd")
@@ -388,4 +445,47 @@ def run_compact(args: argparse.Namespace) -> int:
         f"bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into "
         f"{corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}"
     )
+    return 0
+
+
+def run_hold_inbox(args: argparse.Namespace) -> int:
+    """Move pending R2 submissions to held/ without deleting dedupe markers and clear local staging state."""
+    import bronze_archive
+    import r2_sync as rs
+
+    staging_dir: pathlib.Path = args.staging_dir
+    pending_path = staging_dir / ".pending_inbox.json"
+    _, inbox_pairs, _, _ = rs._load_pending_inbox(staging_dir)
+    if not pending_path.exists() or not inbox_pairs:
+        print("No pending R2 submissions/ to hold.")
+        return 0
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    reason = str(getattr(args, "reason", "") or "").strip()
+    client = None if dry_run else rs.create_r2_client(args.bucket)
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    held_keys: list[str] = []
+    for key, bp in inbox_pairs:
+        raw_bytes = bp.read_bytes()
+        sha12 = hashlib.sha256(raw_bytes).hexdigest()[:12]
+        safe_name = bronze_archive.sanitize_archive_name(posixpath.basename(key.replace("\\", "/")) or bp.name)
+        held_key = f"held/{ts}_{sha12}_{safe_name}"
+        if not dry_run:
+            assert client is not None
+            client.put_bytes(held_key, raw_bytes, "application/octet-stream")
+            client.delete_key(key)
+            bp.unlink(missing_ok=True)
+        held_keys.append(held_key)
+
+    if not dry_run:
+        shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
+        pending_path.write_text(
+            json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2),
+            encoding="utf-8",
+        )
+        (staging_dir / ".build_uploaders.json").write_text("[]", encoding="utf-8")
+
+    prefix = "[DRY-RUN] " if dry_run else ""
+    suffix = f" (reason: {reason})" if reason else ""
+    print(f"{prefix}Held {len(held_keys)} inbox bundle(s): {', '.join(held_keys)}{suffix}")
     return 0
