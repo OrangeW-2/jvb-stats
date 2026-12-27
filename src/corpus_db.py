@@ -32,8 +32,8 @@ CORPUS_R2_KEY = "corpus/jvb.sqlite.zst"
 CORPUS_PREV_R2_KEY = "corpus/jvb.sqlite.prev.zst"
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
-DEFAULT_ZSTD_LEVEL = 6
-DEFAULT_MAX_DECOMP_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_ZSTD_LEVEL = 3
+DEFAULT_MAX_DECOMP_BYTES = 8 * 1024 * 1024 * 1024
 MAX_ZIP_TOTAL_DECOMP_BYTES = 128 * 1024 * 1024
 MANIFEST_MAX_BYTES = 262144
 STREAM_CHUNK_BYTES = 1024 * 1024
@@ -195,14 +195,22 @@ def init_db(db_path: pathlib.Path) -> sqlite3.Connection:
 
 
 def compress_db_zst(db_path: pathlib.Path, level: int = DEFAULT_ZSTD_LEVEL) -> bytes:
-    """Read a valid SQLite file and return zstd-compressed bytes."""
+    """Stream a valid SQLite file and return zstd-compressed bytes."""
     path = pathlib.Path(db_path)
     if not path.is_file():
         raise FileNotFoundError(f"SQLite DB not found for compression: {path}")
-    raw = path.read_bytes()
-    if len(raw) < len(SQLITE_MAGIC) or not raw.startswith(SQLITE_MAGIC):
-        raise ValueError(f"Refusing to compress non-SQLite file {path} (header={raw[:16]!r}, size={len(raw)})")
-    return zstd.ZstdCompressor(level=level, threads=-1).compress(raw)
+    size = path.stat().st_size
+    buf = io.BytesIO()
+    cctx = zstd.ZstdCompressor(level=level, threads=-1)
+    with path.open("rb") as fh:
+        head = fh.read(len(SQLITE_MAGIC))
+        if len(head) < len(SQLITE_MAGIC) or head != SQLITE_MAGIC:
+            raise ValueError(f"Refusing to compress non-SQLite file {path} (header={head!r}, size={size})")
+        with cctx.stream_writer(buf, closefd=False) as writer:
+            writer.write(head)
+            while chunk := fh.read(STREAM_CHUNK_BYTES):
+                writer.write(chunk)
+    return buf.getvalue()
 
 
 def decompress_db_zst(raw: bytes, out_path: pathlib.Path, max_bytes: int = DEFAULT_MAX_DECOMP_BYTES) -> pathlib.Path:

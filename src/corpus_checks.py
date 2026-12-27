@@ -722,20 +722,28 @@ def upsert_staged_tables(
 
 
 def compress_db_zst_checked(db_path: pathlib.Path, level: int = 3) -> bytes:
-    """Compress SQLite DB to zstd and verify byte-for-byte streaming SHA-256 round-trip."""
+    """Stream-compress SQLite DB to zstd and verify byte-for-byte streaming SHA-256 round-trip."""
     import corpus_db as cdb
 
     path = pathlib.Path(db_path)
     if not path.is_file():
         raise FileNotFoundError(f"SQLite DB not found for compression: {path}")
-    raw = path.read_bytes()
-    if len(raw) < len(cdb.SQLITE_MAGIC) or not raw.startswith(cdb.SQLITE_MAGIC):
-        raise ValueError(f"Refusing to compress non-SQLite file {path} (header={raw[:16]!r}, size={len(raw)})")
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        sha_fut = ex.submit(lambda b: hashlib.sha256(b).digest(), raw)
-        new_zst = zstd.ZstdCompressor(level=level, threads=-1).compress(raw)
-        expected_sha = sha_fut.result()
-    del raw
+    size = path.stat().st_size
+    expected_h = hashlib.sha256()
+    buf = io.BytesIO()
+    cctx = zstd.ZstdCompressor(level=level, threads=-1)
+    with path.open("rb") as fh:
+        head = fh.read(len(cdb.SQLITE_MAGIC))
+        if len(head) < len(cdb.SQLITE_MAGIC) or head != cdb.SQLITE_MAGIC:
+            raise ValueError(f"Refusing to compress non-SQLite file {path} (header={head!r}, size={size})")
+        with cctx.stream_writer(buf, closefd=False) as writer:
+            expected_h.update(head)
+            writer.write(head)
+            while chunk := fh.read(cdb.STREAM_CHUNK_BYTES):
+                expected_h.update(chunk)
+                writer.write(chunk)
+    new_zst = buf.getvalue()
+    expected_sha = expected_h.digest()
 
     got_h = hashlib.sha256()
     total = 0

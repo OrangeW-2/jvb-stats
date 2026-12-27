@@ -1092,10 +1092,23 @@ def test_compress_db_zst_checked_default_level_3(tmp_path: pathlib.Path) -> None
 
     sig = inspect.signature(corpus_db._cc.compress_db_zst_checked)
     assert sig.parameters["level"].default == 3
+    assert corpus_db.DEFAULT_ZSTD_LEVEL == 3
+    assert corpus_db.DEFAULT_MAX_DECOMP_BYTES == 8 * 1024 * 1024 * 1024
     db_path = tmp_path / "rt.sqlite"
     zst_in = _seed_sqlite_bytes(tmp_path)
     corpus_db.decompress_db_zst(zst_in, db_path)
     zst_out = corpus_db.compress_db_zst_checked(db_path)
+    zst_plain = corpus_db.compress_db_zst(db_path)
     raw_out = tmp_path / "rt_out.sqlite"
+    raw_plain = tmp_path / "rt_plain.sqlite"
     corpus_db.decompress_db_zst(zst_out, raw_out)
-    assert hashlib.sha256(raw_out.read_bytes()).digest() == hashlib.sha256(db_path.read_bytes()).digest()
+    corpus_db.decompress_db_zst(zst_plain, raw_plain)
+    expected_sha = hashlib.sha256(db_path.read_bytes()).digest()
+    assert hashlib.sha256(raw_out.read_bytes()).digest() == expected_sha
+    assert hashlib.sha256(raw_plain.read_bytes()).digest() == expected_sha
+    not_db = tmp_path / "not_sqlite.bin"
+    not_db.write_bytes(b"not a sqlite database")
+    with pytest.raises(ValueError, match="non-SQLite"):
+        corpus_db.compress_db_zst(not_db)
+    with pytest.raises(ValueError, match="non-SQLite"):
+        corpus_db.compress_db_zst_checked(not_db)

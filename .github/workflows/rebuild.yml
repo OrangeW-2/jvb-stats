@@ -161,7 +161,7 @@ jobs:
           HELD_FALLBACK: ${{ steps.build_verify.outputs.needs_hold }}
         run: |
           python - <<'PY'
-          import json, os, pathlib
+          import json, os, pathlib, shutil
           from collections import Counter
           def safe_md(val: str) -> str:
               return "".join(ch if (ch >= " " and ch != "`") else " " for ch in str(val)).strip()[:80]
@@ -189,6 +189,16 @@ jobs:
               f"- Data version: `{meta.get('data_ver', '')}`",
               f"- Artifact size: `{site_bytes / (1024 * 1024):.2f} MB` ({site_bytes} bytes)",
           ]
+          db_cand = pathlib.Path("_r2_staging/_validated/jvb.sqlite")
+          if not db_cand.is_file():
+              db_cand = pathlib.Path("_r2_staging/jvb.sqlite")
+          zst_cand = pathlib.Path("_r2_staging/jvb.sqlite.zst")
+          if db_cand.is_file():
+              db_gb = db_cand.stat().st_size / (1024 ** 3)
+              zst_note = f" / `{zst_cand.stat().st_size / (1024 * 1024):.1f} MB` zst" if zst_cand.is_file() else ""
+              lines.append(f"- Silver DB: `{db_gb:.2f} GiB` raw{zst_note}")
+          free_gb = shutil.disk_usage(".").free / (1024 ** 3)
+          lines.append(f"- Runner free disk: `{free_gb:.1f} GiB`")
           if os.environ.get("HELD_FALLBACK") == "true":
               lines.append("- Held fallback: `yes` (new inbox uploads moved to `held/`)")
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
