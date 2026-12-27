@@ -9,6 +9,7 @@ on:
       - "scripts/monitor_refreshes.py"
       - "tests/**"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/gh-pages-redirect.yml"
   schedule:
     - cron: "0 */4 * * *"
   workflow_dispatch:
@@ -17,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: rebuild
   cancel-in-progress: false
 
 jobs:
@@ -32,11 +33,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pages: write
-      id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: https://jvbstats.pages.dev/
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -229,16 +228,23 @@ jobs:
                   fh.write("\n".join(lines) + "\n")
           PY
 
-      - name: Upload Pages artifact
+      - name: Set up Node.js
         if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          path: _site
+          node-version: "20"
 
-      - name: Deploy to GitHub Pages
-        id: deployment
+      - name: Deploy to Cloudflare Pages
         if: (github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && steps.pull.outputs.has_work != 'true') || (steps.pull.outputs.has_work == 'true' && steps.validate.outputs.data_changed == 'true')
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret."
+            exit 1
+          fi
+          npx --yes wrangler@4 pages deploy _site --project-name=jvbstats --branch=main --commit-dirty=true --commit-hash="${{ github.sha }}"
 
       - name: Archive and compact R2 submissions into Silver SQLite
         if: steps.pull.outputs.has_work == 'true' && steps.build_verify.outputs.needs_hold != 'true'

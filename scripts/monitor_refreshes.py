@@ -19,7 +19,7 @@ import urllib.request
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-SITE_URL = "https://orangew-2.github.io/jvb-stats/"
+SITE_URL = "https://jvbstats.pages.dev/"
 ACTIONS_RUNS_URL = "https://api.github.com/repos/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/runs?per_page=5"
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_STATE_PATH = ROOT_DIR / ".cache" / "refresh_state.json"

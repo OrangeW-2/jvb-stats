@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://orangew-2.github.io/jvb-stats/">
+<a href="https://jvbstats.pages.dev/">
   <img src="og-image.png" alt="Just Volleyball Stats" width="760" />
 </a>
 
@@ -8,7 +8,7 @@
 
 **Unofficial community analytics dashboard for Just Volleyball (`4v4` & `5v5`, up to 1 CPU per team).**
 
-[![Live Site](https://img.shields.io/badge/Live_Site-orangew--2.github.io-45d05e?style=flat-square&logo=githubpages&logoColor=white)](https://orangew-2.github.io/jvb-stats/)
+[![Live Site](https://img.shields.io/badge/Live_Site-jvbstats.pages.dev-45d05e?style=flat-square&logo=cloudflarepages&logoColor=white)](https://jvbstats.pages.dev/)
 [![Discord](https://img.shields.io/badge/Discord-Just_Volleyball_Stats-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/3jnJx8TZR7)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/orangew_)
 [![Rebuild and Deploy](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml)
@@ -16,7 +16,7 @@
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Cloudflare Workers & R2](https://img.shields.io/badge/Cloudflare-Workers_%26_R2-f38020?style=flat-square&logo=cloudflare&logoColor=white)](worker/index.js)
 
-[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Discord](https://discord.gg/3jnJx8TZR7) · [Ko-fi](https://ko-fi.com/orangew_) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
+[Live Dashboard](https://jvbstats.pages.dev/) · [Discord](https://discord.gg/3jnJx8TZR7) · [Ko-fi](https://ko-fi.com/orangew_) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
 
 </div>
 
@@ -46,7 +46,7 @@ Uploading new match history triggers an automatic site rebuild (debounced with a
 
 ### Option 1: In-Browser Folder Upload
 
-1. Open the [Live Dashboard](https://orangew-2.github.io/jvb-stats/) and click **Upload Data**.
+1. Open the [Live Dashboard](https://jvbstats.pages.dev/) and click **Upload Data**.
 2. Paste `%APPDATA%\Godot\app_userdata\volleyball` (or open your Proton userdata folder on Steam Deck / Linux) and drop the **`volleyball`** folder.
 3. Click upload. The dashboard packages and validates your bundle right in the browser.
 
@@ -68,7 +68,7 @@ Play-by-play (PBP) rallies come from `.vbr` replay contact events reconstructed 
 
 ## Architecture
 
-The project runs on a `$0` serverless Medallion lakehouse backed by Cloudflare Workers, Cloudflare R2, and GitHub Pages.
+The project runs on a `$0` serverless Medallion lakehouse backed by Cloudflare Pages, Workers, and R2.
 
 ```mermaid
 flowchart LR
@@ -77,7 +77,7 @@ flowchart LR
   W -->|"workflow_dispatch (8/hr, 2m cooldown)"| GH["GitHub Actions (rebuild.yml)"]
   R2In -->|"1. pull & validate-inbox"| Q["Poison-pill quarantine -> R2 rejected/"]
   R2In -->|"2. build_site.py --split"| Gold["Gold split JSON + hashed assets (_site/)"]
-  Gold -->|"3. r2_sync.py verify"| Pages["GitHub Pages Deploy"]
+  Gold -->|"3. r2_sync.py verify"| Pages["Cloudflare Pages Deploy"]
   R2In -->|"4. compact (ETag CAS)"| Silver["Silver SQLite + History (corpus/)"]
   R2In -->|"4. archive (If-None-Match)"| Bronze["Bronze Archive (archive/YYYY-MM/)"]
 ```

@@ -23,23 +23,33 @@ function logEvent(event, fields = {}) {
   console.log(JSON.stringify({ event, ...fields }));
 }
 
-function corsHeaders(env) {
+const DEFAULT_ALLOWED_ORIGINS = ["https://jvbstats.pages.dev", "https://orangew-2.github.io"];
+
+function getAllowedOrigins(env) {
+  const raw = env && typeof env.ALLOWED_ORIGIN === "string" ? env.ALLOWED_ORIGIN : "";
+  const list = raw.split(",").map(s => s.trim()).filter(Boolean);
+  return list.length ? list : DEFAULT_ALLOWED_ORIGINS;
+}
+
+function corsHeaders(env, origin = null) {
+  const allowed = getAllowedOrigins(env);
+  const allowOrigin = origin && allowed.includes(origin) ? origin : allowed[0];
   return {
-    "Access-Control-Allow-Origin": (env && env.ALLOWED_ORIGIN) || "https://orangew-2.github.io",
+    "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Vary": "Origin"
   };
 }
 
-function jsonRes(body, status, env) {
+function jsonRes(body, status, env, origin = null) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
-      ...corsHeaders(env)
+      ...corsHeaders(env, origin)
     }
   });
 }
@@ -504,27 +514,28 @@ export async function runScheduledCheck(env, fetchImpl = fetch, nowMs = Date.now
 
 export default {
   async fetch(req, env, ctx) {
+    const origin = req.headers.get("Origin");
     try {
-      const origin = req.headers.get("Origin");
-      const allowed = (env && env.ALLOWED_ORIGIN) || "https://orangew-2.github.io";
-      if (origin && origin !== allowed) {
+      const allowedOrigins = getAllowedOrigins(env);
+      const originAllowed = Boolean(origin && allowedOrigins.includes(origin));
+      if (origin && !originAllowed) {
         logEvent("upload_rejected", { reason: "origin_mismatch" });
-        return jsonRes({ ok: false, error: "Origin not allowed" }, 403, env);
+        return jsonRes({ ok: false, error: "Origin not allowed" }, 403, env, origin);
       }
 
       const path = new URL(req.url).pathname;
       if (req.method === "OPTIONS" && path === "/upload") {
-        return new Response(null, { status: 204, headers: corsHeaders(env) });
+        return new Response(null, { status: 204, headers: corsHeaders(env, origin) });
       }
       if (req.method === "GET" && path === "/health") {
-        return jsonRes({ ok: true, service: "jvb-upload" }, 200, env);
+        return jsonRes({ ok: true, service: "jvb-upload" }, 200, env, origin);
       }
-      if (path !== "/upload") return jsonRes({ ok: false, error: "Not found" }, 404, env);
-      if (req.method !== "POST") return jsonRes({ ok: false, error: "Method not allowed" }, 405, env);
+      if (path !== "/upload") return jsonRes({ ok: false, error: "Not found" }, 404, env, origin);
+      if (req.method !== "POST") return jsonRes({ ok: false, error: "Method not allowed" }, 405, env, origin);
 
-      if (!origin || origin !== allowed) {
+      if (!originAllowed) {
         logEvent("upload_rejected", { reason: "missing_origin" });
-        return jsonRes({ ok: false, error: "Origin not allowed" }, 403, env);
+        return jsonRes({ ok: false, error: "Origin not allowed" }, 403, env, origin);
       }
 
       if (env && env.UPLOAD_LIMITER) {
@@ -532,21 +543,21 @@ export default {
         const { success } = await env.UPLOAD_LIMITER.limit({ key: ip });
         if (!success) {
           logEvent("upload_rate_limited", { reason: "ip_limiter" });
-          return jsonRes({ ok: false, error: "Rate limit exceeded; wait a minute and try again" }, 429, env);
+          return jsonRes({ ok: false, error: "Rate limit exceeded; wait a minute and try again" }, 429, env, origin);
         }
       }
 
       const bodyRes = await readLimitedBody(req, MAX_ZIP_BYTES);
       if (bodyRes.tooLarge) {
         logEvent("upload_rejected", { reason: "payload_too_large" });
-        return jsonRes({ ok: false, error: `Bundle exceeds ${MAX_ZIP_BYTES} bytes` }, 413, env);
+        return jsonRes({ ok: false, error: `Bundle exceeds ${MAX_ZIP_BYTES} bytes` }, 413, env, origin);
       }
 
       const nowMs = Date.now();
       const valid = await inspectZip(bodyRes.bytes, nowMs);
       if (valid.error) {
         logEvent("upload_rejected", { reason: "invalid_zip", detail: valid.error });
-        return jsonRes({ ok: false, error: valid.error }, 400, env);
+        return jsonRes({ ok: false, error: valid.error }, 400, env, origin);
       }
 
       const [sha256, sidHash16Full] = await Promise.all([
@@ -562,15 +573,15 @@ export default {
       ]);
       if (existing) {
         logEvent("upload_duplicate", { hash: sha256.slice(0, 12) });
-        return jsonRes({ ok: true, duplicate: true, hash: sha256.slice(0, 12) }, 200, env);
+        return jsonRes({ ok: true, duplicate: true, hash: sha256.slice(0, 12) }, 200, env, origin);
       }
       if (sidRate.limited) {
         logEvent("upload_rate_limited", { reason: "sid_hourly_cap", sid_hash: sidHash16 });
-        return jsonRes({ ok: false, error: "Hourly upload limit reached for this account; try again later" }, 429, env);
+        return jsonRes({ ok: false, error: "Hourly upload limit reached for this account; try again later" }, 429, env, origin);
       }
       if (inbox.exceeded) {
         logEvent("upload_cap_exceeded", { count: inbox.count, bytes: inbox.bytes });
-        return jsonRes({ ok: false, error: "Upload inbox is temporarily full; try again later" }, 503, env);
+        return jsonRes({ ok: false, error: "Upload inbox is temporarily full; try again later" }, 503, env, origin);
       }
 
       const nowIso = new Date(nowMs).toISOString();
@@ -636,13 +647,13 @@ export default {
         profiles: valid.profileCount,
         bytes: bodyRes.bytes.byteLength,
         rebuild_triggered: dispatch.triggered
-      }, 201, env);
+      }, 201, env, origin);
     } catch (err) {
       console.error(JSON.stringify({
         event: "upload_internal_error",
         error: err && err.message ? err.message : String(err)
       }));
-      return jsonRes({ ok: false, error: "Internal server error" }, 500, env);
+      return jsonRes({ ok: false, error: "Internal server error" }, 500, env, origin);
     }
   },
 

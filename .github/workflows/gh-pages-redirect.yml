@@ -1,0 +1,61 @@
+name: Deploy GitHub Pages Redirect
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy-redirect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Verify Cloudflare Pages site is live
+        run: |
+          curl -fsS --max-time 15 https://jvbstats.pages.dev/data/summary.json > /dev/null
+
+      - name: Build static redirect page
+        run: |
+          mkdir -p _redirect
+          cat <<'EOF' > _redirect/index.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="robots" content="noindex" />
+            <title>Moved to jvbstats.pages.dev</title>
+            <link rel="canonical" href="https://jvbstats.pages.dev/" />
+            <script>
+              (function () {
+                var base = "https://jvbstats.pages.dev/";
+                var path = window.location.pathname.replace(/^\/jvb-stats\/?/, "");
+                window.location.replace(base + path + window.location.search + window.location.hash);
+              })();
+            </script>
+            <noscript><meta http-equiv="refresh" content="0;url=https://jvbstats.pages.dev/" /></noscript>
+          </head>
+          <body>
+            <p>Just Volleyball Stats moved to <a href="https://jvbstats.pages.dev/">https://jvbstats.pages.dev/</a>.</p>
+          </body>
+          </html>
+          EOF
+          cp _redirect/index.html _redirect/404.html
+
+      - name: Upload Pages redirect artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: _redirect
+
+      - name: Deploy redirect to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

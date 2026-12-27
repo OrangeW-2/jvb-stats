@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import worker, { inspectZip, triggerRebuild, runScheduledCheck } from "../worker/index.js";
 
-const ALLOWED_ORIGIN = "https://orangew-2.github.io";
+const ALLOWED_ORIGIN = "https://jvbstats.pages.dev";
+const LEGACY_ORIGIN = "https://orangew-2.github.io";
 const VALID_SID = "76561198012345678";
 const utf8 = new TextEncoder();
 
@@ -215,6 +216,34 @@ test("POST /upload rejects missing or mismatched Origin with 403", async () => {
   assert.equal(rMissing.status, 403);
   const rBad = await worker.fetch(makeUploadReq(zip, "https://evil.example"), env, {});
   assert.equal(rBad.status, 403);
+  assert.equal(rBad.headers.get("Access-Control-Allow-Origin"), ALLOWED_ORIGIN);
+});
+
+test("Comma-separated ALLOWED_ORIGIN echoes matched origin without reflecting unlisted origins", async () => {
+  const env = makeEnv({ ALLOWED_ORIGIN: `${ALLOWED_ORIGIN}, ${LEGACY_ORIGIN}` });
+  const prePrimary = await worker.fetch(
+    new Request("https://worker.example/upload", { method: "OPTIONS", headers: { Origin: ALLOWED_ORIGIN } }),
+    env,
+    {}
+  );
+  assert.equal(prePrimary.status, 204);
+  assert.equal(prePrimary.headers.get("Access-Control-Allow-Origin"), ALLOWED_ORIGIN);
+
+  const preLegacy = await worker.fetch(
+    new Request("https://worker.example/upload", { method: "OPTIONS", headers: { Origin: LEGACY_ORIGIN } }),
+    env,
+    {}
+  );
+  assert.equal(preLegacy.status, 204);
+  assert.equal(preLegacy.headers.get("Access-Control-Allow-Origin"), LEGACY_ORIGIN);
+
+  const uploadLegacy = await worker.fetch(makeUploadReq(makeValidZip(), LEGACY_ORIGIN), env, { waitUntil() {} });
+  assert.equal(uploadLegacy.status, 201);
+  assert.equal(uploadLegacy.headers.get("Access-Control-Allow-Origin"), LEGACY_ORIGIN);
+
+  const rejected = await worker.fetch(makeUploadReq(makeValidZip(), "https://evil.example"), env, {});
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.headers.get("Access-Control-Allow-Origin"), ALLOWED_ORIGIN);
 });
 
 test("Valid minimal ZIP upload stores hashed SID key/metadata and deduplicates repeats", async () => {
