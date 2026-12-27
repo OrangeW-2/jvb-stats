@@ -709,7 +709,7 @@ def build_site(
         )
         print(
             f"Timings (models/export): "
-            f"pbp={timings_doc['pbp']['total']:.2f}s (markov={pbp_t.get('markov', 0):.2f}, accum={pbp_t.get('accum', 0):.2f}, rapm={pbp_t.get('rapm', 0):.2f}, cv_rel={pbp_t.get('cv_rel_se', 0):.2f}, synth={pbp_t.get('synth', 0):.2f}) | "
+            f"pbp={timings_doc['pbp']['total']:.2f}s (markov={pbp_t.get('markov', 0):.2f}, accum={pbp_t.get('accum', 0):.2f}, rapm={pbp_t.get('rapm', 0):.2f}, cv_rel={pbp_t.get('cv_rel_se', 0):.2f}[se={pbp_t.get('rapm_se_cpu', 0):.2f}], synth={pbp_t.get('synth', 0):.2f}) | "
             f"roles={timings_doc['roles']['total']:.2f}s (fold={role_t.get('fold_stats', 0):.2f}, accum={role_t.get('accum_main', 0):.2f}, models={role_t.get('models_wall', 0):.2f}[spk={role_t.get('spk_cpu', 0):.2f},lib={role_t.get('lib_cpu', 0):.2f},setA={role_t.get('set_arch_cpu', 0):.2f}], rk_wait={timings_doc['roles']['ranked_pbp_wait']:.2f}[cpu={bg_cpu['ranked_pbp']:.2f}], grades={timings_doc['roles']['match_grades']:.2f}, spec_wait={timings_doc['roles']['spec_wait']:.2f}[cpu={bg_cpu['spec']:.2f}]) | "
             f"export={timings_doc['export']['total']:.2f}s (finite={timings_doc['export']['check_finite']:.2f}, hist={ge_t.get('precompute_hist', 0):.2f}, prep={ge_t.get('prep_buckets', 0):.2f}, write={ge_t.get('write_files', 0):.2f})"
         )

@@ -28,7 +28,7 @@ jobs:
   build:
     needs: [ci]
     if: ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -219,7 +219,7 @@ jobs:
                   f"| **Build Total** | `{tb['total']:.2f}` | 100% |",
                   f"| ↳ MMR & Ingest | `{m['total']:.2f}` ({100*m['total']/tot:.0f}%) | disc `{m['discover_blobs']:.2f}`, prof `{m['load_profiles']:.2f}`, vbr `{m['load_vbr']:.2f}`, dedup `{m['dedup']:.2f}`, elo_bt `{m['elo_bt_pack']:.2f}` |",
                   f"| ↳ Box & PBP Load | `{ld['total']:.2f}` ({100*ld['total']/tot:.0f}%) | box `{ld['box']:.2f}`, pbp_ext `{ld['pbp_extract']:.2f}`, sort `{ld['pbp_filter_sort']:.2f}`, sidecar `{ld['sidecar']:.2f}`, pack `{ld['pack_rallies']:.2f}` |",
-                  f"| ↳ PBP & RAPM | `{pb['total']:.2f}` ({100*pb['total']/tot:.0f}%) | markov `{pb.get('markov',0):.2f}`, accum `{pb.get('accum',0):.2f}`, rapm `{pb.get('rapm',0):.2f}`, cv_rel `{pb.get('cv_rel_se',0):.2f}`, synth `{pb.get('synth',0):.2f}`, desig_wait `{pb.get('desig_wait',0):.2f}` |",
+                  f"| ↳ PBP & RAPM | `{pb['total']:.2f}` ({100*pb['total']/tot:.0f}%) | markov `{pb.get('markov',0):.2f}`, accum `{pb.get('accum',0):.2f}`, rapm `{pb.get('rapm',0):.2f}`, cv_rel `{pb.get('cv_rel_se',0):.2f}` (se_cpu `{pb.get('rapm_se_cpu',0):.2f}`), synth `{pb.get('synth',0):.2f}`, desig_wait `{pb.get('desig_wait',0):.2f}` |",
                   f"| ↳ Roles & Grades | `{rl['total']:.2f}` ({100*rl['total']/tot:.0f}%) | fold `{rd.get('fold_stats',0):.2f}`, accum `{rd.get('accum_main',0):.2f}`, models `{rd.get('models_wall',0):.2f}` (spk `{rd.get('spk_cpu',0):.2f}`, lib `{rd.get('lib_cpu',0):.2f}`, setA `{rd.get('set_arch_cpu',0):.2f}`), rk_wait `{rl['ranked_pbp_wait']:.2f}` (cpu `{rl['ranked_pbp_cpu']:.2f}`), grades `{rl['match_grades']:.2f}`, spec_wait `{rl['spec_wait']:.2f}` (cpu `{rl['spec_cpu']:.2f}`) |",
                   f"| ↳ Gold Export | `{ex['total']:.2f}` ({100*ex['total']/tot:.0f}%) | finite `{ex['check_finite']:.2f}`, hist `{ex.get('precompute_hist',0):.2f}`, prep `{ex.get('prep_buckets',0):.2f}`, write `{ex.get('write_files',0):.2f}` |",
               ]

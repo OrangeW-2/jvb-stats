@@ -1112,3 +1112,64 @@ def test_compress_db_zst_checked_default_level_3(tmp_path: pathlib.Path) -> None
         corpus_db.compress_db_zst(not_db)
     with pytest.raises(ValueError, match="non-SQLite"):
         corpus_db.compress_db_zst_checked(not_db)
+
+
+def test_schur_se_matches_exact_ground_truth_and_fallbacks() -> None:
+    import numpy as np
+    import fast_ml
+    import schur_se
+
+    rng = np.random.default_rng(42)
+    # 1. Bradley-Terry Schur SE vs exact dense (S^T S + lam I)^-1 diagonal (including n_matches >= n_players)
+    n_p, n_m, lam = 160, 180, 0.5
+    rows, cols, vals = [], [], []
+    # 30 active core players (6 slots/match) + 130 low-GP tail players (2 slots/match, avg ~2.8 gp)
+    for mi in range(n_m):
+        team_a = rng.choice(30, size=3, replace=False).tolist() + rng.choice(np.arange(30, n_p), size=1, replace=False).tolist()
+        team_b = rng.choice(30, size=3, replace=False).tolist() + rng.choice(np.arange(30, n_p), size=1, replace=False).tolist()
+        rw: dict[int, float] = {}
+        for p in team_a:
+            rw[p] = rw.get(p, 0.0) + 0.25
+        for p in team_b:
+            rw[p] = rw.get(p, 0.0) - 0.25
+        for c, v in sorted(rw.items()):
+            if abs(v) > 1e-12:
+                rows.append(mi); cols.append(c); vals.append(v)
+    x_mat = fast_ml.SparseMat(n_m, n_p, rows, cols, vals)
+    sw = np.full(n_m, 0.48, dtype=np.float64)
+    xw = fast_ml.SparseMat(n_m, n_p, x_mat.rows, x_mat.cols, x_mat.vals * sw[x_mat.rows])
+    h_full = xw.gram_matrix()
+    h_full[np.diag_indices(n_p)] += lam
+    exact_bt = np.diag(np.linalg.inv(h_full))
+    schur_bt = schur_se.bt_schur_cov_diag(x_mat, sw, lam, core_min_gp=4, min_players=50)
+    assert schur_bt is not None
+    scale = 400.0 / float(np.log(10.0))
+    bt_se_err = np.abs(scale * np.sqrt(schur_bt) - scale * np.sqrt(exact_bt))
+    assert float(bt_se_err.max()) < 0.8
+    assert float(np.percentile(bt_se_err, 95)) < 0.3
+    # Below min_players threshold returns None so exact fallback is used
+    assert schur_se.bt_schur_cov_diag(x_mat, sw, lam, min_players=500) is None
+
+    # 2. RAPM Schur SE vs exact dense np.linalg.solve diagonal
+    n_obs, n_pr, alpha = 600, 120, 40.0
+    n_cols = n_pr + 1
+    xr = np.zeros((n_obs, n_cols), dtype=np.float64)
+    for ri in range(n_obs):
+        pa_i = rng.choice(25, size=2, replace=False).tolist() + rng.choice(np.arange(25, n_pr), size=2, replace=False).tolist()
+        pb_i = rng.choice(25, size=2, replace=False).tolist() + rng.choice(np.arange(25, n_pr), size=2, replace=False).tolist()
+        for p in pa_i:
+            xr[ri, p] += 0.25
+        for p in pb_i:
+            xr[ri, p] -= 0.25
+        xr[ri, n_pr] = 1.0 if (ri % 2 == 0) else -1.0
+    gram = xr.T @ xr
+    mu = xr.mean(axis=0)
+    cand_idx = np.arange(25, dtype=np.int32)
+    a_full = gram - n_obs * np.outer(mu, mu)
+    a_full[np.diag_indices(n_cols)] += alpha
+    exact_rapm = np.diag(np.linalg.inv(a_full))[:n_pr]
+    schur_rapm = schur_se.rapm_schur_cov_diag(gram, mu, n_obs, n_pr, alpha, cand_idx, min_tail=20)
+    assert schur_rapm is not None
+    rel_err = np.abs(np.sqrt(schur_rapm[cand_idx]) - np.sqrt(exact_rapm[cand_idx])) / np.sqrt(exact_rapm[cand_idx])
+    assert float(rel_err.max()) < 0.005
+    assert schur_se.rapm_schur_cov_diag(gram, mu, n_obs, n_pr, alpha, cand_idx, min_tail=500) is None

@@ -632,6 +632,10 @@ def bradley_terry_fit(x_mat: SparseMat, y: np.ndarray, lam: float = 0.5) -> tupl
     w = probs * (1.0 - probs)
     sw = np.sqrt(w)
 
+    import schur_se
+    cov_diag = schur_se.bt_schur_cov_diag(x_mat, sw, lam) if n_matches > 0 else None
+    if cov_diag is not None:
+        return theta, cov_diag
     if 0 < n_matches < n_players:
         cov_diag = _bt_underdetermined_cov_diag(x_mat, sw, lam)
     else:

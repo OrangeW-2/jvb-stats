@@ -538,7 +538,13 @@ def compute_pbp_and_rapm(
             )
 
         oof_srv, oof_bt, oof_epa, oof_rapm = np.zeros(n_r), np.zeros(n_r), np.zeros(n_r), np.zeros(n_r)
-        fut_se = pool.submit(em.compute_rapm_se, X_r, y_pm, rapm_coef, n_p, RAPM_ALPHA, rapm_inter, cand_idx, G_full, xsum_full / n_r)
+        se_cpu = [0.0]
+        def _timed_se():
+            ts0 = time.perf_counter()
+            out = em.compute_rapm_se(X_r, y_pm, rapm_coef, n_p, RAPM_ALPHA, rapm_inter, cand_idx, G_full, xsum_full / n_r)
+            se_cpu[0] = time.perf_counter() - ts0
+            return out
+        fut_se = pool.submit(_timed_se)
         if diagnostics:
             n_ev, n_od = len(r_even_idx), len(r_odd_idx)
             ym_ev, ym_od = (ysum_even / n_ev if n_ev else 0.0), (ysum_odd / n_od if n_od else 0.0)
@@ -726,6 +732,7 @@ def compute_pbp_and_rapm(
             "accum": round(t_pm_accum - t_pm_markov, 3),
             "rapm": round(t_pm_rapm - t_pm_accum, 3),
             "cv_rel_se": round(t_pm_cv - t_pm_rapm, 3),
+            "rapm_se_cpu": round(se_cpu[0], 3),
             "synth": round(t_pm_end - t_pm_cv, 3),
             "total": round(t_pm_end - t_pm0, 3),
         },
