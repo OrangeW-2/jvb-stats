@@ -10,13 +10,13 @@
 
 [![Live Site](https://img.shields.io/badge/Live_Site-orangew--2.github.io-45d05e?style=flat-square&logo=githubpages&logoColor=white)](https://orangew-2.github.io/jvb-stats/)
 [![Discord](https://img.shields.io/badge/Discord-Just_Volleyball_Stats-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/3jnJx8TZR7)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/orangew0518)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/orangew_)
 [![Rebuild and Deploy](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/rebuild.yml)
 [![CI](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml/badge.svg)](https://github.com/OrangeW-2/jvb-stats/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Cloudflare Workers & R2](https://img.shields.io/badge/Cloudflare-Workers_%26_R2-f38020?style=flat-square&logo=cloudflare&logoColor=white)](worker/index.js)
 
-[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Discord](https://discord.gg/3jnJx8TZR7) · [Ko-fi](https://ko-fi.com/orangew0518) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
+[Live Dashboard](https://orangew-2.github.io/jvb-stats/) · [Discord](https://discord.gg/3jnJx8TZR7) · [Ko-fi](https://ko-fi.com/orangew_) · [Submit Data](#submitting-player-data) · [Analytics](#analytics--role-models) · [Architecture](#architecture) · [Local Setup](#local-development--testing)
 
 </div>
 
