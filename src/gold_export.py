@@ -80,6 +80,7 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "reliability",
     "roles",
     "specialists",
+    "supporters",
 )
 
 _THEME_INIT_JS = (
@@ -216,8 +217,14 @@ def _render_html(
     return out_html
 
 
-def _compute_data_ver(meta: dict[str, Any], matches: list[list[Any]], mmr_players: list[list[Any]]) -> str:
+def _compute_data_ver(
+    meta: dict[str, Any],
+    matches: list[list[Any]],
+    mmr_players: list[list[Any]],
+    supporters: dict[str, Any] | None = None,
+) -> str:
     last_ts = str(matches[-1][0]) if matches else ""
+    sup_sig = json.dumps(supporters, sort_keys=True, separators=(",", ":")) if supporters else ""
     sig = "|".join([
         str(meta.get("generated_utc", "")),
         str(len(matches)),
@@ -226,6 +233,7 @@ def _compute_data_ver(meta: dict[str, Any], matches: list[list[Any]], mmr_player
         str(meta.get("pbp_contacts", 0)),
         str(meta.get("box_matches", 0)),
         last_ts,
+        sup_sig,
     ])
     return hashlib.sha256(sig.encode("utf-8")).hexdigest()[:10]
 
@@ -513,7 +521,7 @@ def export_site(
     )
     t_ge_hist = time.perf_counter()
 
-    data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players)
+    data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players, bundle.get("supporters"))
     summary_meta = dict(bundle["meta"])
     summary_meta.update({
         "split": True,

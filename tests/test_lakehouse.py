@@ -1173,3 +1173,47 @@ def test_schur_se_matches_exact_ground_truth_and_fallbacks() -> None:
     rel_err = np.abs(np.sqrt(schur_rapm[cand_idx]) - np.sqrt(exact_rapm[cand_idx])) / np.sqrt(exact_rapm[cand_idx])
     assert float(rel_err.max()) < 0.005
     assert schur_se.rapm_schur_cov_diag(gram, mu, n_obs, n_pr, alpha, cand_idx, min_tail=500) is None
+
+
+def test_supporters_hash_validation_and_export(tmp_path: pathlib.Path) -> None:
+    import hashlib
+    import build_site as bs
+    import gold_export as ge
+
+    # Raw SteamID64 must fail loudly
+    bad_file = tmp_path / "bad_supporters.json"
+    bad_file.write_text(json.dumps({"sha256": ["76561198000000001"]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256"):
+        bs._load_supporter_hashes(bad_file)
+
+    # Valid SHA-256 digest loads and matches SID:: key cleanly
+    sid = "76561198000000001"
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+    good_file = tmp_path / "supporters.json"
+    good_file.write_text(json.dumps({"sha256": [digest.upper()]}), encoding="utf-8")
+    hashes = bs._load_supporter_hashes(good_file)
+    assert hashes == {digest}
+    assert bs._is_supporter_key(f"SID::{sid}", hashes) is True
+    assert bs._is_supporter_key("SID::76561198000000002", hashes) is False
+    assert bs._is_supporter_key("NAME::Alice", hashes) is False
+
+    # Export passes supporters through and bumps data_ver when supporters change
+    base_bundle = {
+        "meta": {"generated_utc": "2026-01-01 00:15 UTC", "mmr_matches": 1, "mmr_players": 2, "pbp_rallies": 0, "pbp_contacts": 0, "box_matches": 0},
+        "mmr_players": [["Alice", "…0001", 1520.0, 1510.0, 1, 1, 0, 12.0, None], ["Bob", "…0002", 1480.0, 1490.0, 1, 0, 1, 12.0, None]],
+        "matches": [["2026-01-01 00:00", "4v4", "gym", 2, 0, 1, [0], [1], 1, "m0000000001"]],
+        "pbp_players": [],
+        "supporters": {"mmr": [], "pbp": []},
+    }
+    out_a = tmp_path / "site_a" / "index.html"
+    out_b = tmp_path / "site_b" / "index.html"
+    web_dir = pathlib.Path(__file__).resolve().parent.parent / "web"
+    ge.export_site(base_bundle, web_dir, out_a, split=True)
+    bundle_b = {**base_bundle, "supporters": {"mmr": [0], "pbp": []}}
+    ge.export_site(bundle_b, web_dir, out_b, split=True)
+    sum_a = json.loads((out_a.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    sum_b = json.loads((out_b.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    assert sum_a["supporters"] == {"mmr": [], "pbp": []}
+    assert sum_b["supporters"] == {"mmr": [0], "pbp": []}
+    assert sum_a["meta"]["data_ver"] != sum_b["meta"]["data_ver"]
+    assert sid not in (out_b.parent / "data" / "summary.json").read_text(encoding="utf-8")

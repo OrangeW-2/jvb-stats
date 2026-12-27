@@ -28,6 +28,31 @@ import r2_sync  # noqa: E402
 import sanitize  # noqa: E402
 
 _STEAMID_RE = re.compile(r"7656119\d{10}")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+SUPPORTERS_PATH = ROOT_DIR / "data" / "supporters.json"
+
+
+def _load_supporter_hashes(path: pathlib.Path = SUPPORTERS_PATH) -> set[str]:
+    if not path.exists():
+        return set()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    entries = raw.get("sha256", []) if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise ValueError(f"{path}: expected 'sha256' list")
+    out: set[str] = set()
+    for item in entries:
+        val = str(item).strip().lower()
+        if _STEAMID_RE.search(val) or not _SHA256_HEX_RE.fullmatch(val):
+            raise ValueError(f"{path}: supporter entry must be a 64-char SHA-256 hex digest, not a raw SteamID")
+        out.add(val)
+    return out
+
+
+def _is_supporter_key(pk: str, hashes: set[str]) -> bool:
+    if not hashes or not pk.startswith("SID::"):
+        return False
+    sid = pk.split("::", 1)[1]
+    return hashlib.sha256(sid.encode("utf-8")).hexdigest() in hashes
 
 CPU_KEY = ing.CPU_KEY
 ALLOWED_MODES = {"4v4", "5v5"}
@@ -621,6 +646,11 @@ def build_site(
         t_spec_done = time.perf_counter()
 
         pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
+        supporter_hashes = _load_supporter_hashes()
+        supporters = {
+            "mmr": [i for i, r in enumerate(mmr_objs) if _is_supporter_key(r["key"], supporter_hashes)],
+            "pbp": [i for i, r in enumerate(pbp_res["pbp_rows"]) if _is_supporter_key(r["key"], supporter_hashes)],
+        }
 
         date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
         date_max = dt.datetime.fromtimestamp(matches[-1].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""
@@ -654,6 +684,7 @@ def build_site(
             "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
             "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
             "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
+            "supporters": supporters,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
         }
 

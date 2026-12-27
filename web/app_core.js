@@ -21,18 +21,29 @@
     });
   }
 
+  const KOFI_URL = "https://ko-fi.com/orangew_";
   const ARCH_NAMES = ["Elite Both", "Pure Efficiency", "Effective Anchor", "Developing", "Box-Only (<100R)"];
   const ARCH_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
   const IS_SPLIT_DATA = !!(SITE_DATA.meta && SITE_DATA.meta.split);
 
-  const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => ({
-    idx: i, rank: i + 1, name: safeName(r[0], r[1]), id: r[1], bt_mmr: r[2], elo_mmr: r[3],
-    gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
-    official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
-    win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
-    peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
-    timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
-  }));
+  const _supRaw = SITE_DATA.supporters || {};
+  const SUPPORTER_MMR = new Set(Array.isArray(_supRaw.mmr) ? _supRaw.mmr : []);
+  const SUPPORTER_PBP = new Set(Array.isArray(_supRaw.pbp) ? _supRaw.pbp : []);
+  const SUPPORTER_KEYS = new Set();
+
+  const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => {
+    const nm = safeName(r[0], r[1]), isSup = SUPPORTER_MMR.has(i);
+    if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
+    return {
+      idx: i, rank: i + 1, name: nm, id: r[1], bt_mmr: r[2], elo_mmr: r[3],
+      gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
+      official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
+      win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
+      peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
+      is_supporter: isSup,
+      timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
+    };
+  });
   const rankedMmrPlayers = Array.isArray(SITE_DATA.ranked_mmr_players)
     ? SITE_DATA.ranked_mmr_players.map(r => {
         const base = mmrPlayers[r[0]];
@@ -41,6 +52,7 @@
           idx: r[0], name: base.name, id: base.id, bt_mmr: r[1], elo_mmr: r[2],
           gp: r[3], w: r[4], l: r[5], bt_se: r[6] ?? null,
           win_pct: r[3] ? (100 * r[4] / r[3]) : 0, cur_streak: 0,
+          is_supporter: !!base.is_supporter,
         };
       }).filter(Boolean)
     : [];
@@ -76,9 +88,12 @@
   }
   if (!IS_SPLIT_DATA && Array.isArray(SITE_DATA.matches)) computeAllPlayerMatchStats();
 
-  function mapPbpRow(r, i) {
+  function mapPbpRow(r, i, isRanked) {
+    const nm = safeName(r[0], r[1]);
+    const isSup = (r[2] >= 0 && SUPPORTER_MMR.has(r[2])) || (!isRanked && SUPPORTER_PBP.has(i)) || SUPPORTER_KEYS.has(nm + "::" + r[1]);
+    if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
     return {
-      idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
+      idx: i, name: nm, id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
       vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7], epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
       usage: r[11], true_hit: r[12], att: r[13], true_ace: r[14], srv_err: r[15], shank: r[16],
       rapm: r[17], srv_rapm: r[18], side_rapm: r[19], v_war: r[20], slot_exp: r[21], rallies: r[22], touches: r[23],
@@ -86,11 +101,27 @@
       box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
       vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
       box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
+      is_supporter: isSup,
       custom_vpm: r[4], custom_war: r[20]
     };
   }
-  const players = SITE_DATA.pbp_players.map(mapPbpRow);
-  const rankedPlayers = Array.isArray(SITE_DATA.ranked_pbp_players) ? SITE_DATA.ranked_pbp_players.map(mapPbpRow) : [];
+  const players = SITE_DATA.pbp_players.map((r, i) => mapPbpRow(r, i, false));
+  const rankedPlayers = Array.isArray(SITE_DATA.ranked_pbp_players) ? SITE_DATA.ranked_pbp_players.map((r, i) => mapPbpRow(r, i, true)) : [];
+
+  const SUP_SPARK_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.7 4.7L14.5 7.5 9.7 9.3 8 14 6.3 9.3 1.5 7.5l4.8-1.8z"/></svg>`;
+  const SUP_BALL_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 12c2.2-3.5 1-7.5 0-9.5M12 12c3 2.8 6.8 2.8 9.2 1.8M12 12c-4.5 0-7.5 2.5-8.5 5.2"/></svg>`;
+  function isSupporterRow(r) {
+    if (!r) return false;
+    if (r.is_supporter) return true;
+    if (typeof r.mmr_idx === "number" && r.mmr_idx >= 0 && SUPPORTER_MMR.has(r.mmr_idx)) return true;
+    return !!(r.name && r.id && SUPPORTER_KEYS.has(r.name + "::" + r.id));
+  }
+  function supporterMarkHtml(r) {
+    return isSupporterRow(r) ? `<span class="sup-mark" title="jvb-stats Supporter" aria-label="Supporter">${SUP_SPARK_SVG}</span>` : "";
+  }
+  function supporterPillHtml(isSup) {
+    return isSup ? `<a class="sup-pill" href="${KOFI_URL}" target="_blank" rel="noopener noreferrer" title="Helps keep jvb-stats running on Ko-fi">${SUP_BALL_SVG}<span>Supporter</span></a>` : "";
+  }
   const rankedPbpByMmrIdx = new Map();
   rankedPlayers.forEach(p => { if (p.mmr_idx >= 0) rankedPbpByMmrIdx.set(p.mmr_idx, p); });
 

@@ -1,0 +1,4 @@
+{
+  "note": "SHA-256 hex digests of supporter SteamID64s. Never commit raw SteamID64s.",
+  "sha256": []
+}
