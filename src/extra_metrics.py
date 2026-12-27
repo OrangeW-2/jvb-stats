@@ -21,12 +21,13 @@ import serve_metrics as sm
 
 RECENT_WINDOW_DAYS = 7
 SRV_EFF_SHRINK = sm.SRV_EFF_SHRINK
-BLK_EFF_SHRINK = 25.0
+BLK_EFF_SHRINK = 60.0
 SPEC_VPM_SHRINK = 150.0
 SRV_QUAL_MIN_RALLIES = sm.SRV_QUAL_MIN_RALLIES
 SRV_QUAL_MIN_N = sm.SRV_QUAL_MIN_N
-BLK_QUAL_MIN_RALLIES = 100
-BLK_QUAL_MIN_N = 15
+BLK_QUAL_MIN_RALLIES = 250
+BLK_QUAL_MIN_N = 50
+BLK_SB_MIN_EACH = 25
 SERVE_FAILED_RETURN_KINDS = pa.SERVE_FAILED_RETURN_KINDS
 
 
@@ -123,6 +124,7 @@ def _compute_blockers_unpacked(
     blk_events: list[tuple[int, int, str, bool, float, int, int, int]] = []
     blk_sum_f = [0.0] * n_folds
     blk_cnt_f = [0] * n_folds
+    p_blk_rallies: Counter[str] = Counter()
 
     for ri, r in enumerate(rallies):
         cs = r["contacts"]
@@ -131,11 +133,13 @@ def _compute_blockers_unpacked(
         fold = sess_fold[r["session"]]
         is_rec = r["ts"] >= rec_cutoff
         std_epas = oof_std_epas[ri]
-        # `.vbr` reconstruction cannot attribute ~25-30% of non-combo blocks to a
-        # slot, which biases Stuff% / Blk-Eff, so Blocker metrics skip `src == "vbr"`.
+        # Skip rallies without reliable slot-level block attribution (e.g. legacy .vbr).
         block_ok = bool(r.get("block_ok", r.get("src", "archive") != "vbr"))
         if not block_ok:
             continue
+        for k in set(r.get("team_pos") or ()) | set(r.get("team_neg") or ()):
+            if k and not k.startswith("CPU::"):
+                p_blk_rallies[k] += 1
         for i, c in enumerate(cs):
             k = c.get("key")
             if not k or k.startswith("CPU::") or c["kind"] != "block":
@@ -175,8 +179,8 @@ def _compute_blockers_unpacked(
             ba["rec_n"] += 1
         ev_blk.append((ri, k, d))
 
-    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_rallies, p_names)
-    blk_sb = rm.split_half_corr(ev_blk, 10)
+    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_blk_rallies, p_names)
+    blk_sb = rm.split_half_corr(ev_blk, BLK_SB_MIN_EACH)
     return {
         "meta": {
             "blk_events_human": len(ev_blk),
@@ -193,15 +197,15 @@ def _format_blocker_items(
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
     vpm_map: dict[str, dict[str, Any]],
-    p_rallies: Counter[str],
+    p_blk_rallies: Counter[str],
     p_names: dict[str, str],
 ) -> list[tuple[bool, float, list[Any]]]:
     blk_items = []
     for k, ba in blk_acc.items():
-        if ba["n"] < 10 or p_rallies[k] == 0:
+        nr = int(p_blk_rallies[k])
+        if ba["n"] < 10 or nr == 0:
             continue
         vr = vpm_map.get(k, {})
-        nr = int(p_rallies[k])
         nn = ba["n"]
         b_eff = 100.0 * ba["sum_d"] / (nn + BLK_EFF_SHRINK)
         b_raw = 100.0 * ba["sum_d"] / nn
@@ -291,11 +295,21 @@ def _compute_blockers_packed(
         brec_d = np.bincount(bpid[is_rec_b], weights=db[is_rec_b], minlength=n_pid)
         brec_n = np.bincount(bpid[is_rec_b], minlength=n_pid).astype(np.float64)
         blk_sigma = round(float(np.std(db)) * 100.0, 2)
-        blk_sb = _split_half_arrays(bpid, p.c_rally[idx_b], db, n_pid, 10)
+        blk_sb = _split_half_arrays(bpid, p.c_rally[idx_b], db, n_pid, BLK_SB_MIN_EACH)
     else:
         bn = bstuff = binplay = berr = bsum_d = bsum_std = brec_d = brec_n = np.zeros(n_pid)
         blk_sigma = 30.0
         blk_sb = None
+    p_blk_rallies: Counter[str] = Counter()
+    if p.n_r:
+        pos_pair, neg_pair = rf.roster_pairs(p, pid_hum)
+        upair = pa.unique_sorted(np.concatenate([pos_pair, neg_pair])) if (pos_pair.size or neg_pair.size) else np.empty(0, dtype=np.int64)
+        if upair.size:
+            ur = (upair // n_pid).astype(np.int32)
+            up = (upair % n_pid).astype(np.int32)
+            bok_cnt = np.bincount(up[p.r_block_ok[ur]], minlength=n_pid)
+            for pid in np.flatnonzero(bok_cnt):
+                p_blk_rallies[p.pid_keys[int(pid)]] = int(bok_cnt[pid])
     blk_acc: dict[str, dict[str, Any]] = {}
     for pid in np.flatnonzero(bn > 0):
         blk_acc[p.pid_keys[int(pid)]] = {
@@ -303,7 +317,7 @@ def _compute_blockers_packed(
             "err": int(berr[pid]), "sum_d": float(bsum_d[pid]), "sum_std": float(bsum_std[pid]),
             "rec_d": float(brec_d[pid]), "rec_n": int(brec_n[pid]),
         }
-    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_rallies, p_names)
+    blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_blk_rallies, p_names)
     return {
         "meta": {
             "blk_events_human": int(idx_b.size),

@@ -462,6 +462,7 @@ def accumulate_main(
     p_set_rallies_arr = np.zeros(n_pid)
     p_lib_rallies_arr = np.zeros(n_pid)
     p_spk_rallies_arr = np.zeros(n_pid)
+    p_spk_blk_rallies_arr = np.zeros(n_pid)
     if p.n_r:
         pos_pair, neg_pair = rf.roster_pairs(p, pid_hum)
         upair = pa.unique_sorted(np.concatenate([pos_pair, neg_pair])) if (pos_pair.size or neg_pair.size) else np.empty(0, dtype=np.int64)
@@ -475,6 +476,7 @@ def accumulate_main(
             p_set_rallies_arr = np.bincount(up[is_set_pair], minlength=n_pid).astype(np.float64)
             p_lib_rallies_arr = np.bincount(up[~is_set_pair], minlength=n_pid).astype(np.float64)
             p_spk_rallies_arr = np.bincount(up[is_spk_pair], minlength=n_pid).astype(np.float64)
+            p_spk_blk_rallies_arr = np.bincount(up[is_spk_pair & r_block_ok[ur]], minlength=n_pid).astype(np.float64)
     idx_h = np.flatnonzero(c_hum)
     hpid = p.c_pid[idx_h]
     hsess = c_sess[idx_h]
@@ -523,6 +525,7 @@ def accumulate_main(
     p_set_rallies = _counter(p_set_rallies_arr)
     p_lib_rallies = _counter(p_lib_rallies_arr)
     p_spk_rallies = _counter(p_spk_rallies_arr)
+    p_spk_blk_rallies = _counter(p_spk_blk_rallies_arr)
     p_touches = _counter(p_touches_arr)
     p_set_touches = _counter(p_set_touches_arr)
     p_lib_touches = _counter(p_lib_touches_arr)
@@ -587,5 +590,6 @@ def accumulate_main(
         "p_names": p_names,
         "p_set_blk_epa": p_set_blk_epa, "p_set_blk_n": p_set_blk_n,
         "p_spk_blk_epa": p_spk_blk_epa, "p_spk_blk_n": p_spk_blk_n,
+        "p_spk_blk_rallies": p_spk_blk_rallies,
         "idx_s": idx_s, "idx_k": idx_k, "set_mod_res": set_mod_res,
     }

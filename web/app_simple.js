@@ -97,9 +97,9 @@
     },
     blk: {
       label: "Blocker", short: "BLK", advTab: "specialists", color: "var(--role-blocker)", ink: "var(--role-blocker)", src: specBlockers,
-      eff: r => (100 * r.sum_d) / (r.n + 25),
+      eff: r => (100 * r.sum_d) / (r.n + BLK_EFF_SHRINK),
       gridCols: "minmax(180px,1.6fr) repeat(4, minmax(72px,0.75fr))",
-      desc: "Qualified Blockers (min 100 rallies, 15 blocks) ranked by impact stuffing swings or slowing balls down at the net.",
+      desc: "Qualified Blockers (min 250 rallies, 50 blocks) ranked by impact stuffing swings or slowing balls down at the net.",
       primaryStat: r => `${fmt(r.stuff_pct, 1)}% stuff blocks`,
       detail: r => `${r.n.toLocaleString()} blocks · ${fmt(r.inplay_pct, 1)}% kept in play`,
       tip: "How well this player stuffs spikes or slows them down for defenders.",
@@ -107,7 +107,7 @@
       podiumStat: r => `${fmt(r.stuff_pct, 1)}% stuff`,
       cols: [
         { lbl: "Block Eff", sortKey: "eff", tip: "Blocking impact per 100 blocks compared to an average blocker (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
-        { lbl: "Blocks / 100R", sortKey: "blk_100r", sortVal: r => (100 * r.n) / Math.max(1, r.rallies), tip: "Blocks touched per 100 rallies played", val: r => fmt((100 * r.n) / Math.max(1, r.rallies), 1) },
+        { lbl: "Blocks / 100R", sortKey: "blk_100r", sortVal: r => (100 * r.n) / Math.max(1, r.rallies), tip: "Blocks touched per 100 block-tracked rallies played", val: r => fmt((100 * r.n) / Math.max(1, r.rallies), 1) },
         { lbl: "Stuff %", sortKey: "stuff_pct", tip: "How often a block wins the point right away", val: r => fmt(r.stuff_pct, 1) + "%" },
         { lbl: "Error %", sortKey: "err_pct", asc: true, tip: "How often a block gets hit out of bounds or loses the point right away (lower is better)", val: r => fmt(r.err_pct, 1) + "%" }
       ]
@@ -199,6 +199,8 @@
     ? players[state.cmpB].mmr_idx
     : (mmrPlayers.length > 1 ? (mmrPlayers[0].idx === initCmpA ? mmrPlayers[1].idx : mmrPlayers[0].idx) : 0);
 
+  const RECENT_MATCHES_DEFAULT = 3;
+  const RECENT_MATCHES_STEP = 6;
   Object.assign(state, {
     viewMode: "simple",
     simpleTab: hasPbp ? "home" : "player",
@@ -209,7 +211,7 @@
     simpleRoleSort: { key: "eff", dir: -1 },
     simpleRoleLimit: 15,
     simpleRoleSearch: "",
-    simpleRecentLimit: 6,
+    simpleRecentLimit: RECENT_MATCHES_DEFAULT,
     simplePbpOnlyIdx: -1,
     simpleMatchLimit: 10,
     simpleCmpA: initCmpA,
@@ -590,13 +592,20 @@
     }));
     const recMoreEl = document.getElementById("s-recent-more-wrap");
     if (recMoreEl) {
-      recMoreEl.innerHTML = maxRecent > 6
-        ? `<div class="s-lb-actions">${limRecent < maxRecent ? `<button type="button" class="btn btn-sm" id="s-rec-more-btn">show more matches</button>` : ""}${limRecent > 6 ? `<button type="button" class="btn btn-sm btn-ghost" id="s-rec-less-btn">show 6</button>` : ""}</div>`
+      recMoreEl.innerHTML = maxRecent > RECENT_MATCHES_DEFAULT
+        ? `<div class="s-lb-actions">${limRecent < maxRecent ? `<button type="button" class="btn btn-sm" id="s-rec-more-btn">show more matches</button>` : ""}${limRecent > RECENT_MATCHES_DEFAULT ? `<button type="button" class="btn btn-sm btn-ghost" id="s-rec-less-btn">show ${RECENT_MATCHES_DEFAULT}</button>` : ""}</div>`
         : "";
       const rmB = document.getElementById("s-rec-more-btn"), rlB = document.getElementById("s-rec-less-btn");
-      if (rmB) rmB.addEventListener("click", () => { state.simpleRecentLimit = Math.min(maxRecent, state.simpleRecentLimit + 6); renderSimpleHome(); });
-      if (rlB) rlB.addEventListener("click", () => { state.simpleRecentLimit = 6; renderSimpleHome(); });
+      if (rmB) rmB.addEventListener("click", () => { state.simpleRecentLimit = Math.min(maxRecent, state.simpleRecentLimit + RECENT_MATCHES_STEP); renderSimpleHome(); });
+      if (rlB) rlB.addEventListener("click", () => { state.simpleRecentLimit = RECENT_MATCHES_DEFAULT; renderSimpleHome(); });
     }
+    renderSupportersPanel(
+      document.getElementById("s-supporters-panel"),
+      document.getElementById("s-supporters-list"),
+      document.getElementById("s-supporters-count"),
+      openSimplePlayer,
+      openSimplePbpPlayer
+    );
 
     const upEl = document.getElementById("s-home-upsell");
     upEl.innerHTML = upsellHtml("Want scatter charts, formula sliders, and full play-by-play data?", "switch to advanced", "scatter");

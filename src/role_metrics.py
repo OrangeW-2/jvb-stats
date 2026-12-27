@@ -612,7 +612,7 @@ def compute_role_metrics(
     p_lib_rallies, p_lib_touches, p_spk_rallies, p_spk_touches = Counter(), Counter(), Counter(), Counter()
     p_names: dict[str, str] = {}
     p_set_blk_epa, p_set_blk_n = defaultdict(float), Counter()
-    p_spk_blk_epa, p_spk_blk_n = defaultdict(float), Counter()
+    p_spk_blk_epa, p_spk_blk_n, p_spk_blk_rallies = defaultdict(float), Counter(), Counter()
 
     lib_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {"fc_n": 0, "sr_n": 0, "dig_n": 0, "sum_delta": 0.0, "g3": 0, "clean": 0, "err": 0, "sc": 0, "blk_neut": 0})
     set_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {"act": 0, "sets": 0, "dumps": 0, "dump_win": 0, "sum_delta": 0.0, "dump_delta": 0.0, "attable": 0, "err": 0, "tm_att": 0, "tm_kill": 0, "tm_err": 0, "rec_d": 0.0, "rec_n": 0})
@@ -652,7 +652,7 @@ def compute_role_metrics(
         p_rallies, p_touches, p_set_rallies, p_set_touches = _st["p_rallies"], _st["p_touches"], _st["p_set_rallies"], _st["p_set_touches"]
         p_lib_rallies, p_lib_touches, p_spk_rallies, p_spk_touches = _st["p_lib_rallies"], _st["p_lib_touches"], _st["p_spk_rallies"], _st["p_spk_touches"]
         p_names = _st["p_names"]; p_set_blk_epa, p_set_blk_n = _st["p_set_blk_epa"], _st["p_set_blk_n"]
-        p_spk_blk_epa, p_spk_blk_n = _st["p_spk_blk_epa"], _st["p_spk_blk_n"]
+        p_spk_blk_epa, p_spk_blk_n, p_spk_blk_rallies = _st["p_spk_blk_epa"], _st["p_spk_blk_n"], _st["p_spk_blk_rallies"]
         lib_acc, set_acc, spk_acc = _st["lib_acc"], _st["set_acc"], _st["spk_acc"]
         lib_sh, set_sh, spk_sh = _st["lib_sh"], _st["set_sh"], _st["spk_sh"]
         att_pairs = _st["att_pairs"]
@@ -680,6 +680,8 @@ def compute_role_metrics(
                 (p_set_rallies if k in sess_set else p_lib_rallies)[k] += 1
                 if k in sess_spk:
                     p_spk_rallies[k] += 1
+                    if block_ok:
+                        p_spk_blk_rallies[k] += 1
 
             tot_pos = sum(1 for c in cs if c["side"] == 1)
             net_cross, prev_side, side_pos_cnt = 0, None, 0
@@ -902,12 +904,13 @@ def compute_role_metrics(
             a_arch = spk_arch["ratings"].get(k)
             fb3_info = spk_up["fb3_by_key"].get(k)
             fb3_pct = _clean_num(fb3_info[2], 1) if fb3_info else None
+            k_blk_nr = int(p_spk_blk_rallies[k])
             spiker_items.append((qual_k, a_arch if a_arch is not None else a_eff, [
                 name, sid4, mmr_idx, int((k_nr / max(1, nr)) >= 0.50), int(qual_k), k_nr, attn, ska["spk_n"], ska["tip_n"],
                 _clean_num(ska["sum_epa"], 4), _clean_num(100.0 * ska["sum_epa"] / attn, 2), _clean_num(100.0 * ska["sum_epa"] / (k_nr + ROLE_VPM_SHRINK), 2),
                 _clean_num(100.0 * attn / max(1, k_nt), 1), _clean_num(attn / k_nr, 3), _clean_num((ska["true_kills"] - ska["att_err"]) / attn, 3),
                 _clean_num(100.0 * ska["true_kills"] / attn, 1), _clean_num(100.0 * ska["att_err"] / attn, 1), _clean_num(100.0 * ska["tip_n"] / attn, 1),
-                _clean_num(100.0 * p_spk_blk_epa[k] / k_nr, 2), p_spk_blk_n[k], _clean_num(o_vpm, 2), _clean_num(vpm, 2), _clean_num(rec_a_eff, 2), ska["rec_n"],
+                (_clean_num(100.0 * p_spk_blk_epa[k] / k_blk_nr, 2) if k_blk_nr > 0 else None), p_spk_blk_n[k], _clean_num(o_vpm, 2), _clean_num(vpm, 2), _clean_num(rec_a_eff, 2), ska["rec_n"],
                 _clean_num(a_arch, 4), _clean_num(spk_arch["se"].get(k), 4), _clean_num(spk_arch["lambdas"].get(k), 4), spk_arch["clusters"].get(k, -1),
                 fb3_pct,
             ]))

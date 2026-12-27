@@ -122,6 +122,47 @@
   function supporterPillHtml(isSup) {
     return isSup ? `<a class="sup-pill" href="${KOFI_URL}" target="_blank" rel="noopener noreferrer" title="Helps keep jvb-stats running on Ko-fi">${SUP_BALL_SVG}<span>Supporter</span></a>` : "";
   }
+  const SUPPORTERS_VISIBLE_ROWS = 3;
+  function getSupporterRoster() {
+    const out = [], seenMmr = new Set();
+    mmrPlayers.forEach(m => {
+      if (!isSupporterRow(m)) return;
+      seenMmr.add(m.idx);
+      out.push({ name: m.name, id: m.id, mmr: m, pbp: pbpByMmrIdx.get(m.idx) || null, is_supporter: true });
+    });
+    players.forEach(p => {
+      if (!isSupporterRow(p) || (p.mmr_idx >= 0 && seenMmr.has(p.mmr_idx))) return;
+      out.push({ name: p.name, id: p.id, mmr: null, pbp: p, is_supporter: true });
+    });
+    return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }
+  function renderSupportersPanel(panelEl, listEl, countEl, openMmr, openPbp) {
+    if (!panelEl || !listEl) return;
+    const roster = getSupporterRoster();
+    if (!roster.length) { panelEl.classList.add("hidden"); return; }
+    panelEl.classList.remove("hidden");
+    const scrolls = roster.length > SUPPORTERS_VISIBLE_ROWS;
+    listEl.classList.toggle("is-scrollable", scrolls);
+    if (countEl) {
+      countEl.textContent = String(roster.length);
+      countEl.classList.toggle("hidden", !scrolls);
+    }
+    listEl.innerHTML = roster.map((s, i) => {
+      const meta = s.mmr
+        ? `#${s.mmr.rank} · ${Math.round(s.mmr.bt_mmr).toLocaleString()} mmr`
+        : (s.pbp ? `${s.pbp.rallies.toLocaleString()} rallies` : "");
+      return `<button type="button" class="s-sup-row" data-sup-i="${i}" title="Open ${esc(s.name)}'s Player Card">
+        <span class="s-row-left"><span class="s-sup-ico" aria-hidden="true">${SUP_SPARK_SVG}</span><span class="s-row-title is-supporter">${esc(s.name)}</span></span>
+        ${meta ? `<span class="s-sup-meta">${esc(meta)}</span>` : ""}
+      </button>`;
+    }).join("");
+    listEl.querySelectorAll("[data-sup-i]").forEach(btn => btn.addEventListener("click", () => {
+      const s = roster[Number(btn.dataset.supI)];
+      if (!s) return;
+      if (s.mmr && typeof openMmr === "function") openMmr(s.mmr.idx);
+      else if (s.pbp && typeof openPbp === "function") openPbp(s.pbp.idx);
+    }));
+  }
   const rankedPbpByMmrIdx = new Map();
   rankedPlayers.forEach(p => { if (p.mmr_idx >= 0) rankedPbpByMmrIdx.set(p.mmr_idx, p); });
 

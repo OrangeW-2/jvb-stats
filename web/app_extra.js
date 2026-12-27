@@ -190,6 +190,7 @@
     is_primary: (r[14] ?? 0) < 50
   })) : [];
 
+  const BLK_EFF_SHRINK = 60;
   const specBlockers = SPEC ? SPEC.blockers.map((r, i) => ({
     idx: i, name: safeName(r[0], r[1]), id: r[1], mmr_idx: r[2], qualified: r[3] === 1, rallies: r[4],
     n: r[5], stuff_n: r[6], inplay_n: r[7], err_n: r[8], sum_d: r[9], eff_raw: r[10],
@@ -203,7 +204,7 @@
     const key = p.name + "::" + p.id;
     const sr = srvByKey.get(key), bl = blkByKey.get(key);
     p.sp_eff = sr ? (100 * sr.sum_d) / (sr.n + 40) : null;
-    p.blk_eff = bl ? (100 * bl.sum_d) / (bl.n + 25) : null;
+    p.blk_eff = bl ? (100 * bl.sum_d) / (bl.n + BLK_EFF_SHRINK) : null;
   });
 
   const hasBlockers = specBlockers.length > 0;
@@ -219,7 +220,7 @@
   }
 
   Object.assign(state, {
-    specMode: "srv", specMSrv: 40, specMBlk: 25, specUnqual: false, specErr: true, specDimLow: false, specRecent: false,
+    specMode: "srv", specMSrv: 40, specMBlk: BLK_EFF_SHRINK, specUnqual: false, specErr: true, specDimLow: false, specRecent: false,
     specSearch: "", specSelSrv: 0, specSelBlk: 0,
     specSortSrv: { key: "eff", dir: -1 }, specSortBlk: { key: "eff", dir: -1 }
   });
@@ -237,7 +238,7 @@
     const srcRows = isSrv ? specServers : specBlockers;
     if (!srcRows.length) return;
     const sig = isSrv ? (sm.srv_sigma || 20) : (sm.blk_sigma || 30);
-    const lowMin = isSrv ? 60 : 35;
+    const lowMin = isSrv ? 60 : 80;
 
     const rows = srcRows.map(p => {
       const eff_all = (100 * p.sum_d) / Math.max(1, p.n + mS);
@@ -262,7 +263,7 @@
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
     document.getElementById("r-spec-tbl-note").textContent = isSrv
       ? "Eligibility: >=20 serves (>=35 serves & >=300R qualified). Blue = Jump server, Orange = Float-heavy (>=50%)."
-      : "Eligibility: >=10 blocks (>=15 blocks & >=100R qualified). Blue = >=35% stuff rate.";
+      : "Eligibility: >=10 blocks (>=50 blocks & >=250R qualified). Blue = >=35% stuff rate.";
 
     const secondCard = isSrv
       ? (() => {
@@ -280,7 +281,7 @@
         })()
       : (() => {
           const bestEpa = [...qList].sort((a, b) => b.blk_epa_r - a.blk_epa_r)[0];
-          return bestEpa ? { lbl: "Top BlkEPA/100R", val: bestEpa.name, sub: `${fmt(bestEpa.blk_epa_r, 2, true)} (${bestEpa.n} blk)`, tip: "Highest Markov block EPA per 100 rallies", pickIdx: bestEpa.idx } : { lbl: "Top BlkEPA/100R", val: "-", sub: "" };
+          return bestEpa ? { lbl: "Top BlkEPA/100R", val: bestEpa.name, sub: `${fmt(bestEpa.blk_epa_r, 2, true)} (${bestEpa.n} blk)`, tip: "Highest Markov block EPA per 100 block-tracked rallies", pickIdx: bestEpa.idx } : { lbl: "Top BlkEPA/100R", val: "-", sub: "" };
         })();
 
     const pickSel = idx => { if (isSrv) state.specSelSrv = idx; else state.specSelBlk = idx; renderSpecialistsTab(); };
@@ -365,12 +366,12 @@
     ] : [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "eff", lbl: "Blk-Eff", tip: "Centered Block EPA/100 blocks (m slider)" },
-      { k: "blk_vpm", lbl: "BlkVPM", tip: "Block value per 100 rallies (m=150)" },
+      { k: "blk_vpm", lbl: "BlkVPM", tip: "Block value per 100 block-tracked rallies (m=150)" },
       { k: "n", lbl: "Blk", tip: "Total net blocks" },
       { k: "stuff_pct", lbl: "Stuff%", tip: "Terminal stuff-block rate" },
       { k: "inplay_pct", lbl: "Touch%", tip: "Blocks kept in play" },
       { k: "err_pct", lbl: "Err%", tip: "Block error / tool-out terminal rate" },
-      { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Standard Markov block EPA per 100 rallies" },
+      { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Standard Markov block EPA per 100 block-tracked rallies" },
       { k: "srv_rapm", lbl: "SrvRAPM", tip: "Breakpoint Serve RAPM (captures no-touch space coverage and funnel blocking)" },
       { k: "rec_eff", lbl: "7d", tip: "Last 7 days Blk-Eff" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
@@ -460,7 +461,7 @@
       card("Setter S-Eff (Arch EB)", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
       card("Libero L-Eff", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
       card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
-      ...(hasBlockers ? [card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + 25), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + 25) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
+      ...(hasBlockers ? [card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + BLK_EFF_SHRINK), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + BLK_EFF_SHRINK) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
     ];
     el.classList.toggle("ledger-5", hasBlockers);
     el.classList.toggle("ledger-4", !hasBlockers);
@@ -527,7 +528,7 @@
       { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: getLiberoEff(r), se: (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (r.opp_n || r.fc_n) + (rm.libero_opp_shrink || 550))), n: r.fc_n + " FC" } : null; } },
       { lbl: "Libero 2nd-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r && r.sec_eff !== null ? { v: r.sec_eff, se: (rm.lib2_sigma || 16) / Math.sqrt(r.sec_n + 25), n: r.sec_n + " 2nd" } : null; } },
       { lbl: "Serve SP-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(specServers, p); return r ? { v: (100 * r.sum_d) / (r.n + 40), se: (sm.srv_sigma || 20) / Math.sqrt(r.n + 40), n: r.n + " srv" } : null; } },
-      { lbl: "Block Blk-Eff", lo: -20, hi: 20, get: p => { const r = byNameId(specBlockers, p); return r ? { v: (100 * r.sum_d) / (r.n + 25), se: (sm.blk_sigma || 30) / Math.sqrt(r.n + 25), n: r.n + " blk" } : null; } }
+      { lbl: "Block Blk-Eff", lo: -20, hi: 20, get: p => { const r = byNameId(specBlockers, p); return r ? { v: (100 * r.sum_d) / (r.n + BLK_EFF_SHRINK), se: (sm.blk_sigma || 30) / Math.sqrt(r.n + BLK_EFF_SHRINK), n: r.n + " blk" } : null; } }
     ];
     const items = specs.map(s => ({ ...s, a: s.get(pA), b: s.get(pB) })).filter(x => x.a || x.b);
     if (!items.length) { panel.classList.add("hidden"); return; }

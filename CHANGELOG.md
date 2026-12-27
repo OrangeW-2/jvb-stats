@@ -1,5 +1,12 @@
 # What's New
 
+## 2026-12-27 — Cleaner Blocker Rankings
+
+- **Higher minimum for the Blocker leaderboard:** Players now need at least 50 blocks and 250 rallies (up from 15 blocks and 100 rallies) to qualify, so short lucky runs stop jumping to the top of `Blk-Eff` (blocking impact per 100 blocks) or `Stuff%` (how often a block wins the point right away).
+- **More reliable Blk-Eff scores:** `Blk-Eff` (blocking impact per 100 blocks) now leans more toward proven block volume instead of a handful of hot games, keeping high-volume blockers properly ranked ahead of small-sample streaks.
+- **Fairer per-rally blocking stats:** `Blocks / 100R` and `BlkEPA/100R` (blocking impact per 100 rallies) now only count rallies where blocks were actually tracked, so longtime players with older replays are no longer penalized next to newer players.
+- **Home page updates:** Recent matches now show the 3 latest games by default (click **show more matches** to expand), and a new **Supporters** list underneath highlights the players helping keep the site running.
+
 ## 2026-12-26 — Accurate Player Names on Match Recaps
 
 - **Fixed wrong players showing up on long matches:** On longer replays where early moments got trimmed by the game, a player who left early and got replaced could still appear on the Match Recap instead of the player who actually subbed in and finished the game. Recaps now credit the player who actually played.

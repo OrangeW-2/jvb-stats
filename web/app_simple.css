@@ -945,6 +945,40 @@
     [data-theme="dark"] .sup-mark {
       color: #fde68a; filter: drop-shadow(0 0 6px rgba(186, 230, 253, 0.5));
     }
+    .s-sup-count {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
+      background: var(--surface-subtle); border: 1px solid var(--line);
+      font-family: var(--font-sans); font-size: 0.72rem; font-weight: 700; color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .s-sup-list {
+      --sup-row-h: 44px; --sup-row-gap: 8px;
+      display: flex; flex-direction: column; gap: var(--sup-row-gap);
+      max-height: calc(3 * var(--sup-row-h) + 2 * var(--sup-row-gap));
+      overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    }
+    .s-sup-list.is-scrollable { padding-right: 4px; }
+    .s-sup-row {
+      width: 100%; height: var(--sup-row-h); flex: 0 0 var(--sup-row-h);
+      text-align: left; appearance: none; background: var(--surface-subtle);
+      border: 1.5px solid rgba(217, 159, 44, 0.24); border-radius: 14px; padding: 0 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      cursor: pointer; font-family: var(--font-sans); color: var(--ink);
+      transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+    }
+    .s-sup-row:hover { border-color: rgba(217, 159, 44, 0.62); background: var(--surface-hover); }
+    [data-theme="dark"] .s-sup-row { border-color: rgba(251, 214, 134, 0.20); }
+    [data-theme="dark"] .s-sup-row:hover { border-color: rgba(253, 230, 138, 0.52); }
+    .s-sup-ico {
+      width: 24px; height: 24px; border-radius: 999px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: rgba(217, 159, 44, 0.14); color: #d97706;
+    }
+    [data-theme="dark"] .s-sup-ico { background: rgba(253, 230, 138, 0.14); color: #fde68a; }
+    .s-sup-row .s-row-left { min-width: 0; gap: 8px; }
+    .s-sup-row .s-row-title { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .s-sup-meta { flex-shrink: 0; font-size: 0.78rem; font-weight: 600; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
     @media (prefers-reduced-motion: reduce) {
       .pc-hero.is-supporter::after, .sup-pill::after,
       .pc-hero.is-supporter .pc-name, .s-row-title.is-supporter, .sup-mark {
