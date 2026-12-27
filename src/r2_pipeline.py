@@ -7,11 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import posixpath
 import shutil
 import sqlite3
 import tempfile
+import time
 from typing import Any
 
 
@@ -72,6 +74,8 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
             if isinstance(pending.get("staged"), dict):
                 pending["staged"].pop(k, None)
 
+    t_v0 = time.perf_counter()
+    vt = {"db_copy": 0.0, "batch_ingest": 0.0, "dedup_check": 0.0, "fallback": 0.0, "backfill": 0.0, "vbr_pbp_cache": 0.0, "verify_db": 0.0}
     with tempfile.TemporaryDirectory(dir=staging_dir) as td:
         td_path = pathlib.Path(td)
         good_db = td_path / "good.sqlite"
@@ -80,6 +84,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
         batch_dir = td_path / "batch"
         batch_dir.mkdir()
         batch_db = batch_dir / corpus_db.CORPUS_DB_FILENAME
+        t_cp0 = time.perf_counter()
         if has_src_db:
             shutil.copy2(src_db, batch_db)
         else:
@@ -93,10 +98,12 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
             finally:
                 bc.close()
             shutil.copy2(good_db, batch_db)
+        vt["db_copy"] = time.perf_counter() - t_cp0
 
         batch_ok, batch_valid, batch_del, batch_dedup_changed, batch_data_changed, batch_man = False, [], False, False, False, {}
         batch_aborted = False
         batch_bad_ingest: list[tuple[str, pathlib.Path, Exception]] = []
+        t_bi0 = time.perf_counter()
         bc = corpus_db.init_db(batch_db)
         try:
             bc.execute("PRAGMA synchronous = OFF")
@@ -133,6 +140,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                     batch_aborted = True
         finally:
             bc.close()
+        vt["batch_ingest"] = time.perf_counter() - t_bi0
 
         if batch_aborted:
             remaining_pairs = list(inbox_pairs)
@@ -145,7 +153,9 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
             remaining_pairs = [(k, bp) for k, bp in inbox_pairs if k not in bad_set]
             try:
                 if batch_valid and batch_dedup_changed:
+                    t_dd0 = time.perf_counter()
                     dedup_ctx = _dedup_check_dir(ing, batch_dir)
+                    vt["dedup_check"] = time.perf_counter() - t_dd0
                 if batch_valid:
                     batch_db.replace(good_db)
                     valid_keys.extend(batch_valid)
@@ -160,6 +170,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 shutil.rmtree(batch_dir, ignore_errors=True)
 
         if not batch_ok:
+            t_fb0 = time.perf_counter()
             if has_src_db and not good_db.is_file():
                 shutil.copy2(src_db, good_db)
             for idx, (k, bp) in enumerate(remaining_pairs):
@@ -192,6 +203,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 finally:
                     corpus_db.clear_read_caches(cand_db)
                     shutil.rmtree(cand_dir, ignore_errors=True)
+            vt["fallback"] = time.perf_counter() - t_fb0
 
         if not args.dry_run and (valid_keys or needs_bootstrap):
             if has_src_db and not good_db.is_file():
@@ -200,10 +212,15 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
             gc.execute("PRAGMA synchronous = OFF")
             gc.execute("PRAGMA temp_store = MEMORY")
             try:
+                t_bf0 = time.perf_counter()
                 corpus_db.backfill_compat_columns(gc)
+                t_cc0 = time.perf_counter()
+                vt["backfill"] = t_cc0 - t_bf0
                 cache_was_stale = not corpus_db._read_vbr_pbp_cache_meta(gc)[0]
                 sl, n2s, pr, mmr_c = dedup_ctx if dedup_ctx is not None else (None, None, None, None)
                 cres = corpus_db.cache_vbr_pbp_rallies(gc, sid_latest=sl, name_to_sid=n2s, prof_recs=pr, vacuum=False)
+                t_vd0 = time.perf_counter()
+                vt["vbr_pbp_cache"] = t_vd0 - t_cc0
                 any_pbp_del |= bool(cres.get("pbp_deleted"))
                 data_changed |= bool(
                     cache_was_stale
@@ -224,6 +241,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 cur_counts = corpus_db.get_counts(gc)
                 corpus_db.verify_monotonic(prev_counts, cur_counts)
                 corpus_db.verify_integrity(gc)
+                vt["verify_db"] = time.perf_counter() - t_vd0
             finally:
                 gc.close()
             val_dir = staging_dir / "_validated"
@@ -251,8 +269,12 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
         )
         if quarantined_keys or valid_keys or needs_bootstrap:
             pending_path.write_text(json.dumps(pending, indent=2), encoding="utf-8")
+    val_t = {"total": round(time.perf_counter() - t_v0, 3), **{k: round(v, 3) for k, v in vt.items()}}
+    if not args.dry_run:
+        (staging_dir / ".timings_validate.json").write_text(json.dumps(val_t, indent=2), encoding="utf-8")
     rs._write_github_output(gh_out, data_changed=data_changed)
     print(f"Validated {len(inbox_pairs)} inbox bundle(s): valid={len(valid_keys)}, quarantined={len(quarantined_keys)}, data_changed={data_changed}")
+    print(f"Validate timings: total={val_t['total']:.2f}s (copy={val_t['db_copy']:.2f}s, ingest={val_t['batch_ingest']:.2f}s, dedup={val_t['dedup_check']:.2f}s, fb={val_t['fallback']:.2f}s, backfill={val_t['backfill']:.2f}s, vbr_cache={val_t['vbr_pbp_cache']:.2f}s, verify={val_t['verify_db']:.2f}s)")
     return 0
 
 
@@ -270,6 +292,7 @@ def run_compact(args: argparse.Namespace) -> int:
         print("No pending R2 submissions/ to compact.")
         return 0
 
+    t_c0 = time.perf_counter()
     client = rs.create_r2_client(args.bucket)
     head = client.head_object(corpus_db.CORPUS_R2_KEY)
     db_path = staging_dir / corpus_db.CORPUS_DB_FILENAME
@@ -366,26 +389,35 @@ def run_compact(args: argparse.Namespace) -> int:
             corpus_db.verify_integrity(conn)
     finally:
         conn.close()
+    t_c_prep = time.perf_counter()
 
+    c_zst_s = c_arch_s = 0.0
     if merged_pairs and not args.dry_run:
+        def _timed_c(fn, *a, **kw):
+            ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
         with ThreadPoolExecutor(max_workers=2) as ex:
-            zst_fut = ex.submit(corpus_db.compress_db_zst_checked, db_path)
+            zst_fut = ex.submit(_timed_c, corpus_db.compress_db_zst_checked, db_path)
             arch_fut = ex.submit(
-                bronze_archive.archive_staged_submissions,
+                _timed_c, bronze_archive.archive_staged_submissions,
                 client, merged_pairs,
                 submitted_at_map=pending.get("validated_submitted_at"),
                 dry_run=False,
             )
-            new_zst = zst_fut.result()
-            arch_res = arch_fut.result()
+            new_zst, c_zst_s = zst_fut.result()
+            arch_res, c_arch_s = arch_fut.result()
     else:
+        ts0 = time.perf_counter()
         new_zst = corpus_db.compress_db_zst_checked(db_path)
+        c_zst_s = time.perf_counter() - ts0
+        ts1 = time.perf_counter()
         arch_res = (
             bronze_archive.archive_staged_submissions(
                 client, merged_pairs, submitted_at_map=pending.get("validated_submitted_at"), dry_run=args.dry_run
             )
             if merged_pairs else {"archived": [], "skipped": []}
         )
+        c_arch_s = time.perf_counter() - ts1
+    t_c_comp = time.perf_counter()
     if args.dry_run:
         print(
             f"[DRY-RUN] Silver {corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B, bootstrap={needs_bootstrap}, "
@@ -394,8 +426,10 @@ def run_compact(args: argparse.Namespace) -> int:
         return 0
 
     copied_prev = False
+    t_c_up0 = time.perf_counter()
     if prev_etag is not None and hasattr(client, "copy_object"):
         copied_prev = bool(client.copy_object(corpus_db.CORPUS_R2_KEY, corpus_db.CORPUS_PREV_R2_KEY, if_match=prev_etag))
+    t_c_copy = time.perf_counter()
     put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
     uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
     bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
@@ -404,6 +438,7 @@ def run_compact(args: argparse.Namespace) -> int:
         stored_sz = bronze_archive._remote_object_size(client, corpus_db.CORPUS_R2_KEY)
         if stored_sz != len(new_zst):
             raise RuntimeError(f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} (expected {len(new_zst)}, got {stored_sz})")
+    t_c_put = time.perf_counter()
 
     snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
     has_snap_index = isinstance(pending.get("existing_snapshots"), list)
@@ -431,6 +466,7 @@ def run_compact(args: argparse.Namespace) -> int:
     with ThreadPoolExecutor(max_workers=len(tasks)) as ex:
         for fut in [ex.submit(fn) for fn in tasks]:
             fut.result()
+    t_c_side = time.perf_counter()
 
     del_keys = [k for k, _ in merged_pairs]
     if hasattr(client, "delete_keys"):
@@ -440,11 +476,22 @@ def run_compact(args: argparse.Namespace) -> int:
             client.delete_key(k)
     shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
     pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
+    t_c_end = time.perf_counter()
+    c_line = (
+        f"Compact timings: total={t_c_end - t_c0:.2f}s ("
+        f"db_prep={t_c_prep - t_c0:.2f}s, compress+arch={t_c_comp - t_c_prep:.2f}s [zst={c_zst_s:.2f}s, bronze={c_arch_s:.2f}s], "
+        f"copy_prev={t_c_copy - t_c_up0:.2f}s, put_corpus={t_c_put - t_c_copy:.2f}s, "
+        f"side_uploads={t_c_side - t_c_put:.2f}s, del_inbox={t_c_end - t_c_side:.2f}s)"
+    )
     print(
         f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, bootstrap={needs_bootstrap}, "
         f"bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into "
         f"{corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}"
     )
+    print(c_line)
+    if (sum_p := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with open(sum_p, "a", encoding="utf-8") as fh:
+            fh.write(f"\n### Compact Timings\n- `{c_line}`\n")
     return 0
 
 

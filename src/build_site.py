@@ -336,6 +336,7 @@ def build_site(
     split: bool = False,
     history_in: pathlib.Path | None = None,
     history_out: pathlib.Path | None = None,
+    timings_out: pathlib.Path | None = None,
 ) -> None:
     t0 = time.perf_counter()
     gc_was_enabled = gc.isenabled()
@@ -358,11 +359,15 @@ def build_site(
         blobs = ing.discover_profile_blobs(local_root, submissions_dir, include_local=include_local)
         sid_latest, _, name_to_sid = ing.build_identity_maps(blobs)
         raw_by_token = ing._collect_raw_matches_by_token(blobs, sid_latest, name_to_sid)
+        t_disc = time.perf_counter()
         prof_recs, _ = ing.load_profile_matches(blobs, sid_latest, name_to_sid, raw_by_token=raw_by_token)
+        t_prof = time.perf_counter()
         preparsed_vbr: dict[str, tuple[float, dict, list, list]] = {}
         vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz", match_only=True, parsed_pbp_out=preparsed_vbr)
+        t_vbr = time.perf_counter()
         matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
         matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
+        t_dedup = time.perf_counter()
 
         display_names = {CPU_KEY: "[CPU]", **{f"SID::{sid}": nm for sid, nm in sid_latest.items()}}
         for m in matches:
@@ -452,6 +457,7 @@ def build_site(
             )
         ]
         box_res = compute_box_metrics(box_matches)
+        t_box = time.perf_counter()
         pre_arch = arch_fut.result() if arch_fut is not None else None
 
         pbp_data = ing.extract_pbp_rallies(
@@ -462,11 +468,13 @@ def build_site(
             prof_recs=prof_recs,
             empty_cache_path=ROOT_DIR / ".cache" / "vbr_pbp_empty.json",
         )
+        t_pbp_ext = time.perf_counter()
         rallies = [
             r for r in pbp_data["rallies"]
             if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
         ]
         rallies.sort(key=_rally_sort_key)
+        t_pbp_sort = time.perf_counter()
         if has_sidecar:
             import vbr_spatial
             sc_raw = sc_fut.result() if sc_fut is not None else None
@@ -476,6 +484,7 @@ def build_site(
             sc_stats = vbr_spatial.attach_sidecar(rallies, sc_doc, sid_latest, name_to_sid)
             if sc_stats["matched_rallies"]:
                 print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
+        t_sidecar = time.perf_counter()
         has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
         packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
         t_load = time.perf_counter()
@@ -510,10 +519,12 @@ def build_site(
                         if cn != _safe_display_name(ck):
                             resolved_names.add(ck)
 
+        t_names = time.perf_counter()
         _desig_fut = bg_ex.submit(role_fast.find_designated_sets, packed) if packed is not None else None
         pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed, keep_lists=False) if has_pbp else {
             "k_epa": 10.0, "w_epa": 0.25, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
         }
+        t_pbp_core = time.perf_counter()
         if _desig_fut is not None:
             _desig_fut.result()
         t_pbp = time.perf_counter()
@@ -557,8 +568,11 @@ def build_site(
                 )
             return [], ranked_pbp_meta
 
+        bg_cpu = {"ranked_pbp": 0.0, "spec": 0.0}
+        def _timed_rk():
+            ts0 = time.perf_counter(); out = _compute_ranked_pbp(); bg_cpu["ranked_pbp"] = time.perf_counter() - ts0; return out
         # Overlap independent history update, recent uploads, and ranked PBP with role & match models.
-        _rk_fut = bg_ex.submit(_compute_ranked_pbp) if (has_pbp and packed is not None and ranked_matches) else None
+        _rk_fut = bg_ex.submit(_timed_rk) if (has_pbp and packed is not None and ranked_matches) else None
         _hist_fut = (
             bg_ex.submit(
                 player_history.update_and_export,
@@ -571,21 +585,30 @@ def build_site(
         )
         _uploads_fut = bg_ex.submit(em.extract_recent_uploads, submissions_dir)
 
+        t_roles0 = time.perf_counter()
         roles_res, role_ctx = rm.compute_role_metrics(
             rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names,
             oof_std_epas=pbp_res["raw_epas"], packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
         ) if has_pbp else (None, None)
+        t_roles_main = time.perf_counter()
         if _rk_fut is not None:
             ranked_pbp_players, ranked_pbp_meta = _rk_fut.result()
+        t_rk_done = time.perf_counter()
 
         spec_res, match_grades = None, {}
+        t_grades_done = t_rk_done
         if has_pbp and role_ctx:
-            _f_spec = bg_ex.submit(
-                em.compute_specialist_metrics, rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
-                role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
-                {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
-                packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
-            )
+            def _timed_spec():
+                ts0 = time.perf_counter()
+                out = em.compute_specialist_metrics(
+                    rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
+                    role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
+                    {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
+                    packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
+                )
+                bg_cpu["spec"] = time.perf_counter() - ts0
+                return out
+            _f_spec = bg_ex.submit(_timed_spec)
             match_grades = em.compute_match_grade_sheets(
                 matches, rallies, pbp_res["adj_epas"],
                 role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
@@ -593,7 +616,9 @@ def build_site(
                 role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
                 lib_threat_p=role_ctx.get("lib_threat_p"),
             )
+            t_grades_done = time.perf_counter()
             spec_res = _f_spec.result()
+        t_spec_done = time.perf_counter()
 
         pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
 
@@ -633,6 +658,7 @@ def build_site(
         }
 
         check_finite(bundle)
+        t_finite = time.perf_counter()
         exp = ge.export_site(
             bundle, ROOT_DIR / "web", out_path,
             split=split, favicon_path=ROOT_DIR / "favicon.svg",
@@ -642,7 +668,51 @@ def build_site(
         role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
         split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
         print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
-        print(f"Timings: total={t_export - t0:.1f}s (mmr={t_mmr - t0:.1f}s, load={t_load - t_mmr:.1f}s, pbp={t_pbp - t_load:.1f}s, roles={t_roles - t_pbp:.1f}s, export={t_export - t_roles:.1f}s)")
+        pbp_t = pbp_res.get("_timings") or {}
+        role_t = (role_ctx or {}).get("_timings") or {}
+        ge_t = exp.get("timings") or {}
+        timings_doc = {
+            "total": round(t_export - t0, 3),
+            "mmr": {
+                "total": round(t_mmr - t0, 3), "discover_blobs": round(t_disc - t0, 3),
+                "load_profiles": round(t_prof - t_disc, 3), "load_vbr": round(t_vbr - t_prof, 3),
+                "dedup": round(t_dedup - t_vbr, 3), "elo_bt_pack": round(t_mmr - t_dedup, 3),
+            },
+            "load": {
+                "total": round(t_load - t_mmr, 3), "box": round(t_box - t_mmr, 3),
+                "pbp_extract": round(t_pbp_ext - t_box, 3), "pbp_filter_sort": round(t_pbp_sort - t_pbp_ext, 3),
+                "sidecar": round(t_sidecar - t_pbp_sort, 3), "pack_rallies": round(t_load - t_sidecar, 3),
+            },
+            "pbp": {
+                "total": round(t_pbp - t_load, 3), "resolve_names": round(t_names - t_load, 3),
+                "desig_wait": round(t_pbp - t_pbp_core, 3), **pbp_t,
+            },
+            "roles": {
+                "total": round(t_roles - t_pbp, 3), "roles_wall": round(t_roles_main - t_roles0, 3),
+                "ranked_pbp_wait": round(t_rk_done - t_roles_main, 3), "ranked_pbp_cpu": round(bg_cpu["ranked_pbp"], 3),
+                "match_grades": round(t_grades_done - t_rk_done, 3), "spec_wait": round(t_spec_done - t_grades_done, 3),
+                "spec_cpu": round(bg_cpu["spec"], 3), "hist_uploads_wait": round(t_roles - t_spec_done, 3),
+                "role_detail": role_t,
+            },
+            "export": {
+                "total": round(t_export - t_roles, 3), "check_finite": round(t_finite - t_roles, 3),
+                "gold_export": round(t_export - t_finite, 3), **ge_t,
+            },
+        }
+        if timings_out is not None:
+            timings_out.parent.mkdir(parents=True, exist_ok=True)
+            timings_out.write_text(json.dumps(timings_doc, indent=2), encoding="utf-8")
+        print(
+            f"Timings: total={timings_doc['total']:.2f}s | "
+            f"mmr={timings_doc['mmr']['total']:.2f}s (disc={timings_doc['mmr']['discover_blobs']:.2f}, prof={timings_doc['mmr']['load_profiles']:.2f}, vbr={timings_doc['mmr']['load_vbr']:.2f}, dedup={timings_doc['mmr']['dedup']:.2f}, elo_bt={timings_doc['mmr']['elo_bt_pack']:.2f}) | "
+            f"load={timings_doc['load']['total']:.2f}s (box={timings_doc['load']['box']:.2f}, pbp_ext={timings_doc['load']['pbp_extract']:.2f}, sort={timings_doc['load']['pbp_filter_sort']:.2f}, sidecar={timings_doc['load']['sidecar']:.2f}, pack={timings_doc['load']['pack_rallies']:.2f})"
+        )
+        print(
+            f"Timings (models/export): "
+            f"pbp={timings_doc['pbp']['total']:.2f}s (markov={pbp_t.get('markov', 0):.2f}, accum={pbp_t.get('accum', 0):.2f}, rapm={pbp_t.get('rapm', 0):.2f}, cv_rel={pbp_t.get('cv_rel_se', 0):.2f}, synth={pbp_t.get('synth', 0):.2f}) | "
+            f"roles={timings_doc['roles']['total']:.2f}s (fold={role_t.get('fold_stats', 0):.2f}, accum={role_t.get('accum_main', 0):.2f}, models={role_t.get('models_wall', 0):.2f}[spk={role_t.get('spk_cpu', 0):.2f},lib={role_t.get('lib_cpu', 0):.2f},setA={role_t.get('set_arch_cpu', 0):.2f}], rk_wait={timings_doc['roles']['ranked_pbp_wait']:.2f}[cpu={bg_cpu['ranked_pbp']:.2f}], grades={timings_doc['roles']['match_grades']:.2f}, spec_wait={timings_doc['roles']['spec_wait']:.2f}[cpu={bg_cpu['spec']:.2f}]) | "
+            f"export={timings_doc['export']['total']:.2f}s (finite={timings_doc['export']['check_finite']:.2f}, hist={ge_t.get('precompute_hist', 0):.2f}, prep={ge_t.get('prep_buckets', 0):.2f}, write={ge_t.get('write_files', 0):.2f})"
+        )
     finally:
         bg_ex.shutdown(wait=True)
         if gc_was_enabled:
@@ -660,6 +730,7 @@ def main() -> None:
     parser.add_argument("--split", action="store_true", help="Emit Gold split static JSON payloads alongside index.html")
     parser.add_argument("--history-file", type=pathlib.Path, default=None, help="Existing player_history.json.gz to read")
     parser.add_argument("--history-out", type=pathlib.Path, default=None, help="Updated player_history.json.gz to write")
+    parser.add_argument("--timings-out", type=pathlib.Path, default=None, help="Optional JSON path for detailed phase timings")
     args = parser.parse_args()
     pbp_arch = None if args.no_pbp_archive else args.pbp_archive
     # Skip redundant cyclic GC sweeps right before short-lived CLI process exit.
@@ -668,6 +739,7 @@ def main() -> None:
         args.local_root, args.submissions, not args.no_local, args.out,
         pbp_archive_path=pbp_arch, split=args.split,
         history_in=args.history_file, history_out=args.history_out,
+        timings_out=args.timings_out,
     )
 
 

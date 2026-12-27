@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -503,12 +504,14 @@ def export_site(
             "data_ver": "",
         }
 
+    t_ge0 = time.perf_counter()
     mmr_players = bundle["mmr_players"]
     matches = bundle["matches"]
     match_grades: dict[str, list[list[Any]]] = bundle.get("match_grades") or {}
     peak_elo, low_elo, cur_streak, longest_win, timelines, perfs = _precompute_player_history(
         mmr_players, matches, match_grades
     )
+    t_ge_hist = time.perf_counter()
 
     data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players)
     summary_meta = dict(bundle["meta"])
@@ -624,6 +627,7 @@ def export_site(
         for _, dst in static_pairs:
             dst.parent.mkdir(parents=True, exist_ok=True)
 
+        t_ge_prep = time.perf_counter()
         with ThreadPoolExecutor(max_workers=8) as b_ex:
             copy_futs = [b_ex.submit(_copy_if_distinct, s, d) for s, d in static_pairs]
             text_futs = [b_ex.submit(_write_text_bytes, p, t) for p, t in text_tasks]
@@ -631,6 +635,7 @@ def export_site(
             text_sizes = [f.result() for f in text_futs]
             for cf in copy_futs:
                 cf.result()
+        t_ge_write = time.perf_counter()
 
         summary_bytes = bucket_sizes[0]
         matches_index_bytes = bucket_sizes[1]
@@ -658,4 +663,11 @@ def export_site(
         "match_bucket_count": match_buckets,
         "assets_bytes": assets_bytes,
         "data_ver": data_ver,
+        "timings": {
+            "precompute_hist": round(t_ge_hist - t_ge0, 3),
+            "prep_buckets": round(t_ge_prep - t_ge_hist, 3),
+            "write_files": round(t_ge_write - t_ge_prep, 3),
+            "swap_cleanup": round(time.perf_counter() - t_ge_write, 3),
+            "total": round(time.perf_counter() - t_ge0, 3),
+        },
     }

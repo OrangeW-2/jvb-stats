@@ -9,6 +9,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import math
+import time
 from typing import Any
 
 import numpy as np
@@ -571,6 +572,7 @@ def compute_role_metrics(
     std_epas_flat: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute Spiker, Setter, and Libero out-of-fold ratings and telemetry."""
+    t_rm0 = time.perf_counter()
     check_invariants = len(rallies) >= INVARIANT_MIN_RALLIES
     vpm_map = {r["key"]: r for r in pbp_rows}
     rec_cutoff = (max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0) if rallies else 0.0
@@ -621,6 +623,7 @@ def compute_role_metrics(
     lib_sum_d = 0.0; lib_n_d = 0; set_sum_d = 0.0; set_sum_d2 = 0.0; set_n_d = 0; spk_sum_d = 0.0; spk_sum_d2 = 0.0; spk_n_d = 0
     spk_arch_buf, set_arch_buf = am.StyleEventBuffer(), am.StyleEventBuffer()
 
+    t_rm_prep = time.perf_counter()
     if packed is not None:
         fold_stats = role_fast.build_fold_stats(packed, desig_setters, desig_spikers, std_epas_flat, sess_fold)
         r_by_fold = None
@@ -629,6 +632,7 @@ def compute_role_metrics(
         for r_idx, r in enumerate(rallies):
             r_by_fold[sess_fold[r["session"]]].append((r_idx, r))
         fold_stats = _build_fold_stats(oof_std_epas, r_by_fold, desig_setters, desig_spikers, human_keys, desig_set_by_sess, desig_spk_by_sess)
+    t_rm_fold = time.perf_counter()
     overall_pg_cnt, overall_sg_cnt = fold_stats["tot_pg"], fold_stats["tot_sg"]
 
     v_pg_by_rally: list[dict[str, float]] = [{} for _ in rallies]
@@ -787,14 +791,20 @@ def compute_role_metrics(
         )
         spk_arch_buf.pack(); set_arch_buf.pack()
 
+    t_rm_accum = time.perf_counter()
+    spk_cpu_s = lib_cpu_s = set_arch_s = 0.0
     if packed is not None:
         lib_role_code, lib_role_delta = np.zeros_like(role_code), np.zeros_like(role_delta)
+        def _timed(fn, *a, **kw):
+            ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
         with ThreadPoolExecutor(max_workers=2) as _rm_ex:
-            _spk_fut = _rm_ex.submit(ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants)
-            _lib_fut = _rm_ex.submit(lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta)
+            _spk_fut = _rm_ex.submit(_timed, ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants)
+            _lib_fut = _rm_ex.submit(_timed, lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta)
+            t_sa0 = time.perf_counter()
             set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
             hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
-            spk_up, lib_eng = _spk_fut.result(), _lib_fut.result()
+            set_arch_s = time.perf_counter() - t_sa0
+            (spk_up, spk_cpu_s), (lib_eng, lib_cpu_s) = _spk_fut.result(), _lib_fut.result()
         spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta)
         lib_m = lib_role_code != 0  # Preserve exact overwrite precedence: setter -> spiker -> libero.
         if lib_m.any():
@@ -805,6 +815,7 @@ def compute_role_metrics(
         set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
         hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
         lib_eng = lm.compute_libero_engine(rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=None, role_code=role_code, role_delta=role_delta)
+    t_rm_models = time.perf_counter()
     # Express Setter ANOVA EB directly in win-prob pts/100 without affine rescaling to m=40.
     set_arch["ratings"] = {k: 100.0 * v for k, v in set_arch["ratings"].items()}
     set_arch["se"] = {k: 100.0 * v for k, v in set_arch["se"].items()}
@@ -967,4 +978,10 @@ def compute_role_metrics(
         "sess_fold": sess_fold, "oof_std_epas": oof_std_epas, "v_pg_by_rally": v_pg_by_rally,
         "rally_role_deltas": rally_role_deltas, "role_code": role_code, "role_delta": role_delta,
         "p_rallies": p_rallies, "p_names": p_names, "lib_threat_p": lib_eng.get("threat_p"),
+        "_timings": {
+            "prep": round(t_rm_prep - t_rm0, 3), "fold_stats": round(t_rm_fold - t_rm_prep, 3),
+            "accum_main": round(t_rm_accum - t_rm_fold, 3), "models_wall": round(t_rm_models - t_rm_accum, 3),
+            "spk_cpu": round(spk_cpu_s, 3), "lib_cpu": round(lib_cpu_s, 3), "set_arch_cpu": round(set_arch_s, 3),
+            "pack_rows": round(time.perf_counter() - t_rm_models, 3), "total": round(time.perf_counter() - t_rm0, 3),
+        },
     }

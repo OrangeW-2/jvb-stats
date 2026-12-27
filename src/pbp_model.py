@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -72,6 +73,7 @@ def compute_pbp_and_rapm(
     keep_lists: bool = True,
     diagnostics: bool = True,
 ) -> dict:
+    t_pm0 = time.perf_counter()
     p = packed
     r_lens, r_starts, r_ends = p.r_lens, p.r_starts, p.r_ends
     n_r = p.n_r
@@ -126,6 +128,7 @@ def compute_pbp_and_rapm(
         r_first_won[nz_r] = c_won[r_starts[nz_r]]
 
     # 1. OOF Markov EPA scoring (V_nonterm) + overall state table
+    t_pm_prep = time.perf_counter()
     if n_folds:
         sess_fold_ids = np.arange(len(sessions), dtype=np.int32) % n_folds
         s_fold_ids = sess_fold_ids[p.r_sess]
@@ -207,6 +210,7 @@ def compute_pbp_and_rapm(
         markov_states, markov_kinds = [], []
 
     # 2. Accumulate player EPA & true splits (+ even/odd split-half) vectorized
+    t_pm_markov = time.perf_counter()
     n_pid = p.n_pid
     n_pid2 = 2 * n_pid
     r_is_rec = p.r_is_rec
@@ -317,6 +321,7 @@ def compute_pbp_and_rapm(
     qual_set = set(qual_keys)
 
     # 3. Full Rally RAPM & Serve/Sideout RAPM
+    t_pm_accum = time.perf_counter()
     col_k = pid_to_k[np.concatenate([pos_pids, neg_pids])]
     rows_all = np.concatenate([pos_r, neg_r])
     vals_all = np.concatenate([inv_tp_all[pos_r], -inv_tp_all[neg_r]])
@@ -443,6 +448,7 @@ def compute_pbp_and_rapm(
         cand_idx = np.array([k_idx[k] for k in cand_keys if k in k_idx], dtype=np.int32)
 
         # 4 & 5. 5-fold CV Benchmark + Split-half Reliability + RAPM SE in parallel
+        t_pm_rapm = time.perf_counter()
         gkf_fold = np.empty(n_r, dtype=np.int32)
         for f_idx, (_, va_i) in enumerate(folds):
             gkf_fold[va_i] = f_idx
@@ -618,6 +624,7 @@ def compute_pbp_and_rapm(
         cv_bench, reliability = [], []
 
     # 6. Synthesize VPM, O-VPM, D-VPM, V-WAR & classify archetypes
+    t_pm_cv = time.perf_counter()
     key_to_pid = p.key_to_pid
 
     def _pid_stats(pid: int) -> dict[str, float]:
@@ -707,9 +714,19 @@ def compute_pbp_and_rapm(
         })
 
     rows_out.sort(key=lambda r: (-int(r["is_qual"]), -r["vpm"], -r["v_eff"]))
+    t_pm_end = time.perf_counter()
     return {
         "k_epa": round(k_epa, 4), "w_epa": w_epa, "repl_vpm": round(repl_vpm, 3), "n_qual": len(qual_keys),
         "pbp_rows": rows_out, "raw_epas": raw_epas, "adj_epas": adj_epas,
         "raw_epas_flat": epas_raw_all, "adj_epas_flat": epas_adj_all,
         "markov_kinds": markov_kinds, "markov_states": markov_states, "cv_bench": cv_bench, "reliability": reliability,
+        "_timings": {
+            "prep": round(t_pm_prep - t_pm0, 3),
+            "markov": round(t_pm_markov - t_pm_prep, 3),
+            "accum": round(t_pm_accum - t_pm_markov, 3),
+            "rapm": round(t_pm_rapm - t_pm_accum, 3),
+            "cv_rel_se": round(t_pm_cv - t_pm_rapm, 3),
+            "synth": round(t_pm_end - t_pm_cv, 3),
+            "total": round(t_pm_end - t_pm0, 3),
+        },
     }

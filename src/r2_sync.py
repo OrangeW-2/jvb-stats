@@ -582,12 +582,14 @@ def cmd_pull(args: argparse.Namespace) -> int:
     gh_out: pathlib.Path | None = getattr(args, "github_output", None)
     skip_if_no_work = bool(getattr(args, "skip_if_no_work", False))
 
+    t_pull0 = time.perf_counter()
     client = create_r2_client(args.bucket)
     with ThreadPoolExecutor(max_workers=2) as ex:
         fut_corpus = ex.submit(client.list_prefix, "corpus/")
         fut_subs = ex.submit(client.list_prefix, "submissions/")
         corpus_keys = fut_corpus.result()
         raw_sub_keys = fut_subs.result()
+    t_list = time.perf_counter()
 
     counts = {"sqlite": 0, "pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "legacy_corpus": 0, "community_inbox": 0}
     bootstrap_files: list[str] = []
@@ -650,15 +652,22 @@ def cmd_pull(args: argparse.Namespace) -> int:
         for _, _, ckey in baseline_plan:
             counts[ckey] += 1
 
+    sq_t = {"dl": 0.0, "decomp": 0.0, "zst_write": 0.0}
     def _pull_sqlite() -> str | None:
+        ts0 = time.perf_counter()
         raw_zst, etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
+        ts1 = time.perf_counter()
         corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
+        ts2 = time.perf_counter()
         zst_path.write_bytes(raw_zst)
+        ts3 = time.perf_counter()
+        sq_t.update({"dl": ts1 - ts0, "decomp": ts2 - ts1, "zst_write": ts3 - ts2})
         return etag
 
     def _download_to(key: str, dest: pathlib.Path) -> None:
         dest.write_bytes(client.get_bytes(key))
 
+    t_dl0 = time.perf_counter()
     total_jobs = (1 if not needs_bootstrap else len(baseline_plan)) + len(sub_plan) + 1
     with ThreadPoolExecutor(max_workers=min(8, max(1, total_jobs))) as ex:
         fut_sqlite = ex.submit(_pull_sqlite) if not needs_bootstrap else None
@@ -671,6 +680,13 @@ def cmd_pull(args: argparse.Namespace) -> int:
         counts["player_history"] = int(fut_hist.result())
         for fut in dl_futs:
             fut.result()
+    t_pull_end = time.perf_counter()
+    pull_t = {
+        "total": round(t_pull_end - t_pull0, 3), "list": round(t_list - t_pull0, 3),
+        "dl_wall": round(t_pull_end - t_dl0, 3), "sqlite_dl": round(sq_t["dl"], 3),
+        "sqlite_decomp": round(sq_t["decomp"], 3), "sqlite_zst_write": round(sq_t["zst_write"], 3),
+    }
+    (out_dir / ".timings_pull.json").write_text(json.dumps(pull_t, indent=2), encoding="utf-8")
 
     pending_doc = {
         "keys": pending_keys, "staged": staged_map,
@@ -684,6 +700,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
     (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
     _write_github_output(gh_out, has_work=has_work)
     print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    print(f"Pull timings: total={pull_t['total']:.2f}s (list={pull_t['list']:.2f}s, dl_wall={pull_t['dl_wall']:.2f}s [sqlite_dl={pull_t['sqlite_dl']:.2f}s, decomp={pull_t['sqlite_decomp']:.2f}s, zst_write={pull_t['sqlite_zst_write']:.2f}s])")
     return 0
 
 

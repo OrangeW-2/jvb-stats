@@ -98,7 +98,7 @@ jobs:
             local sub_dir="$1"
             rm -rf _site _r2_staging/player_history.new.json.gz && \
             mkdir -p _site && \
-            python src/build_site.py --no-local --submissions "$sub_dir" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --out _site/index.html --split && \
+            python src/build_site.py --no-local --submissions "$sub_dir" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --timings-out _r2_staging/.timings_build.json --out _site/index.html --split && \
             test -d _site && \
             python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
           }
@@ -201,6 +201,28 @@ jobs:
           lines.append(f"- Runner free disk: `{free_gb:.1f} GiB`")
           if os.environ.get("HELD_FALLBACK") == "true":
               lines.append("- Held fallback: `yes` (new inbox uploads moved to `held/`)")
+          def _load_t(fn: str):
+              p = pathlib.Path("_r2_staging") / fn
+              return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+          tp, tv, tb = _load_t(".timings_pull.json"), _load_t(".timings_validate.json"), _load_t(".timings_build.json")
+          if tp or tv or tb:
+              lines += ["", "### Detailed Timings", "| Stage / Sub-phase | Time (s) | Details |", "|---|---:|---|"]
+          if tp:
+              lines.append(f"| **R2 Pull** | `{tp['total']:.2f}` | list `{tp['list']:.2f}`, sqlite_dl `{tp['sqlite_dl']:.2f}`, decomp `{tp['sqlite_decomp']:.2f}`, zst_write `{tp['sqlite_zst_write']:.2f}` |")
+          if tv:
+              lines.append(f"| **Validate Inbox** | `{tv['total']:.2f}` | copy `{tv['db_copy']:.2f}`, ingest `{tv['batch_ingest']:.2f}`, dedup `{tv['dedup_check']:.2f}`, backfill `{tv['backfill']:.2f}`, vbr_cache `{tv['vbr_pbp_cache']:.2f}`, verify `{tv['verify_db']:.2f}` |")
+          if tb:
+              tot = max(float(tb.get("total") or 0.0), 1e-6)
+              m, ld, pb, rl, ex = tb["mmr"], tb["load"], tb["pbp"], tb["roles"], tb["export"]
+              rd = rl.get("role_detail") or {}
+              lines += [
+                  f"| **Build Total** | `{tb['total']:.2f}` | 100% |",
+                  f"| ↳ MMR & Ingest | `{m['total']:.2f}` ({100*m['total']/tot:.0f}%) | disc `{m['discover_blobs']:.2f}`, prof `{m['load_profiles']:.2f}`, vbr `{m['load_vbr']:.2f}`, dedup `{m['dedup']:.2f}`, elo_bt `{m['elo_bt_pack']:.2f}` |",
+                  f"| ↳ Box & PBP Load | `{ld['total']:.2f}` ({100*ld['total']/tot:.0f}%) | box `{ld['box']:.2f}`, pbp_ext `{ld['pbp_extract']:.2f}`, sort `{ld['pbp_filter_sort']:.2f}`, sidecar `{ld['sidecar']:.2f}`, pack `{ld['pack_rallies']:.2f}` |",
+                  f"| ↳ PBP & RAPM | `{pb['total']:.2f}` ({100*pb['total']/tot:.0f}%) | markov `{pb.get('markov',0):.2f}`, accum `{pb.get('accum',0):.2f}`, rapm `{pb.get('rapm',0):.2f}`, cv_rel `{pb.get('cv_rel_se',0):.2f}`, synth `{pb.get('synth',0):.2f}`, desig_wait `{pb.get('desig_wait',0):.2f}` |",
+                  f"| ↳ Roles & Grades | `{rl['total']:.2f}` ({100*rl['total']/tot:.0f}%) | fold `{rd.get('fold_stats',0):.2f}`, accum `{rd.get('accum_main',0):.2f}`, models `{rd.get('models_wall',0):.2f}` (spk `{rd.get('spk_cpu',0):.2f}`, lib `{rd.get('lib_cpu',0):.2f}`, setA `{rd.get('set_arch_cpu',0):.2f}`), rk_wait `{rl['ranked_pbp_wait']:.2f}` (cpu `{rl['ranked_pbp_cpu']:.2f}`), grades `{rl['match_grades']:.2f}`, spec_wait `{rl['spec_wait']:.2f}` (cpu `{rl['spec_cpu']:.2f}`) |",
+                  f"| ↳ Gold Export | `{ex['total']:.2f}` ({100*ex['total']/tot:.0f}%) | finite `{ex['check_finite']:.2f}`, hist `{ex.get('precompute_hist',0):.2f}`, prep `{ex.get('prep_buckets',0):.2f}`, write `{ex.get('write_files',0):.2f}` |",
+              ]
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as fh:
