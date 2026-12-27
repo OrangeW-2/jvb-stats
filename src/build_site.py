@@ -32,6 +32,20 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 SUPPORTERS_PATH = ROOT_DIR / "data" / "supporters.json"
 
 
+def _parse_sha256_entries(entries: Any, path: pathlib.Path, field: str) -> set[str]:
+    if isinstance(entries, str):
+        entries = [entries] if entries.strip() else []
+    if not isinstance(entries, list):
+        raise ValueError(f"{path}: expected '{field}' list or SHA-256 string")
+    out: set[str] = set()
+    for item in entries:
+        val = str(item).strip().lower()
+        if _STEAMID_RE.search(val) or not _SHA256_HEX_RE.fullmatch(val):
+            raise ValueError(f"{path}: {field} entry must be a 64-char SHA-256 hex digest, not a raw SteamID")
+        out.add(val)
+    return out
+
+
 def _load_supporter_hashes(path: pathlib.Path = SUPPORTERS_PATH) -> set[str]:
     if not path.exists():
         return set()
@@ -39,13 +53,16 @@ def _load_supporter_hashes(path: pathlib.Path = SUPPORTERS_PATH) -> set[str]:
     entries = raw.get("sha256", []) if isinstance(raw, dict) else raw
     if not isinstance(entries, list):
         raise ValueError(f"{path}: expected 'sha256' list")
-    out: set[str] = set()
-    for item in entries:
-        val = str(item).strip().lower()
-        if _STEAMID_RE.search(val) or not _SHA256_HEX_RE.fullmatch(val):
-            raise ValueError(f"{path}: supporter entry must be a 64-char SHA-256 hex digest, not a raw SteamID")
-        out.add(val)
-    return out
+    return _parse_sha256_entries(entries, path, "sha256")
+
+
+def _load_owner_hashes(path: pathlib.Path = SUPPORTERS_PATH) -> set[str]:
+    if not path.exists():
+        return set()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("owner_sha256") is None:
+        return set()
+    return _parse_sha256_entries(raw["owner_sha256"], path, "owner_sha256")
 
 
 def _is_supporter_key(pk: str, hashes: set[str]) -> bool:
@@ -647,9 +664,13 @@ def build_site(
 
         pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
         supporter_hashes = _load_supporter_hashes()
+        owner_hashes = _load_owner_hashes()
+        all_sup_hashes = supporter_hashes | owner_hashes
         supporters = {
-            "mmr": [i for i, r in enumerate(mmr_objs) if _is_supporter_key(r["key"], supporter_hashes)],
-            "pbp": [i for i, r in enumerate(pbp_res["pbp_rows"]) if _is_supporter_key(r["key"], supporter_hashes)],
+            "mmr": [i for i, r in enumerate(mmr_objs) if _is_supporter_key(r["key"], all_sup_hashes)],
+            "pbp": [i for i, r in enumerate(pbp_res["pbp_rows"]) if _is_supporter_key(r["key"], all_sup_hashes)],
+            "owner_mmr": [i for i, r in enumerate(mmr_objs) if _is_supporter_key(r["key"], owner_hashes)],
+            "owner_pbp": [i for i, r in enumerate(pbp_res["pbp_rows"]) if _is_supporter_key(r["key"], owner_hashes)],
         }
 
         date_min = dt.datetime.fromtimestamp(matches[0].ts, tz=dt.timezone.utc).strftime("%Y-%m-%d") if matches else ""

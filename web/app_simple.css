@@ -945,6 +945,8 @@
     [data-theme="dark"] .sup-mark {
       color: #fde68a; filter: drop-shadow(0 0 6px rgba(186, 230, 253, 0.5));
     }
+    .sup-mark.is-owner { color: #ea580c; filter: drop-shadow(0 0 4px rgba(249, 115, 22, 0.45)); }
+    [data-theme="dark"] .sup-mark.is-owner { color: #fb923c; filter: drop-shadow(0 0 6px rgba(251, 146, 60, 0.55)); }
     .s-sup-count {
       display: inline-flex; align-items: center; justify-content: center;
       min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
@@ -976,6 +978,10 @@
       background: rgba(217, 159, 44, 0.14); color: #d97706;
     }
     [data-theme="dark"] .s-sup-ico { background: rgba(253, 230, 138, 0.14); color: #fde68a; }
+    .s-sup-row.is-owner { border-color: rgba(249, 115, 22, 0.34); }
+    .s-sup-row.is-owner:hover { border-color: rgba(249, 115, 22, 0.72); }
+    .s-sup-row.is-owner .s-sup-ico { background: rgba(249, 115, 22, 0.16); color: #ea580c; }
+    [data-theme="dark"] .s-sup-row.is-owner .s-sup-ico { background: rgba(251, 146, 60, 0.18); color: #fb923c; }
     .s-sup-row .s-row-left { min-width: 0; gap: 8px; }
     .s-sup-row .s-row-title { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .s-sup-meta { flex-shrink: 0; font-size: 0.78rem; font-weight: 600; color: var(--ink-muted); font-variant-numeric: tabular-nums; }

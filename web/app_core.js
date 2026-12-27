@@ -29,18 +29,22 @@
   const _supRaw = SITE_DATA.supporters || {};
   const SUPPORTER_MMR = new Set(Array.isArray(_supRaw.mmr) ? _supRaw.mmr : []);
   const SUPPORTER_PBP = new Set(Array.isArray(_supRaw.pbp) ? _supRaw.pbp : []);
+  const OWNER_MMR = new Set(Array.isArray(_supRaw.owner_mmr) ? _supRaw.owner_mmr : []);
+  const OWNER_PBP = new Set(Array.isArray(_supRaw.owner_pbp) ? _supRaw.owner_pbp : []);
   const SUPPORTER_KEYS = new Set();
+  const OWNER_KEYS = new Set();
 
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => {
-    const nm = safeName(r[0], r[1]), isSup = SUPPORTER_MMR.has(i);
+    const nm = safeName(r[0], r[1]), isOwner = OWNER_MMR.has(i), isSup = isOwner || SUPPORTER_MMR.has(i);
     if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
+    if (isOwner) OWNER_KEYS.add(nm + "::" + r[1]);
     return {
       idx: i, rank: i + 1, name: nm, id: r[1], bt_mmr: r[2], elo_mmr: r[3],
       gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
       official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
       win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
       peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
-      is_supporter: isSup,
+      is_supporter: isSup, is_owner: isOwner,
       timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
     };
   });
@@ -52,7 +56,7 @@
           idx: r[0], name: base.name, id: base.id, bt_mmr: r[1], elo_mmr: r[2],
           gp: r[3], w: r[4], l: r[5], bt_se: r[6] ?? null,
           win_pct: r[3] ? (100 * r[4] / r[3]) : 0, cur_streak: 0,
-          is_supporter: !!base.is_supporter,
+          is_supporter: !!base.is_supporter, is_owner: !!base.is_owner,
         };
       }).filter(Boolean)
     : [];
@@ -90,8 +94,10 @@
 
   function mapPbpRow(r, i, isRanked) {
     const nm = safeName(r[0], r[1]);
-    const isSup = (r[2] >= 0 && SUPPORTER_MMR.has(r[2])) || (!isRanked && SUPPORTER_PBP.has(i)) || SUPPORTER_KEYS.has(nm + "::" + r[1]);
+    const isOwner = (r[2] >= 0 && OWNER_MMR.has(r[2])) || (!isRanked && OWNER_PBP.has(i)) || OWNER_KEYS.has(nm + "::" + r[1]);
+    const isSup = isOwner || (r[2] >= 0 && SUPPORTER_MMR.has(r[2])) || (!isRanked && SUPPORTER_PBP.has(i)) || SUPPORTER_KEYS.has(nm + "::" + r[1]);
     if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
+    if (isOwner) OWNER_KEYS.add(nm + "::" + r[1]);
     return {
       idx: i, name: nm, id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
       vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7], epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
@@ -101,7 +107,7 @@
       box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
       vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
       box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
-      is_supporter: isSup,
+      is_supporter: isSup, is_owner: isOwner,
       custom_vpm: r[4], custom_war: r[20]
     };
   }
@@ -110,31 +116,51 @@
 
   const SUP_SPARK_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.7 4.7L14.5 7.5 9.7 9.3 8 14 6.3 9.3 1.5 7.5l4.8-1.8z"/></svg>`;
   const SUP_BALL_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 12c2.2-3.5 1-7.5 0-9.5M12 12c3 2.8 6.8 2.8 9.2 1.8M12 12c-4.5 0-7.5 2.5-8.5 5.2"/></svg>`;
+  function isOwnerRow(r) {
+    if (!r) return false;
+    if (r.is_owner) return true;
+    if (typeof r.mmr_idx === "number" && r.mmr_idx >= 0 && OWNER_MMR.has(r.mmr_idx)) return true;
+    return !!(r.name && r.id && OWNER_KEYS.has(r.name + "::" + r.id));
+  }
   function isSupporterRow(r) {
     if (!r) return false;
-    if (r.is_supporter) return true;
+    if (r.is_supporter || isOwnerRow(r)) return true;
     if (typeof r.mmr_idx === "number" && r.mmr_idx >= 0 && SUPPORTER_MMR.has(r.mmr_idx)) return true;
     return !!(r.name && r.id && SUPPORTER_KEYS.has(r.name + "::" + r.id));
   }
   function supporterMarkHtml(r) {
+    if (isOwnerRow(r)) return `<span class="sup-mark is-owner" title="jvb-stats Owner" aria-label="Site Owner">${SUP_SPARK_SVG}</span>`;
     return isSupporterRow(r) ? `<span class="sup-mark" title="jvb-stats Supporter" aria-label="Supporter">${SUP_SPARK_SVG}</span>` : "";
   }
   function supporterPillHtml(isSup) {
     return isSup ? `<a class="sup-pill" href="${KOFI_URL}" target="_blank" rel="noopener noreferrer" title="Helps keep jvb-stats running on Ko-fi">${SUP_BALL_SVG}<span>Supporter</span></a>` : "";
   }
   const SUPPORTERS_VISIBLE_ROWS = 3;
+  let _cachedSupporterRoster = null;
+  function _shuffleSupporters(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
   function getSupporterRoster() {
-    const out = [], seenMmr = new Set();
+    if (_cachedSupporterRoster) return _cachedSupporterRoster;
+    const owners = [], others = [], seenMmr = new Set();
+    const pushEntry = e => (e.is_owner ? owners : others).push(e);
     mmrPlayers.forEach(m => {
       if (!isSupporterRow(m)) return;
       seenMmr.add(m.idx);
-      out.push({ name: m.name, id: m.id, mmr: m, pbp: pbpByMmrIdx.get(m.idx) || null, is_supporter: true });
+      const pbp = pbpByMmrIdx.get(m.idx) || null;
+      pushEntry({ name: m.name, id: m.id, mmr: m, pbp, is_supporter: true, is_owner: isOwnerRow(m) || isOwnerRow(pbp) });
     });
     players.forEach(p => {
       if (!isSupporterRow(p) || (p.mmr_idx >= 0 && seenMmr.has(p.mmr_idx))) return;
-      out.push({ name: p.name, id: p.id, mmr: null, pbp: p, is_supporter: true });
+      pushEntry({ name: p.name, id: p.id, mmr: null, pbp: p, is_supporter: true, is_owner: isOwnerRow(p) });
     });
-    return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    owners.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    _cachedSupporterRoster = [...owners, ..._shuffleSupporters(others)];
+    return _cachedSupporterRoster;
   }
   function renderSupportersPanel(panelEl, listEl, countEl, openMmr, openPbp) {
     if (!panelEl || !listEl) return;
@@ -151,8 +177,10 @@
       const meta = s.mmr
         ? `#${s.mmr.rank} · ${Math.round(s.mmr.bt_mmr).toLocaleString()} mmr`
         : (s.pbp ? `${s.pbp.rallies.toLocaleString()} rallies` : "");
-      return `<button type="button" class="s-sup-row" data-sup-i="${i}" title="Open ${esc(s.name)}'s Player Card">
-        <span class="s-row-left"><span class="s-sup-ico" aria-hidden="true">${SUP_SPARK_SVG}</span><span class="s-row-title is-supporter">${esc(s.name)}</span></span>
+      const icoTitle = s.is_owner ? "jvb-stats Owner" : "jvb-stats Supporter";
+      const tip = s.is_owner ? `jvb-stats Owner · Open ${s.name}'s Player Card` : `Open ${s.name}'s Player Card`;
+      return `<button type="button" class="s-sup-row${s.is_owner ? " is-owner" : ""}" data-sup-i="${i}" title="${esc(tip)}">
+        <span class="s-row-left"><span class="s-sup-ico" title="${icoTitle}" aria-label="${icoTitle}">${SUP_SPARK_SVG}</span><span class="s-row-title is-supporter">${esc(s.name)}</span></span>
         ${meta ? `<span class="s-sup-meta">${esc(meta)}</span>` : ""}
       </button>`;
     }).join("");
