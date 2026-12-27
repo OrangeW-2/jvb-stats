@@ -2,6 +2,7 @@
   "note": "SHA-256 hex digests of supporter SteamID64s. Never commit raw SteamID64s.",
   "owner_sha256": "db04def58cb530e4f24de15bb7cca59c479a34ee87d8ef583368662a4feeb1ca",
   "sha256": [
+    "d342e4ba963fa56c98ac499f71e77884910e17d25ef5cde7979a471b71c6503b",
     "db04def58cb530e4f24de15bb7cca59c479a34ee87d8ef583368662a4feeb1ca"
   ]
 }
