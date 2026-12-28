@@ -190,3 +190,32 @@ input[type="text"].search-input:focus { border-color: var(--accent); box-shadow:
   .col-4 { grid-column: span 4; } .col-5 { grid-column: span 5; }
   .col-7 { grid-column: span 7; } .col-8 { grid-column: span 8; }
 }
+
+/* Last 14-day role trends */
+.t14-box {
+  margin-top: 2px; padding: 8px 11px; border-radius: 12px;
+  background: var(--surface-subtle); border: 1px solid var(--line-subtle);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.t14-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.t14-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.t14-lbl { font-size: 0.72rem; font-weight: 800; color: var(--ink-muted); text-transform: lowercase; }
+.t14-val { font-family: var(--font-display); font-size: 0.9rem; font-weight: 700; color: var(--ink); }
+.t14-n { font-size: 0.72rem; font-weight: 600; color: var(--ink-muted); }
+.t14-pill, .t14-chip {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 9999px;
+  font-family: var(--font-display); font-size: 0.7rem; font-weight: 700; line-height: 1.45;
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink-muted);
+  white-space: nowrap;
+}
+.t14-chip { margin-left: auto; }
+.t14-pill.is-up, .t14-chip.is-up { background: var(--home-bg); border-color: transparent; color: var(--home-ink); }
+.t14-pill.is-down, .t14-chip.is-down { background: var(--away-bg); border-color: transparent; color: var(--away-ink); }
+.t14-sub-d.is-up, .t14-dossier.is-up { color: var(--pos); font-weight: 700; }
+.t14-sub-d.is-down, .t14-dossier.is-down { color: var(--neg); font-weight: 700; }
+.t14-subs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.74rem; color: var(--ink-muted); }
+.t14-sub { display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; }
+.t14-sub-lbl { font-weight: 700; color: var(--ink-muted); }
+.t14-sub b { color: var(--ink); }
+.t14-empty { font-size: 0.72rem; font-weight: 600; color: var(--ink-muted); padding-top: 1px; }
+.t14-dossier { font-size: 0.72rem; font-weight: 600; color: var(--ink-muted); margin-top: 2px; }

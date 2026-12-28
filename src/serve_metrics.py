@@ -347,6 +347,7 @@ def compute_serve_metrics(
     p_rallies: Counter[str],
     p_names: dict[str, str],
     packed=None,
+    trends_out: dict[str, list[int | float]] | None = None,
 ) -> tuple[list[list[Any]], dict[str, Any]]:
     """Compute RB-SR-Eq SP-Eff and M2 Serve-RAPM (opp + teammate + coord adjusted)."""
     if not rallies:
@@ -623,6 +624,14 @@ def compute_serve_metrics(
         ))
 
     srv_items.sort(key=lambda x: (not x[0], -x[1]))
+    if trends_out is not None:
+        import role_trends as rt
+        t14_cut, _, _ = rt.window_bounds(rallies, packed)
+        r_ts_arr = packed.r_ts[ri_arr] if packed is not None else np.fromiter((float(rallies[int(i)]["ts"]) for i in ri_arr), dtype=np.float64, count=n_ev)
+        trends_out.update(rt.pack_by_pid(
+            all_servers, sk_arr, r_ts_arr >= t14_cut,
+            (res_rb,), (is_ace_arr, is_err_arr, has_rcv_arr, is_g3_arr),
+        ))
     srv_meta = {
         "srv_events_human": n_ev,
         "srv_sigma": round(float(np.std(res_rb)) * 100.0, 2) if n_ev else 20.0,

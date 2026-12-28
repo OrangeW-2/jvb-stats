@@ -1,5 +1,11 @@
 # What's New
 
+## 2026-12-28 — Last 14d Role Trends
+
+- **See your recent progress in every role:** Open any player's **Player Card → Roles** tab to see how they played over the **last 14 days** compared to their earlier games for Spiker, Setter, Libero, Server, and Blocker. Each role also tracks key everyday stats like kill %, error %, attackable %, serve passing, digging, ace %, fault %, and stuff %.
+- **Quick badges at a glance:** Your **matches** sidebar role cards (offense, setting, libero) and the **Advanced → Players** role summary now show a short **14d** arrow badge when you have enough recent plays, so improving players stand out even when their all-time totals move slowly.
+- **Fairer comparisons:** Recent trends compare your last 14 days straight against your own earlier games (instead of pulling strong players down toward zero), and wait until you have enough recent plays before showing an up or down arrow.
+
 ## 2026-12-28 — Higher Spiker Minimums
 
 - **Spiker leaderboard needs more games now:** You now need at least 200 attacks and 750 rallies (up from 50 attacks and 250 rallies) to appear on the main Spiker leaderboard. Short hot streaks stop jumping near the top of `A-Eff` (attack impact per 100 swings), `TrueHit%` (kills minus hitting errors per swing), and `Kill%` (how often a swing scores outright).

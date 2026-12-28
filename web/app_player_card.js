@@ -241,13 +241,16 @@
     return `<nav class="pc-pager" aria-label="Match pages">${btns}</nav>`;
   }
 
-  function pcSkillBarsHtml(skills, partialPbp, pl, pbp) {
+  function pcSkillBarsHtml(skills, partialPbp, pl, pbp, isPbpOnly = false) {
     if (!skills.length) return "";
+    const showTrend = typeof t14RoleStripHtml === "function" && (isPbpOnly ? _pbpHistLoaded || !IS_SPLIT_DATA : (!IS_SPLIT_DATA || (pl && pl.timeline !== null)));
     return skills.map(s => {
+      const trendHtml = showTrend ? t14RoleStripHtml(s.key, pl, pbp, isPbpOnly) : "";
       if (partialPbp) {
         return `<div class="s-skill-item" title="${esc(s.tip)}">
           <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())}</span><span class="s-skill-meta">${esc(s.primaryStat)} · <b style="color:var(--ink);">Partial PBP (${pbp.pbp_s} of ${pl.gp} games)</b></span></div>
           <div class="muted">${esc(s.detail)}</div>
+          ${trendHtml}
         </div>`;
       }
       const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
@@ -255,6 +258,7 @@
         <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
         <div class="s-bar-track"><div class="s-bar-fill" style="width:${s.pct}%;background:${s.color};"></div></div>
         <div class="muted">${esc(s.detail)}</div>
+        ${trendHtml}
       </div>`;
     }).join("");
   }
@@ -263,15 +267,16 @@
   const _setAstRef = sortedNums(roleSetters.filter(r => r.qualified && r.box_ast_pct !== null).map(r => r.box_ast_pct));
   const _setAttRef = sortedNums(roleSetters.filter(r => r.qualified && r.att_pct !== null).map(r => r.att_pct));
 
-  function pcRoleCardsHtml(sp, st, lb) {
+  function pcRoleCardsHtml(sp, st, lb, pl = null, pbp = null, isPbpOnly = false) {
     const cards = [];
+    const chip = rk => typeof t14ChipHtml === "function" ? t14ChipHtml(rk, pl, pbp, isPbpOnly) : "";
     if (sp && sp.att > 0) {
       const kill = Math.max(0, sp.kill_pct ?? 0);
       const err = Math.max(0, sp.err_pct ?? 0);
       const live = Math.max(0, 100 - kill - err);
       const thPct = sp.true_hit !== null ? sPct(sp.true_hit, _spkTrueHitRef) : null;
       cards.push(`<div class="pc-rcard">
-        <div class="pc-rcard-title" style="color:var(--role-spiker);">${roleBadgeHtml("spiker", ROLE_CFG.spiker, "role-badge-xs")}offense</div>
+        <div class="pc-rcard-title" style="color:var(--role-spiker);">${roleBadgeHtml("spiker", ROLE_CFG.spiker, "role-badge-xs")}offense${chip("spiker")}</div>
         <div class="pc-stack-bar" title="${esc(`${fmt(kill, 1)}% kill · ${fmt(live, 1)}% live · ${fmt(err, 1)}% error`)}">
           <div style="width:${kill.toFixed(1)}%;background:var(--role-spiker);border-radius:99px 0 0 99px;"></div>
           <div style="width:${live.toFixed(1)}%;background:var(--line);"></div>
@@ -291,7 +296,7 @@
         ? `${st.dumps} att · ${fmt(st.dump_win_pct, 0)}% win`
         : `${st.dumps} att`;
       cards.push(`<div class="pc-rcard">
-        <div class="pc-rcard-title" style="color:var(--role-setter);">${roleBadgeHtml("setter", ROLE_CFG.setter, "role-badge-xs")}setting</div>
+        <div class="pc-rcard-title" style="color:var(--role-setter);">${roleBadgeHtml("setter", ROLE_CFG.setter, "role-badge-xs")}setting${chip("setter")}</div>
         ${pcPctBarRowHtml("Assist / set", st.box_ast_pct !== null ? `${fmt(st.box_ast_pct, 1)}%` : "-", astPct, "var(--role-setter)", "var(--role-setter)", st.box_sets ? `${st.box_ast}/${st.box_sets} box-score assists` : "Assist conversion per set")}
         ${pcPctBarRowHtml("Clean sets", st.att_pct !== null ? `${fmt(st.att_pct, 1)}%` : "-", attPct, "var(--role-setter)", "", "Sets that lead to a clean swing or 2nd-touch attack")}
         <div class="pc-stack-bar" title="${esc(`${fmt(pureShare, 0)}% pure sets · ${fmt(dumpShare, 0)}% 2T (${dumpMeta})`)}">
@@ -303,7 +308,7 @@
     }
     if (lb && lb.fc_n > 0) {
       cards.push(`<div class="pc-rcard">
-        <div class="pc-rcard-title" style="color:var(--role-libero-ink);">${roleBadgeHtml("libero", ROLE_CFG.libero, "role-badge-xs")}libero</div>
+        <div class="pc-rcard-title" style="color:var(--role-libero-ink);">${roleBadgeHtml("libero", ROLE_CFG.libero, "role-badge-xs")}libero${chip("libero")}</div>
         ${pcDivBarRowHtml("Receives", lb.sr_eff, PC_SR_EFF_SCALE, "var(--role-libero)", "Serve receiving vs average defender (0.0 = average)", v => fmt(v, 2, true))}
         ${pcDivBarRowHtml("Digs", lb.dig_eff, PC_DIG_EFF_SCALE, "var(--role-libero)", "Digging attacks and tips vs average defender (0.0 = average)", v => fmt(v, 2, true))}
       </div>`);
@@ -416,7 +421,12 @@
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
     const bodyEl = document.getElementById("pc-body");
-    const roleHtml = pcSkillBarsHtml(skills, false, null, pbp);
+    const roleHtml = pcSkillBarsHtml(skills, false, null, pbp, true);
+    if (IS_SPLIT_DATA && !_pbpHistLoaded && typeof ensurePbpHistory === "function") {
+      ensurePbpHistory().then(() => {
+        if (state.viewMode === "simple" && state.simpleTab === "player" && state.simplePbpOnlyIdx === pbp.idx) renderSimplePbpPlayer(pbp);
+      }).catch(() => {});
+    }
 
     if (state.pcTab === "matches") {
       bodyEl.innerHTML = `${pcUploadNudgeHtml(null, pbp)}<div class="pc-split">
@@ -428,7 +438,7 @@
         <aside class="panel pc-side">
           <h3>overview</h3>
           <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Open full role breakdown" data-pc-jump="roles">${pcRadarSvg(null, pbp, skills)}</div>
-          ${pcRoleCardsHtml(sp, st, lb)}
+          ${pcRoleCardsHtml(sp, st, lb, null, pbp, true)}
         </aside>
       </div>`;
       bindPcRadarJump(bodyEl);
@@ -609,7 +619,7 @@
             ${isScoped ? `<span class="muted" style="font-size:0.74rem;font-weight:600;">career</span>` : ""}
           </div>
           <div class="pc-radar-box is-clickable" role="button" tabindex="0" title="Open full role breakdown" data-pc-jump="roles">${pcRadarSvg(pl, pbp, skills)}</div>
-          ${pcRoleCardsHtml(sp, st, lb)}
+          ${pcRoleCardsHtml(sp, st, lb, pl, pbp, false)}
         </aside>
       </div>`;
 

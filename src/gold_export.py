@@ -40,6 +40,7 @@ CORE_JS_FILES: tuple[str, ...] = (
     "app_simple.js",
     "app_about.js",
     "app_pin.js",
+    "app_trends.js",
     "app_player_card.js",
     "app_match_modal.js",
     "app_router.js",
@@ -479,6 +480,13 @@ def export_site(
         inline_bundle["meta"] = inline_meta
         if changelog:
             inline_bundle["changelog"] = changelog
+        mmr_t14_i = bundle.get("_mmr_t14") or {}
+        pbp_t14_i = bundle.get("_pbp_t14") or {}
+        if mmr_t14_i or pbp_t14_i:
+            inline_bundle["role_trends"] = {
+                "m": {str(k): v for k, v in mmr_t14_i.items()},
+                "p": {str(k): v for k, v in pbp_t14_i.items()},
+            }
         site_literal = _escape_inline_json(inline_bundle)
         head_assets = f"<script>\n{_THEME_INIT_JS}\n</script>\n  <style>\n{css_text}\n  </style>"
         body_scripts = (
@@ -587,11 +595,15 @@ def export_site(
 
     mmr_hist: dict[int, dict[str, Any]] = bundle.get("_mmr_hist") or {}
     pbp_hist: dict[int, dict[str, Any]] = bundle.get("_pbp_hist") or {}
+    mmr_t14: dict[int, dict[str, Any]] = bundle.get("_mmr_t14") or {}
+    pbp_t14: dict[int, dict[str, Any]] = bundle.get("_pbp_t14") or {}
     p_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(player_buckets)]
     for pi in range(len(mmr_players)):
         entry: dict[str, Any] = {"tl": timelines[pi], "perf": perfs[pi]}
         if pi in mmr_hist:
             entry["hist"] = mmr_hist[pi]
+        if pi in mmr_t14:
+            entry["t14"] = mmr_t14[pi]
         p_buckets[pi % player_buckets][str(pi)] = entry
 
     m_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(match_buckets)]
@@ -621,9 +633,14 @@ def export_site(
             bucket_tasks.append((stage_players / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
         for k, b_obj in enumerate(m_buckets):
             bucket_tasks.append((stage_matches / f"b_{k:02d}.json", {"ver": data_ver, "items": b_obj}))
-        if pbp_hist:
-            pbp_hist_items = {str(pi): h for pi, h in pbp_hist.items()}
-            bucket_tasks.append((stage_players / "pbp.json", {"ver": data_ver, "items": pbp_hist_items}))
+        if pbp_hist or pbp_t14:
+            pbp_payload: dict[str, Any] = {
+                "ver": data_ver,
+                "items": {str(pi): h for pi, h in pbp_hist.items()},
+            }
+            if pbp_t14:
+                pbp_payload["t14"] = {str(pi): h for pi, h in pbp_t14.items()}
+            bucket_tasks.append((stage_players / "pbp.json", pbp_payload))
 
         stage_html = tmp_root / out_path.name
         text_tasks: list[tuple[pathlib.Path, str]] = [

@@ -142,7 +142,8 @@
   function ensurePbpHistory() {
     if (!IS_SPLIT_DATA) return Promise.resolve();
     if (_pbpHistLoaded) return Promise.resolve();
-    const hasMetaHist = SITE_DATA && SITE_DATA.meta && Number(SITE_DATA.meta.history_days || 0) > 0;
+    const meta = (SITE_DATA && SITE_DATA.meta) || {};
+    const hasMetaHist = Number(meta.history_days || 0) > 0 || !!meta.trend14_end;
     if (!hasMetaHist) { _pbpHistLoaded = true; return Promise.resolve(); }
     if (!_pbpHistPromise) {
       const qs = (typeof _dataQs === "function") ? _dataQs() : "";
@@ -151,6 +152,13 @@
         for (const [k, hist] of Object.entries(raw || {})) {
           const pi = Number(k);
           if (players[pi]) players[pi]._hist = hist;
+        }
+        const t14Map = bucket && bucket.t14 && typeof bucket.t14 === "object" ? bucket.t14 : null;
+        if (t14Map) {
+          for (const [k, t14] of Object.entries(t14Map)) {
+            const pi = Number(k);
+            if (players[pi]) players[pi]._t14 = t14;
+          }
         }
         _pbpHistLoaded = true;
       }).catch(() => {

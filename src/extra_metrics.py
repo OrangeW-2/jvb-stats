@@ -87,24 +87,30 @@ def compute_specialist_metrics(
     p_names: dict[str, str],
     packed=None,
     std_epas_flat: np.ndarray | None = None,
+    trends_out: dict[str, dict[str, list[int | float]]] | None = None,
 ) -> dict[str, Any]:
     """Compute OOF Serve Pressure (RB-SR-Eq + M2 Serve-RAPM) and Front-Row Blocking ratings."""
     if not rallies:
         return {"meta": {}, "servers": [], "blockers": []}
+    srv_t14 = {} if trends_out is not None else None
+    blk_t14 = {} if trends_out is not None else None
     servers, srv_meta = sm.compute_serve_metrics(
         rallies, sess_fold, mmr_key_to_idx, display_names,
-        vpm_map, p_rallies, p_names, packed=packed,
+        vpm_map, p_rallies, p_names, packed=packed, trends_out=srv_t14,
     )
     if packed is not None:
         blk_res = _compute_blockers_packed(
             rallies, packed, sess_fold, mmr_key_to_idx, display_names,
-            vpm_map, p_rallies, p_names, std_epas_flat,
+            vpm_map, p_rallies, p_names, std_epas_flat, trends_out=blk_t14,
         )
     else:
         blk_res = _compute_blockers_unpacked(
             rallies, sess_fold, oof_std_epas, mmr_key_to_idx, display_names,
-            vpm_map, p_rallies, p_names,
+            vpm_map, p_rallies, p_names, trends_out=blk_t14,
         )
+    if trends_out is not None:
+        trends_out["srv"] = srv_t14
+        trends_out["blk"] = blk_t14
     meta = {**srv_meta, **blk_res["meta"]}
     return {"meta": meta, "servers": servers, "blockers": blk_res["blockers"]}
 
@@ -118,8 +124,11 @@ def _compute_blockers_unpacked(
     vpm_map: dict[str, dict[str, Any]],
     p_rallies: Counter[str],
     p_names: dict[str, str],
+    trends_out: dict[str, list[int | float]] | None = None,
 ) -> dict[str, Any]:
     rec_cutoff = max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0
+    import role_trends as rt
+    t14_cut, _, _ = rt.window_bounds(rallies)
     n_folds = rm.N_FOLDS
     blk_events: list[tuple[int, int, str, bool, float, int, int, int]] = []
     blk_sum_f = [0.0] * n_folds
@@ -165,6 +174,8 @@ def _compute_blockers_unpacked(
         }
     )
     ev_blk: list[tuple[int, str, float]] = []
+    t14_r: dict[str, list[float]] = {}
+    t14_p: dict[str, list[float]] = {}
     for ri, fold, k, is_rec, val, is_stuff, is_inplay, is_err in blk_events:
         d = val - mu_blk_f[fold]
         ba = blk_acc[k]
@@ -177,7 +188,12 @@ def _compute_blockers_unpacked(
         if is_rec:
             ba["rec_d"] += d
             ba["rec_n"] += 1
+        if trends_out is not None:
+            sl = (t14_r if rallies[ri]["ts"] >= t14_cut else t14_p).setdefault(k, [0, 0.0, 0, 0])
+            sl[0] += 1; sl[1] += d; sl[2] += is_stuff; sl[3] += is_err
         ev_blk.append((ri, k, d))
+    if trends_out is not None:
+        trends_out.update(rt.pack_from_dict_pair(t14_r, t14_p, {1}))
 
     blk_items = _format_blocker_items(blk_acc, mmr_key_to_idx, display_names, vpm_map, p_blk_rallies, p_names)
     blk_sb = rm.split_half_corr(ev_blk, BLK_SB_MIN_EACH)
@@ -253,6 +269,7 @@ def _compute_blockers_packed(
     p_rallies: Counter[str],
     p_names: dict[str, str],
     std_epas_flat: np.ndarray | None,
+    trends_out: dict[str, list[int | float]] | None = None,
 ) -> dict[str, Any]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -296,6 +313,13 @@ def _compute_blockers_packed(
         brec_n = np.bincount(bpid[is_rec_b], minlength=n_pid).astype(np.float64)
         blk_sigma = round(float(np.std(db)) * 100.0, 2)
         blk_sb = _split_half_arrays(bpid, p.c_rally[idx_b], db, n_pid, BLK_SB_MIN_EACH)
+        if trends_out is not None:
+            import role_trends as rt
+            t14_cut, _, _ = rt.window_bounds(rallies, p)
+            trends_out.update(rt.pack_by_pid(
+                p.pid_keys, bpid, p.r_ts[p.c_rally[idx_b]] >= t14_cut,
+                (db,), (is_stuff, is_err_b),
+            ))
     else:
         bn = bstuff = binplay = berr = bsum_d = bsum_std = brec_d = brec_n = np.zeros(n_pid)
         blk_sigma = 30.0

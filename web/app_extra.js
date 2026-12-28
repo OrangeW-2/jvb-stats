@@ -72,6 +72,7 @@
           }
           pl._perf = perfMap;
           pl._hist = entry.hist || null;
+          pl._t14 = entry.t14 || null;
         }
         for (let pi = b; pi < mmrPlayers.length; pi += nBuckets) {
           if (mmrPlayers[pi].timeline === null) {
@@ -452,16 +453,16 @@
     if (!sp && !st && !lb && !sv && !bk) { el.classList.add("hidden"); return; }
     el.classList.remove("hidden");
 
-    const card = (lbl, obj, effFn, seVal, subTxt, tab, pickFn) => obj
-      ? { lbl, val: `${fmt(effFn(obj), 2, true)} ±${fmt(seVal, 1)}`, sub: subTxt, tab, idx: obj.idx, pickFn }
-      : { lbl, val: "-", sub: "Below sample min", tab: null };
+    const card = (lbl, roleKey, obj, effFn, seVal, subTxt, tab, pickFn) => obj
+      ? { lbl, roleKey, val: `${fmt(effFn(obj), 2, true)} ±${fmt(seVal, 1)}`, sub: subTxt, tab, idx: obj.idx, pickFn }
+      : { lbl, roleKey, val: "-", sub: "Below sample min", tab: null };
     const libSe = lb ? (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (lb.opp_n || lb.fc_n) + (rm.libero_opp_shrink || 550))) : 0;
     const cards = [
-      card("Spiker A-Eff", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmtPct(sp.true_hit, 1)}` : "", "spiker", i => { state.rKSel = i; }),
-      card("Setter S-Eff (Arch EB)", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
-      card("Libero L-Eff", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
-      card("Serve SP-Eff", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
-      ...(hasBlockers ? [card("Block Blk-Eff", bk, o => (100 * o.sum_d) / (o.n + BLK_EFF_SHRINK), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + BLK_EFF_SHRINK) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
+      card("Spiker A-Eff", "spiker", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmtPct(sp.true_hit, 1)}` : "", "spiker", i => { state.rKSel = i; }),
+      card("Setter S-Eff (Arch EB)", "setter", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
+      card("Libero L-Eff", "libero", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
+      card("Serve SP-Eff", "srv", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
+      ...(hasBlockers ? [card("Block Blk-Eff", "blk", bk, o => (100 * o.sum_d) / (o.n + BLK_EFF_SHRINK), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + BLK_EFF_SHRINK) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
     ];
     el.classList.toggle("ledger-5", hasBlockers);
     el.classList.toggle("ledger-4", !hasBlockers);
@@ -470,6 +471,7 @@
         <div class="muted">${esc(c.lbl)}</div>
         <div class="kpi-val tabnum">${esc(c.val)}</div>
         <div class="ledger-sub tabnum">${esc(c.sub)}</div>
+        ${c.tab && typeof t14DossierSubHtml === "function" ? t14DossierSubHtml(c.roleKey, pl) : ""}
       </div>`).join("");
     el.querySelectorAll("[data-doss]").forEach(node => {
       const c = cards[Number(node.dataset.doss)];

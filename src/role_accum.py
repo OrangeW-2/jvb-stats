@@ -125,9 +125,11 @@ def accumulate_main(
     rec_cutoff: float,
     check_invariants: bool,
     pid_hum: np.ndarray | None = None,
+    trend_cutoff: float | None = None,
 ):
     """Vectorized role accumulator loop equivalent to role_metrics main loop."""
     import role_metrics as rm
+    import role_trends as rt
 
     if pid_hum is None:
         pid_hum = rf.human_pid_mask(p)
@@ -154,6 +156,7 @@ def accumulate_main(
     v_pg_by_rally = [tables_by_fold[int(f)]["v_pg_map"] for f in r_fold]
     tabs = rf._build_tables(p, tables_by_fold)
     r_is_rec = p.r_ts >= rec_cutoff if p.n_r else np.zeros(0, dtype=bool)
+    r_is_r14 = p.r_ts >= trend_cutoff if (p.n_r and trend_cutoff is not None) else np.zeros(p.n_r, dtype=bool)
     r_block_ok = p.r_block_ok if p.n_r else np.zeros(0, dtype=bool)
 
     c_fold = r_fold[p.c_rally] if n_c else np.empty(0, dtype=np.int32)
@@ -231,7 +234,11 @@ def accumulate_main(
                 lib_sh_arr[:, off + 1] += _bc(pm, delta_l[mask])
                 lib_sh_arr[:, off + 2] += _bc(pm, std_l[mask])
                 lib_sh_arr[:, off + 3] += _bc(pm, is_sc[mask].astype(np.float64))
+        lib_fc_t14 = rt.pack_by_pid(
+            p.pid_keys, lp, r_is_r14[p.c_rally[idx_l]], (), (g_arr == pa.PG_ID["G3_insys_att"], is_err),
+        ) if trend_cutoff is not None else {}
     else:
+        lib_fc_t14 = {}
         lib_fc_n = np.zeros(n_pid)
         lib_sum_delta = np.zeros(n_pid)
         lib_g3 = np.zeros(n_pid)
@@ -300,6 +307,10 @@ def accumulate_main(
         set_tm_att = _bc(spid, next_att.astype(np.float64))
         set_tm_kill = _bc(spid, tm_kill.astype(np.float64))
         set_tm_err = _bc(spid, tm_err.astype(np.float64))
+        set_t14 = rt.pack_by_pid(
+            p.pid_keys, spid, r_is_r14[p.c_rally[idx_s]],
+            (delta_s,), (is_attable_s, is_sg_err_s, next_att, tm_kill, tm_err),
+        ) if trend_cutoff is not None else {}
         set_sum_d = float(delta_s.sum())
         set_sum_d2 = float(np.dot(delta_s, delta_s))
         set_n_d = int(idx_s.size)
@@ -350,6 +361,7 @@ def accumulate_main(
         set_tm_att = np.zeros(n_pid)
         set_tm_kill = np.zeros(n_pid)
         set_tm_err = np.zeros(n_pid)
+        set_t14 = {}
         set_sum_d = 0.0
         set_sum_d2 = 0.0
         set_n_d = 0
@@ -592,4 +604,5 @@ def accumulate_main(
         "p_spk_blk_epa": p_spk_blk_epa, "p_spk_blk_n": p_spk_blk_n,
         "p_spk_blk_rallies": p_spk_blk_rallies,
         "idx_s": idx_s, "idx_k": idx_k, "set_mod_res": set_mod_res,
+        "lib_fc_t14": lib_fc_t14, "set_t14": set_t14,
     }

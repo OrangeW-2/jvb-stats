@@ -226,12 +226,14 @@ def compute_libero_engine(
     packed=None,
     role_code=None,
     role_delta=None,
+    trend_cutoff: float | None = None,
 ) -> dict[str, Any]:
     """Run full 5-fold OOF OAA + Two-Way + Prior-Informed Def-RAPM Libero engine."""
+    import role_trends as rt
     if packed is not None:
         return libero_fast.compute_libero_engine_packed(
             packed, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
-            recent_cutoff, check_invariants, rally_role_deltas, role_code, role_delta,
+            recent_cutoff, check_invariants, rally_role_deltas, role_code, role_delta, trend_cutoff,
         )
     cover_digs: list[dict[str, Any]] = []
     sec_events: list[dict[str, Any]] = []
@@ -690,6 +692,8 @@ def compute_libero_engine(
 
     acc: dict[str, dict[str, Any]] = defaultdict(_new_acc)
     halves = [defaultdict(_new_acc), defaultdict(_new_acc)]
+    t14_bins = (defaultdict(rt.new_lib_opp_slot), defaultdict(rt.new_lib_opp_slot)) if trend_cutoff is not None else None
+    r_is_r14 = np.fromiter((float(r.get("ts") or 0) >= trend_cutoff for r in rallies), dtype=bool, count=len(rallies)) if trend_cutoff is not None else None
 
     def_list = sorted({k for dns in tr_def_ns for k in dns})
     set_list = sorted({k for dset in tr_def_set for k in dset})
@@ -751,8 +755,22 @@ def compute_libero_engine(
         b_dig_oaa = np.bincount(pair_bin[m_dig], weights=tot_d[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len)
         b_rec_n = np.bincount(pair_bin[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len, dtype=np.int64)
         b_rec_h1 = np.bincount(pair_bin[m_rec], weights=tot_d[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len)
+        if t14_bins is not None and r_is_r14 is not None:
+            t_bin = (p_di << 1) | r_is_r14[tr_r_idx[p_ti]].astype(np.int32)
+            t_opp = np.bincount(t_bin, minlength=b_len); t_oaa = np.bincount(t_bin, weights=tot_d, minlength=b_len)
+            t_sr_n = np.bincount(t_bin[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len, dtype=np.int64)
+            t_sr_d = np.bincount(t_bin[m_sr], weights=tot_d[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len)
+            t_dg_n = np.bincount(t_bin[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len, dtype=np.int64)
+            t_dg_d = np.bincount(t_bin[m_dig], weights=tot_d[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len)
         for di, k in enumerate(def_list):
             e_i, o_i = 2 * di, 2 * di + 1
+            if t14_bins is not None:
+                for slot_t, ti_b in ((t14_bins[1], e_i), (t14_bins[0], o_i)):
+                    if t_opp[ti_b]:
+                        st_o = slot_t[k]
+                        st_o["opp_n"] += int(t_opp[ti_b]); st_o["h1_sum"] += float(t_oaa[ti_b])
+                        st_o["sr_n"] += int(t_sr_n[ti_b]); st_o["sr_oaa"] += float(t_sr_d[ti_b])
+                        st_o["dig_n"] += int(t_dg_n[ti_b]); st_o["dig_oaa"] += float(t_dg_d[ti_b])
             for h_slot, hi in ((acc[k], None), (halves[0][k] if b_opp[e_i] else None, e_i), (halves[1][k] if b_opp[o_i] else None, o_i)):
                 if h_slot is None:
                     continue
@@ -794,6 +812,9 @@ def compute_libero_engine(
             if cd["is_rec"]:
                 a["rec_h1_sum"] += qc
                 a["rec_opp_n"] += 1
+        if t14_bins is not None and r_is_r14 is not None:
+            st_o = t14_bins[0 if r_is_r14[cd["r_idx"]] else 1][tk]
+            st_o["opp_n"] += 1; st_o["h1_sum"] += qc; st_o["dig_n"] += 1; st_o["dig_oaa"] += qc
 
     for si, se in enumerate(sec_events):
         k = se["key"]
@@ -808,6 +829,8 @@ def compute_libero_engine(
                 a["sec_pure_sum"] += sd
                 if se["is_rec"]:
                     a["rec_h1_sum"] += sd
+        if se["is_pure_non_spk"] and t14_bins is not None and r_is_r14 is not None:
+            t14_bins[0 if r_is_r14[se["r_idx"]] else 1][k]["h1_sum"] += sd
 
     # Compute H1 (individual two-way OAA prior), H2 (Prior-Informed Def-RAPM), and H4 blend
     def _build_h1_map(src: dict[str, dict[str, Any]], shrink: float) -> dict[str, float]:
@@ -922,6 +945,7 @@ def compute_libero_engine(
     return {
         "players": players,
         "threat_p": threat_p_map,
+        "t14": rt.pack_libero_opp_from_bins(list(players.keys()), t14_bins[0], t14_bins[1]) if t14_bins is not None else {},
         "meta": {
             "libero_threats_n": n_threats,
             "libero_oaa_scale": OAA_SCALE_DEFAULT,

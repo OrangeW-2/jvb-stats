@@ -143,8 +143,10 @@ def compute_libero_engine_packed(
     rally_role_deltas: dict,
     role_code=None,
     role_delta=None,
+    trend_cutoff: float | None = None,
 ):
     import libero_metrics as lm
+    import role_trends as rt
 
     pid_hum, n_pid, n_c, n_r, n_k, kind_to_id = rf.human_pid_mask(p), p.n_pid, p.n_c, p.n_r, len(p.kinds), p.kind_to_id
     serve_id, block_id, set_id, bump_id = (kind_to_id.get(k, -1) for k in ("serve", "block", "set", "bump"))
@@ -173,6 +175,7 @@ def compute_libero_engine_packed(
     c_fold = r_fold[p.c_rally] if n_c else np.zeros(0, dtype=np.int32)
     c_sess = p.r_sess[p.c_rally] if n_c else np.zeros(0, dtype=np.int32)
     r_is_rec = p.r_ts >= recent_cutoff if n_r else np.zeros(0, dtype=bool)
+    r_is_r14 = p.r_ts >= trend_cutoff if (n_r and trend_cutoff is not None) else np.zeros(n_r, dtype=bool)
     r_5v5 = p.r_is_5v5 if n_r else np.zeros(0, dtype=bool)
     r_mode = np.where(r_5v5, 5, 4) if n_r else np.zeros(0, dtype=np.int32)
     c_hum = (p.c_pid >= 0) & pid_hum[np.clip(p.c_pid, 0, max(n_pid - 1, 0))] if n_c else np.zeros(0, dtype=bool)
@@ -540,6 +543,7 @@ def compute_libero_engine_packed(
         }
     acc = defaultdict(_new_acc)
     halves = [defaultdict(_new_acc), defaultdict(_new_acc)]
+    t14_bins = (defaultdict(rt.new_lib_opp_slot), defaultdict(rt.new_lib_opp_slot)) if trend_cutoff is not None else None
     # defender/setter/opponent sets from threat slots
     if n_threats:
         max_m = def_pad.shape[1]
@@ -627,8 +631,23 @@ def compute_libero_engine_packed(
         b_dig_oaa = np.bincount(pair_bin[m_dig], weights=tot_d[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len)
         b_rec_n = np.bincount(pair_bin[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len, dtype=np.int64)
         b_rec_h1 = np.bincount(pair_bin[m_rec], weights=tot_d[m_rec], minlength=b_len) if m_rec.any() else np.zeros(b_len)
+        if t14_bins is not None:
+            t_bin = (p_di << 1) | r_is_r14[tr_r[p_ti]].astype(np.int32)
+            t_opp = np.bincount(t_bin, minlength=b_len)
+            t_oaa = np.bincount(t_bin, weights=tot_d, minlength=b_len)
+            t_sr_n = np.bincount(t_bin[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len, dtype=np.int64)
+            t_sr_d = np.bincount(t_bin[m_sr], weights=tot_d[m_sr], minlength=b_len) if m_sr.any() else np.zeros(b_len)
+            t_dg_n = np.bincount(t_bin[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len, dtype=np.int64)
+            t_dg_d = np.bincount(t_bin[m_dig], weights=tot_d[m_dig], minlength=b_len) if m_dig.any() else np.zeros(b_len)
         for di, pid in enumerate(def_list):
             k, e_i, o_i = p.pid_keys[int(pid)], 2 * di, 2 * di + 1
+            if t14_bins is not None:
+                for slot_t, ti_b in ((t14_bins[1], e_i), (t14_bins[0], o_i)):
+                    if t_opp[ti_b]:
+                        st_o = slot_t[k]
+                        st_o["opp_n"] += int(t_opp[ti_b]); st_o["h1_sum"] += float(t_oaa[ti_b])
+                        st_o["sr_n"] += int(t_sr_n[ti_b]); st_o["sr_oaa"] += float(t_sr_d[ti_b])
+                        st_o["dig_n"] += int(t_dg_n[ti_b]); st_o["dig_oaa"] += float(t_dg_d[ti_b])
             for h_slot, idxs in ((acc[k], (e_i, o_i)), (halves[0][k] if b_opp[e_i] else None, (e_i,)), (halves[1][k] if b_opp[o_i] else None, (o_i,))):
                 if h_slot is None:
                     continue
@@ -658,6 +677,16 @@ def compute_libero_engine_packed(
                 ooaa = np.bincount(sp, weights=sq, minlength=n_pid)
                 orec_n = np.bincount(sp[srec], minlength=n_pid)
                 orec_h = np.bincount(sp[srec], weights=sq[srec], minlength=n_pid)
+                if sel_m is None and t14_bins is not None:
+                    cr14 = r_is_r14[cd_r[cv_mask]]
+                    for t_idx, cm_t in ((0, cr14), (1, ~cr14)):
+                        if cm_t.any():
+                            cn_t = np.bincount(sp[cm_t], minlength=n_pid)
+                            cq_t = np.bincount(sp[cm_t], weights=sq[cm_t], minlength=n_pid)
+                            for pid in np.flatnonzero(cn_t):
+                                st_o = t14_bins[t_idx][p.pid_keys[int(pid)]]
+                                st_o["opp_n"] += int(cn_t[pid]); st_o["h1_sum"] += float(cq_t[pid])
+                                st_o["dig_n"] += int(cn_t[pid]); st_o["dig_oaa"] += float(cq_t[pid])
                 for pid in np.flatnonzero(on_n):
                     k = p.pid_keys[int(pid)]
                     a = target[k]
@@ -685,6 +714,13 @@ def compute_libero_engine_packed(
             atk_sum = np.bincount(pid_v, weights=atk_v, minlength=n_pid)
             pure_sum = np.bincount(pid_v[pure_v], weights=dv[pure_v], minlength=n_pid)
             rec_sum = np.bincount(pid_v[pure_v & rec_v], weights=dv[pure_v & rec_v], minlength=n_pid)
+            if sel_m is None and t14_bins is not None:
+                sr14 = r_is_r14[sec_r]
+                for t_idx, sm_t in ((0, pure_v & sr14), (1, pure_v & ~sr14)):
+                    if sm_t.any():
+                        ps_t = np.bincount(pid_v[sm_t], weights=dv[sm_t], minlength=n_pid)
+                        for pid in np.flatnonzero(ps_t):
+                            t14_bins[t_idx][p.pid_keys[int(pid)]]["h1_sum"] += float(ps_t[pid])
             for pid in np.flatnonzero(n_n):
                 k = p.pid_keys[int(pid)]
                 a = target[k]
@@ -894,6 +930,7 @@ def compute_libero_engine_packed(
     return {
         "players": players,
         "threat_p": threat_p_map,
+        "t14": rt.pack_libero_opp_from_bins(list(players.keys()), t14_bins[0], t14_bins[1]) if t14_bins is not None else {},
         "meta": {
             "libero_threats_n": n_threats,
             "libero_oaa_scale": lm.OAA_SCALE_DEFAULT,

@@ -638,6 +638,7 @@ def build_site(
         t_rk_done = time.perf_counter()
 
         spec_res, match_grades = None, {}
+        spec_trends: dict = {}
         t_grades_done = t_rk_done
         if has_pbp and role_ctx:
             def _timed_spec():
@@ -646,7 +647,7 @@ def build_site(
                     rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
                     role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
                     {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
-                    packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
+                    packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"), trends_out=spec_trends,
                 )
                 bg_cpu["spec"] = time.perf_counter() - ts0
                 return out
@@ -681,6 +682,32 @@ def build_site(
         hist_meta: dict = {"history_days": 0, "history_has_prev": False, "history_windows": []}
         if _hist_fut is not None:
             mmr_hist, pbp_only_hist, hist_meta = _hist_fut.result()
+        mmr_t14: dict[int, dict] = {}
+        pbp_only_t14: dict[int, dict] = {}
+        trend14_meta: dict = {"trend14_start": "", "trend14_end": ""}
+        if has_pbp and role_ctx and roles_res:
+            import role_trends as rt
+            pk_by_mmr = {i: r["key"] for i, r in enumerate(mmr_objs)}
+            pk_by_name_id = {(r["name"], r["sid4"]): r["key"] for r in pbp_res["pbp_rows"]}
+            def _allowed(rows: list[list]) -> set[str]:
+                out_s: set[str] = set()
+                for row in rows:
+                    mi = row[2]
+                    if isinstance(mi, int) and mi in pk_by_mmr:
+                        out_s.add(pk_by_mmr[mi])
+                    elif (row[0], row[1]) in pk_by_name_id:
+                        out_s.add(pk_by_name_id[(row[0], row[1])])
+                return out_s
+            allowed_roles = {
+                "spk": _allowed(roles_res["spikers"]),
+                "set": _allowed(roles_res["setters"]),
+                "lib": _allowed(roles_res["liberos"]),
+                "srv": _allowed((spec_res or {}).get("servers") or []),
+                "blk": _allowed((spec_res or {}).get("blockers") or []),
+            }
+            all_t14 = {**(role_ctx.get("role_trends") or {}), **spec_trends}
+            mmr_t14, pbp_only_t14 = rt.split_for_export(all_t14, allowed_roles, mmr_key_to_idx, pbp_res["pbp_rows"])
+            trend14_meta = {"trend14_start": role_ctx.get("trend14_start", ""), "trend14_end": role_ctx.get("trend14_end", "")}
         recent_uploads = _uploads_fut.result()
         t_roles = time.perf_counter()
 
@@ -698,7 +725,7 @@ def build_site(
                 "box_matches": len(box_matches), "k_epa": pbp_res["k_epa"], "default_w_epa": pbp_res["w_epa"], "default_m": 200.0,
                 "repl_vpm": pbp_res["repl_vpm"], "bo3_slope": BO3_21_SLOPE, "bo3_rallies": BO3_21_RALLIES,
                 "bpm_r2": box_res["bpm_r2"], "recent_uploads": recent_uploads,
-                **hist_meta,
+                **hist_meta, **trend14_meta,
             },
             "mmr_players": mmr_players, "ranked_mmr_players": ranked_mmr_players,
             "matches": compact_matches, "pbp_players": pbp_players, "ranked_pbp_players": ranked_pbp_players,
@@ -707,6 +734,7 @@ def build_site(
             "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
             "supporters": supporters,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
+            "_mmr_t14": mmr_t14, "_pbp_t14": pbp_only_t14,
         }
 
         check_finite(bundle)

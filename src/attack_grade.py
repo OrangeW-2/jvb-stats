@@ -735,6 +735,8 @@ def apply_spiker_upgrade(
     packed=None,
     idx_k_packed: np.ndarray | None = None,
     role_delta: np.ndarray | None = None,
+    trend_cutoff: float | None = None,
+    trends_out: dict[str, list[int | float]] | None = None,
 ) -> tuple[dict[str, list[Any]], float, float, int]:
     """Overwrite spiker accumulators, split-half buffers, and match deltas with V_att_neut residuals."""
     for ska in spk_acc.values():
@@ -777,10 +779,18 @@ def apply_spiker_upgrade(
             spk_sh[k] = [int(row[0]), float(row[1]), float(row[2]), int(row[3]), float(row[4]), float(row[5])]
         if role_delta is not None:
             role_delta[ev_ci] = r_oa
+        if trends_out is not None and trend_cutoff is not None:
+            import role_trends as rt
+            trends_out.update(rt.pack_by_pid(
+                packed.pid_keys, ev_pid, packed.r_ts[ev_ri] >= trend_cutoff,
+                (r_oa,), (tk_k, ae_k),
+            ))
         return spk_sh, float(r_oa.sum()), float(np.dot(r_oa, r_oa)), spk_n_d
 
     spk_delta_map = spk_up["delta_by_rc"]
     spk_sh = {}
+    t14_r: dict[str, list[float]] = {}
+    t14_p: dict[str, list[float]] = {}
     spk_sum_d = spk_sum_d2 = 0.0
     ev_keys = spk_up["ev_keys"]
     ev_ri_l = spk_up["ev_ri"].tolist()
@@ -814,8 +824,14 @@ def apply_spiker_upgrade(
             or (rem_j == 1 and cs_j[ci_rel + 1]["side"] != sd_j and cs_j[ci_rel + 1]["kind"] == "block" and sd_j != w_j)
         )
         sph[b3 + 2] += float(tk_j - ae_j)
+        if trends_out is not None and trend_cutoff is not None:
+            slot = (t14_r if rallies[ri_j]["ts"] >= trend_cutoff else t14_p).setdefault(k, [0, 0.0, 0, 0])
+            slot[0] += 1; slot[1] += d_j; slot[2] += tk_j; slot[3] += ae_j
         if packed is None:
             rally_role_deltas[(ri_j, ci_rel)] = ("spk", d_j)
+    if trends_out is not None and trend_cutoff is not None:
+        import role_trends as rt
+        trends_out.update(rt.pack_from_dict_pair(t14_r, t14_p, {1}))
     if packed is not None and role_delta is not None and idx_k_packed is not None and idx_k_packed.size:
         c_ra, c_po = packed.c_rally, packed.c_pos
         role_delta[idx_k_packed] = np.array(
