@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-28 — Higher Spiker Minimums
+
+- **Spiker leaderboard needs more games now:** You now need at least 200 attacks and 750 rallies (up from 50 attacks and 250 rallies) to appear on the main Spiker leaderboard. Short hot streaks stop jumping near the top of `A-Eff` (attack impact per 100 swings), `TrueHit%` (kills minus hitting errors per swing), and `Kill%` (how often a swing scores outright).
+- **Smaller samples are still viewable:** Players below the new minimum are not deleted. Turn on **Include <750R** on Spiker to see them.
+
 ## 2026-12-28 — Better First-Time Guide & Tour
 
 - **Guided tour across every Simple tab:** The welcome tour now walks through Home, Player Card, Role Leaders, Head-to-Head, and the top-bar tools instead of stopping on the Home page. Pick yourself right inside the tour to preview your own card, try out **Matches**, **Roles**, and **Duos** live, and pin your profile with one click.

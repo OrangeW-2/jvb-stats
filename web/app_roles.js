@@ -413,7 +413,7 @@
       byArch[0] ? { lbl: `Top A-Arch (K=${rm.spk_arch_k || 5})`, val: byArch[0].name, sub: `${fmt(byArch[0].a_arch, 2, true)} (${byArch[0].att} att)`, tip: "Archetype-EB predictive attack rating: 50% standardized A-Eff delta + 50% TrueHit event value, shrunk toward the player's pre-event style archetype", pickIdx: byArch[0].idx } : { lbl: "Top A-Arch", val: "-", sub: "" },
       byAvpm[0] ? { lbl: "Top volume attack (A-VPM)", val: byAvpm[0].name, sub: `${fmt(byAvpm[0].a_vpm, 2, true)} (${fmt(byAvpm[0].att_per_r, 2)}/R)`, tip: "Highest cumulative attack impact per 100 rallies", pickIdx: byAvpm[0].idx } : { lbl: "Top A-VPM", val: "-", sub: "" },
       byHit[0] ? { lbl: "Top TrueHit%", val: byHit[0].name, sub: `${fmtPct(byHit[0].true_hit, 1)} (${fmt(byHit[0].kill_pct, 1)}% kill)`, tip: "Highest (True Kills - Direct Attack Errors) / Attempts", pickIdx: byHit[0].idx } : { lbl: "Top TrueHit%", val: "-", sub: "" },
-      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=100 Spiker rallies and >=20 attacks" }
+      { lbl: "Qualified spikers", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R) · ${rm.spiker_events_human.toLocaleString()} att`, tip: "Qualified players with >=750 Spiker rallies and >=200 attacks" }
     ], idx => { state.rKSel = idx; renderSpikerTab(); });
 
     renderRoleLegend("r-spiker-legend", "Primary spiker (>=50%R)", "Secondary / spot", state.rKUnqual, state.rKDimLow);

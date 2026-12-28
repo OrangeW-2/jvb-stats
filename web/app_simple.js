@@ -27,7 +27,7 @@
       label: "Spiker", short: "SPK", advTab: "spiker", color: "var(--role-spiker)", ink: "var(--role-spiker)", src: roleSpikers,
       eff: r => (100 * r.sum_epa) / (r.att + 40),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Spikers (min 250 rallies, 50 swings) ranked by scoring impact per 100 swings.",
+      desc: "Qualified Spikers (min 750 rallies, 200 swings) ranked by scoring impact per 100 swings.",
       primaryStat: r => `${fmt(r.kill_pct, 1)}% kills`,
       detail: r => `${r.att.toLocaleString()} swings · ${fmt(r.att_share, 1)}% of their touches · ${fmt(r.err_pct, 1)}% errors`,
       tip: "How well this player scores on spikes and tips.",
