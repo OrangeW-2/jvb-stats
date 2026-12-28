@@ -62,7 +62,7 @@ def extract_serve_snap_tuple(
     t0, t1 = float(t0_raw), float(t1_raw)
     s0 = _snap_at(snaps, ts_list, t0)
     s1 = _snap_at(snaps, ts_list, t1)
-    if s0 is None or s1 is None or len(s0) < 10 or len(s1) < 10:
+    if s0 is None or s1 is None or len(s0) < 10 or len(s1) < 10 or s0[4] is None:
         return None
     b0z = float(s0[4])
     if abs(b0z) < MIN_SERVE_BZ_ABS:
