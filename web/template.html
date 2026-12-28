@@ -516,9 +516,9 @@
             <h3>Setter explorer (dot size = set actions)</h3>
             <div class="row" style="gap:12px;">
               <label class="switch"><input id="r-s-primary-only" type="checkbox" /><span>Primary (&ge;50%R)</span></label>
-              <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;250R</span></label>
+              <label class="switch"><input id="r-s-show-unqual" type="checkbox" /><span>Include &lt;600R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-s-err-bars" type="checkbox" checked /><span>Error bars</span></label>
-              <label class="switch" title="Grey out low-confidence players (&lt;100 actions or &lt;250 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;300 actions or &lt;600 rallies)"><input id="r-s-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <input id="r-s-search" type="text" placeholder="Filter player..." aria-label="Filter setters" style="width:140px;" />
             </div>
           </div>
@@ -534,7 +534,7 @@
       <div class="panel">
         <div class="between">
           <h3>Setter leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 35 actions (&ge; 100 actions &amp; &ge; 250 rallies qualified) across designated setter sessions (&ge;40% of team sets in a session). Primary setter &ge; 50% of rallies.</span>
+          <span class="muted">Eligibility: &ge; 35 actions (&ge; 300 actions &amp; &ge; 600 rallies qualified) across designated setter sessions (&ge;40% of team sets in a session). Primary setter &ge; 50% of rallies.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">
@@ -585,9 +585,9 @@
                 <input id="r-l-m-slider" type="range" min="100" max="1000" step="50" value="550" />
               </label>
               <label class="switch" title="Primary libero: >=35% non-spiker rallies or FC >= 1.3x attacks"><input id="r-l-primary-only" type="checkbox" /><span>Primary liberos</span></label>
-              <label class="switch"><input id="r-l-show-unqual" type="checkbox" /><span>Include &lt;300R</span></label>
+              <label class="switch"><input id="r-l-show-unqual" type="checkbox" /><span>Include &lt;750R</span></label>
               <label class="switch" title="Show +/-1 SE Bayesian error bars"><input id="r-l-err-bars" type="checkbox" checked /><span>Error bars</span></label>
-              <label class="switch" title="Grey out low-confidence players (&lt;100 first contacts or &lt;300 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
+              <label class="switch" title="Grey out low-confidence players (&lt;200 first contacts or &lt;750 rallies)"><input id="r-l-dim-low" type="checkbox" /><span>Dim low-conf</span></label>
               <label class="switch" title="Show last 7 days form"><input id="r-l-recent" type="checkbox" /><span>Last 7d</span></label>
               <input id="r-l-search" type="text" placeholder="Filter player..." aria-label="Filter liberos" style="width:140px;" />
             </div>
@@ -604,7 +604,7 @@
       <div class="panel">
         <div class="between">
           <h3>Libero and first-contact leaderboard</h3>
-          <span class="muted">Eligibility: &ge; 40 first contacts (&ge; 75 FC &amp; &ge; 300 rallies qualified) in non-setter sessions. 2nd%T = share of own touches taken as the team&rsquo;s second contact.</span>
+          <span class="muted">Eligibility: &ge; 40 first contacts (&ge; 200 FC &amp; &ge; 750 rallies qualified) in non-setter sessions. 2nd%T = share of own touches taken as the team&rsquo;s second contact.</span>
         </div>
         <div class="tbl-wrap">
           <table class="tabnum">

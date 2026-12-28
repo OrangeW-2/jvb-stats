@@ -528,7 +528,7 @@
       byEff[0] ? { lbl: "Top Setter (S-Eff, Contact EB)", val: byEff[0].name, sub: `${fmt(byEff[0].s_eff, 2, true)} (${byEff[0].act} acts / ${byEff[0].dumps} 2T)`, tip: "Top qualified setter by threat-adjusted empirical-Bayes delivery efficiency", pickIdx: byEff[0].idx } : { lbl: "Top S-Eff", val: "-", sub: "" },
       bySvpm[0] ? { lbl: "Top Setter (S-VPM)", val: bySvpm[0].name, sub: `${fmt(bySvpm[0].s_vpm, 2, true)} (${fmt(bySvpm[0].sets_per_r, 2)}/R)`, tip: "Top qualified setter by cumulative setting value per 100 rallies", pickIdx: bySvpm[0].idx } : { lbl: "Top S-VPM", val: "-", sub: "" },
       byAtt[0] ? { lbl: "Top attackable %", val: byAtt[0].name, sub: `${fmt(byAtt[0].att_pct, 1)}% (${fmt(byAtt[0].err_pct, 1)}% err)`, tip: "Highest share of 2nd-touch actions creating a 3rd-touch attack or active 2nd-touch attack", pickIdx: byAtt[0].idx } : { lbl: "Top Att%", val: "-", sub: "" },
-      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=250R and >=100 2nd-touch actions across designated setter sessions)" }
+      { lbl: "Qualified setters", val: `${qList.length} players`, sub: `${primCnt} primary (>=50%R)`, tip: "Qualified setters (>=600R and >=300 2nd-touch actions across designated setter sessions)" }
     ], idx => { state.rSSel = idx; renderSetterTab(); });
 
     renderRoleLegend("r-setter-legend", "Primary setter (>=50%R)", "Secondary / spot", state.rSUnqual, state.rSDimLow);
@@ -667,7 +667,7 @@
       bySr[0] ? { lbl: "Top serve-receive (SR-OAA)", val: bySr[0].name, sub: `${fmt(bySr[0].sr_eff, 2, true)} (${bySr[0].sr_n} SR)`, tip: "Top serve-receive Outs Above Average (reach + pass quality)", pickIdx: bySr[0].idx } : { lbl: "Top SR-OAA", val: "-", sub: "" },
       byDig[0] ? { lbl: "Top floor dig (Dig-OAA)", val: byDig[0].name, sub: `${fmt(byDig[0].dig_eff, 2, true)} (${byDig[0].dig_n} digs)`, tip: "Top floor-dig Outs Above Average off attacks, tips, dumps, and block covers", pickIdx: byDig[0].idx } : { lbl: "Top Dig-OAA", val: "-", sub: "" },
       byCov[0] ? { lbl: "Top coverage (Cov-OAA)", val: byCov[0].name, sub: `${fmt(byCov[0].cov_oaa, 2, true)} (${byCov[0].opp_n} opp)`, tip: "Top Saves Above Expected from preventing untouched kills and aces", pickIdx: byCov[0].idx } : { lbl: "Top Cov-OAA", val: "-", sub: "" },
-      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary liberos`, tip: "Qualified players with >=100 non-setter rallies and >=40 first contacts" }
+      { lbl: "Qualified liberos", val: `${qList.length} players`, sub: `${primCnt} primary liberos`, tip: "Qualified players with >=750 non-setter rallies and >=200 first contacts" }
     ], idx => { state.rLSel = idx; renderLiberoTab(); });
 
     renderRoleLegend("r-libero-legend", "Primary libero", "Two-way / hybrid", state.rLUnqual, state.rLDimLow);

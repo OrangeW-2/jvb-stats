@@ -1,5 +1,11 @@
 # What's New
 
+## 2026-12-28 — Higher Setter & Libero Minimums
+
+- **Setter leaderboard needs more games now:** You now need at least 300 setting actions and 600 rallies (up from 100 actions and 250 rallies) to appear on the main Setter leaderboard and Top 3 podium. Short hot streaks stop jumping into the top 10 of `S-Eff` (overall setting impact per 100 sets) or `Ast%` (how often a set leads straight to a point).
+- **Libero leaderboard needs more games now:** You now need at least 200 first-contact passes and 750 rallies (up from 75 passes and 300 rallies) to appear on the main Libero leaderboard. That cleans up the bottom of the list and keeps short lucky stretches off the top of `SR-OAA` (serve passing) and `Dig-OAA` (digging spikes and tips).
+- **Smaller samples are still viewable:** Players below the new minimums are not deleted. Turn on **Include <600R** on Setter or **Include <750R** on Libero to view them.
+
 ## 2026-12-27 — More Complete Match Recaps
 
 - **Rematch recaps no longer overwrite each other:** When a lobby plays back-to-back Rematch games, every game now keeps its own play-by-play Match Recap instead of only one game in the series getting a player breakdown.
