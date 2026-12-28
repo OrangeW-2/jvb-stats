@@ -27,18 +27,30 @@
       return "";
     }
 
+    function renderImg(src, alt, isLatest) {
+      const imgSrc = safeImgSrc(src);
+      if (!imgSrc) return "";
+      return `<img src="${esc(imgSrc)}" alt="${esc(alt)}" loading="${isLatest ? "eager" : "lazy"}" decoding="async" style="width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--line);" />`;
+    }
+
     function renderEntry(entry, isLatest) {
-      const imgSrc = safeImgSrc(entry.image);
-      const imgHtml = imgSrc
-        ? `<img src="${esc(imgSrc)}" alt="${esc(entry.image_alt || entry.title)}" loading="${isLatest ? "eager" : "lazy"}" decoding="async" style="width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--line);" />`
-        : "";
-      const listHtml = (entry.items || [])
-        .map(item => `<li>${fmtInline(item)}</li>`)
-        .join("");
+      let inner = "";
+      if (Array.isArray(entry.blocks) && entry.blocks.length) {
+        inner = entry.blocks.map(b => {
+          if (b.type === "image") return renderImg(b.src, b.alt || entry.title, isLatest);
+          if (b.type === "list" && Array.isArray(b.items) && b.items.length) {
+            return `<ul class="about-list" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${b.items.map(item => `<li>${fmtInline(item)}</li>`).join("")}</ul>`;
+          }
+          return "";
+        }).join("");
+      } else {
+        const imgHtml = renderImg(entry.image, entry.image_alt || entry.title, isLatest);
+        const listHtml = (entry.items || []).map(item => `<li>${fmtInline(item)}</li>`).join("");
+        inner = `${imgHtml}${listHtml ? `<ul class="about-list" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${listHtml}</ul>` : ""}`;
+      }
       const head = isLatest
         ? `<div class="between" style="gap:10px;align-items:baseline;flex-wrap:wrap;"><h3 style="margin:0;">${esc(entry.title)}</h3><span class="muted tabnum">${esc(entry.date)}</span></div>`
         : `<summary style="cursor:pointer;font-weight:700;padding:4px 0;">${esc(entry.date)} &mdash; ${esc(entry.title)}</summary>`;
-      const inner = `${imgHtml}${listHtml ? `<ul class="about-list" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${listHtml}</ul>` : ""}`;
       if (isLatest) {
         return `<div style="display:flex;flex-direction:column;gap:12px;">${head}${inner}</div>`;
       }

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 202" role="img" aria-label="Example of how Last 14d role trends compare your recent games against your earlier games">
+  <rect x="1" y="1" width="718" height="200" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">Last 14d Role Trends (example card)</text>
+  <text x="28" y="56" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#526277">Open any player&#8217;s Player Card &#8594; Roles tab to track recent form</text>
+
+  <!-- Timeline -->
+  <rect x="28" y="76" width="232" height="32" rx="10" fill="#e2e8f0"/>
+  <text x="144" y="96" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#475569">Your earlier games</text>
+
+  <path d="M268 92 L292 92 M285 85 L293 92 L285 99" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <rect x="302" y="76" width="166" height="32" rx="10" fill="#2563eb"/>
+  <text x="385" y="96" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#ffffff">Last 14 days</text>
+
+  <rect x="486" y="76" width="206" height="32" rx="10" fill="#dcfce7" stroke="#86efac"/>
+  <text x="589" y="96" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#166534">&#9650; +2.1 vs earlier</text>
+
+  <!-- Sample stat chips -->
+  <rect x="28" y="124" width="212" height="50" rx="12" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="44" y="144" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#64748b">Spiker Kill % (example)</text>
+  <text x="44" y="164" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#111827">24.0% &#8594; 27.2%</text>
+  <text x="224" y="164" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#15803d">+3.2</text>
+
+  <rect x="254" y="124" width="212" height="50" rx="12" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="270" y="144" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#64748b">Error % (example)</text>
+  <text x="270" y="164" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#111827">11.4% &#8594; 9.1%</text>
+  <text x="450" y="164" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#15803d">-2.3</text>
+
+  <rect x="480" y="124" width="212" height="50" rx="12" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="496" y="144" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#64748b">When arrows show</text>
+  <text x="496" y="164" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#334155">Only with enough plays</text>
+</svg>

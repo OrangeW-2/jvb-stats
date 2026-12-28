@@ -60,6 +60,15 @@ RANK_BADGE_ASSETS: tuple[str, ...] = (
     "ranks/national.svg",
 )
 
+CHANGELOG_ASSETS: tuple[str, ...] = (
+    "CHANGELOG.md",
+    "changelog-demo.webp",
+    "changelog-2026-12-28-serve.svg",
+    "changelog-2026-12-28-minimums.svg",
+    "changelog-2026-12-28-trends.svg",
+    "changelog-2026-12-28-epa-breakdown.svg",
+)
+
 STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "favicon.svg",
     "og-image.png",
@@ -67,8 +76,7 @@ STATIC_ROOT_ASSETS: tuple[str, ...] = (
     "robots.txt",
     "sitemap.xml",
     "manifest.webmanifest",
-    "CHANGELOG.md",
-    "changelog-demo.webp",
+    *CHANGELOG_ASSETS,
     *RANK_BADGE_ASSETS,
 )
 
@@ -371,7 +379,7 @@ def _write_text_bytes(path: pathlib.Path, text: str) -> int:
 
 
 def _parse_changelog_md(text: str) -> list[dict[str, Any]]:
-    """Parse CHANGELOG.md entries ('## YYYY-MM-DD — Title', optional image & bullet items)."""
+    """Parse CHANGELOG.md entries ('## YYYY-MM-DD — Title', inline images & bullet items)."""
     entries: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     heading_re = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})(?:\s+[—–-]\s+(.+))?\s*$")
@@ -392,18 +400,28 @@ def _parse_changelog_md(text: str) -> list[dict[str, Any]]:
                 "image": "",
                 "image_alt": "",
                 "items": [],
+                "blocks": [],
             }
             entries.append(cur)
             continue
         if cur is None:
             continue
         mi = image_re.match(line)
-        if mi and not cur["image"]:
-            cur["image_alt"] = mi.group(1).strip()
-            cur["image"] = mi.group(2).strip()
+        if mi:
+            alt = mi.group(1).strip()
+            src = mi.group(2).strip()
+            if not cur["image"]:
+                cur["image_alt"] = alt
+                cur["image"] = src
+            cur["blocks"].append({"type": "image", "src": src, "alt": alt})
             continue
         if line.startswith("- ") or line.startswith("* "):
-            cur["items"].append(line[2:].strip())
+            item = line[2:].strip()
+            cur["items"].append(item)
+            if cur["blocks"] and cur["blocks"][-1]["type"] == "list":
+                cur["blocks"][-1]["items"].append(item)
+            else:
+                cur["blocks"].append({"type": "list", "items": [item]})
     return entries
 
 
@@ -472,7 +490,7 @@ def export_site(
         js_modules_text = _concat_web_files(web_dir, JS_FILES)
         if favicon_path is not None:
             _copy_if_distinct(favicon_path, out_dir / "favicon.svg")
-        for asset in ("CHANGELOG.md", "changelog-demo.webp", *RANK_BADGE_ASSETS):
+        for asset in (*CHANGELOG_ASSETS, *RANK_BADGE_ASSETS):
             _copy_if_distinct(root_dir / asset, out_dir / asset)
         inline_bundle = {k: v for k, v in bundle.items() if not k.startswith("_")}
         inline_meta = dict(bundle["meta"])

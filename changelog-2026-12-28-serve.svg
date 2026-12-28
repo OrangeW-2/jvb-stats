@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 318" role="img" aria-label="Serve rating changes: aces drop in tougher lobbies while disruption now balances aces and faults">
+  <rect x="1" y="1" width="718" height="316" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">Serving now counts disruption alongside aces</text>
+  <text x="28" y="56" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#526277">From 288,656 tracked serves across all lobbies</text>
+
+  <!-- Left panel: Aces drop in tougher lobbies -->
+  <rect x="28" y="74" width="320" height="156" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="46" y="99" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800" fill="#111827">Aces drop almost 3x in top lobbies</text>
+
+  <!-- Bar 1: Lower lobbies 23.1% -->
+  <text x="46" y="131" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">Lower lobbies</text>
+  <rect x="148" y="117" width="142" height="20" rx="6" fill="#2563eb"/>
+  <text x="298" y="131" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e3a8a">23.1%</text>
+
+  <!-- Bar 2: Mid lobbies 12.0% -->
+  <text x="46" y="165" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">Mid lobbies</text>
+  <rect x="148" y="151" width="74" height="20" rx="6" fill="#60a5fa"/>
+  <text x="230" y="165" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e40af">12.0%</text>
+
+  <!-- Bar 3: Top 10% lobbies 8.3% -->
+  <text x="46" y="199" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">Top 10% lobbies</text>
+  <rect x="148" y="185" width="51" height="20" rx="6" fill="#93c5fd"/>
+  <text x="207" y="199" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1d4ed8">8.3%</text>
+
+  <text x="46" y="219" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="600" fill="#64748b">Ace % alone gave a big edge to weaker lobbies</text>
+
+  <!-- Right panel: What drives Serve score in top-25% lobbies -->
+  <rect x="372" y="74" width="320" height="156" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="390" y="99" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800" fill="#111827">What drives Serve rating (top-25%)</text>
+
+  <!-- Before bar: 62% Ace, 12% Fault, 27% Disrupt -->
+  <text x="390" y="128" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#475569">Before <tspan font-weight="600" fill="#64748b">(grey = 12% faults)</tspan></text>
+  <g>
+    <rect x="390" y="135" width="171" height="24" rx="6" fill="#2563eb"/>
+    <rect x="563" y="135" width="31" height="24" rx="4" fill="#94a3b8"/>
+    <rect x="596" y="135" width="74" height="24" rx="6" fill="#16a34a"/>
+    <text x="475" y="151" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#ffffff">62% Aces</text>
+    <text x="633" y="151" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#ffffff">27%</text>
+  </g>
+
+  <!-- Now bar: 46% Aces & Faults, 54% Disruption -->
+  <text x="390" y="182" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#111827">Now (SP-RAPM)</text>
+  <g>
+    <rect x="390" y="189" width="129" height="24" rx="6" fill="#2563eb"/>
+    <rect x="521" y="189" width="149" height="24" rx="6" fill="#16a34a"/>
+    <text x="454" y="205" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#ffffff">46% Aces/Faults</text>
+    <text x="595" y="205" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#ffffff">54% Disruption</text>
+  </g>
+
+  <!-- Legend / bottom strip -->
+  <rect x="28" y="244" width="440" height="54" rx="12" fill="#f0fdf4" stroke="#bbf7d0"/>
+  <text x="44" y="266" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#166534">Counts as disruption</text>
+  <text x="44" y="285" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#14532d">Shank &#183; Overpass &#183; Setter passes 1st &#183; Non-setter sets &#183; Deep 11m+</text>
+
+  <rect x="480" y="244" width="212" height="54" rx="12" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="496" y="266" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#991b1b">No longer counts</text>
+  <text x="496" y="285" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#7f1d1d">Clean setter 2nd-touch tip or hit</text>
+</svg>

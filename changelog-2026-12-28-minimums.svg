@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 264" role="img" aria-label="New leaderboard minimums for Spiker, Setter, and Libero compared to before">
+  <rect x="1" y="1" width="718" height="262" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">Higher role leaderboard minimums (Before vs Now)</text>
+  <text x="28" y="56" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#526277">Keeps short lucky streaks off the top of the main leaderboards</text>
+
+  <!-- Legend -->
+  <rect x="526" y="26" width="12" height="12" rx="3" fill="#cbd5e1"/>
+  <text x="544" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">Before</text>
+  <rect x="602" y="26" width="12" height="12" rx="3" fill="#2563eb"/>
+  <text x="620" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#1e3a8a">Now</text>
+
+  <!-- Spiker card -->
+  <rect x="28" y="76" width="212" height="134" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <circle cx="48" cy="100" r="6" fill="#ef4444"/>
+  <text x="60" y="105" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="15" font-weight="800" fill="#111827">Spiker</text>
+  <text x="44" y="130" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Attacks: 50 &#8594; 200</text>
+  <rect x="44" y="137" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="44" y="137" width="120" height="8" rx="4" fill="#2563eb"/>
+  <rect x="44" y="137" width="30" height="8" rx="4" fill="#94a3b8"/>
+  <text x="44" y="170" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Rallies: 250 &#8594; 750</text>
+  <rect x="44" y="177" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="44" y="177" width="180" height="8" rx="4" fill="#ef4444"/>
+  <rect x="44" y="177" width="60" height="8" rx="4" fill="#94a3b8"/>
+
+  <!-- Setter card -->
+  <rect x="254" y="76" width="212" height="134" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <circle cx="274" cy="100" r="6" fill="#2563eb"/>
+  <text x="286" y="105" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="15" font-weight="800" fill="#111827">Setter</text>
+  <text x="270" y="130" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Setting actions: 100 &#8594; 300</text>
+  <rect x="270" y="137" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="270" y="137" width="180" height="8" rx="4" fill="#2563eb"/>
+  <rect x="270" y="137" width="60" height="8" rx="4" fill="#94a3b8"/>
+  <text x="270" y="170" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Rallies: 250 &#8594; 600</text>
+  <rect x="270" y="177" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="270" y="177" width="144" height="8" rx="4" fill="#2563eb"/>
+  <rect x="270" y="177" width="60" height="8" rx="4" fill="#94a3b8"/>
+
+  <!-- Libero card -->
+  <rect x="480" y="76" width="212" height="134" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <circle cx="500" cy="100" r="6" fill="#16a34a"/>
+  <text x="512" y="105" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="15" font-weight="800" fill="#111827">Libero</text>
+  <text x="496" y="130" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">1st passes: 75 &#8594; 200</text>
+  <rect x="496" y="137" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="496" y="137" width="120" height="8" rx="4" fill="#16a34a"/>
+  <rect x="496" y="137" width="45" height="8" rx="4" fill="#94a3b8"/>
+  <text x="496" y="170" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Rallies: 300 &#8594; 750</text>
+  <rect x="496" y="177" width="180" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="496" y="177" width="180" height="8" rx="4" fill="#16a34a"/>
+  <rect x="496" y="177" width="72" height="8" rx="4" fill="#94a3b8"/>
+
+  <!-- Bottom note -->
+  <rect x="28" y="224" width="664" height="26" rx="8" fill="#eef3f9"/>
+  <text x="360" y="241" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#334155">Grey shows the old minimum; players below the new cutoff are still viewable with Include &lt;600R / &lt;750R.</text>
+</svg>
