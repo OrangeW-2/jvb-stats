@@ -22,7 +22,6 @@ CSS_FILES: tuple[str, ...] = (
     "app_base.css",
     "app_simple.css",
     "app_match_modal.css",
-    "app_birthday.css",
 )
 
 UPLOAD_JS_FILES: tuple[str, ...] = (
@@ -44,7 +43,6 @@ CORE_JS_FILES: tuple[str, ...] = (
     "app_match_modal.js",
     "app_router.js",
     "app_changelog.js",
-    "app_birthday.js",
 )
 
 JS_FILES: tuple[str, ...] = CORE_JS_FILES[:5] + UPLOAD_JS_FILES + CORE_JS_FILES[5:]
