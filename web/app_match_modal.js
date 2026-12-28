@@ -102,8 +102,7 @@
         </div>
         <b class="mr-et-total ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b>
       </div>
-      <div class="mr-et-list">${rowsHtml}</div>
-      <div class="mr-et-foot">Adds up to <b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></div>`;
+      <div class="mr-et-list">${rowsHtml}</div>`;
   }
 
   function mrPlaceEpaTip(anchorEl, tipEl) {

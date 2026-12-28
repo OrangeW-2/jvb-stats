@@ -129,10 +129,6 @@ td.mr-epa-trig { cursor: help; }
 .mr-et-sub { font-size: 0.68rem; color: var(--ink-muted); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mr-et-bar { position: relative; width: 54px; height: 5px; border-radius: 9999px; background: var(--surface-subtle); }
 .mr-et-val { text-align: right; font-weight: 700; white-space: nowrap; }
-.mr-et-foot {
-  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line-subtle);
-  font-size: 0.7rem; color: var(--ink-muted); text-align: right;
-}
 
 .mr-bcell { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .mr-bname { font-size: 0.9rem; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
