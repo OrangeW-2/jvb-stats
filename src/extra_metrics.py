@@ -462,7 +462,10 @@ def compute_match_grade_sheets(
     if lib_threat_p:
         import vbr_spatial
         vbr_spatial.attach_match_spatial_libero(sheets, match_to_sess, rallies, lib_threat_p, mmr_key_to_idx, display_names)
-    rf.attach_match_box_counts(sheets, match_to_sess, matches, rallies, mmr_key_to_idx, display_names)
+    rf.attach_match_box_counts(
+        sheets, match_to_sess, matches, rallies, mmr_key_to_idx, display_names,
+        oof_std_epas=oof_std_epas,
+    )
     return sheets
 
 
@@ -807,5 +810,8 @@ def _compute_match_grade_sheets_packed(
         vbr_spatial.attach_match_spatial_libero(
             sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names, desig_setters=desig_set
         )
-    attach_match_box_counts_packed(sheets, m2s_names, matches, p, mmr_key_to_idx, display_names)
+    attach_match_box_counts_packed(
+        sheets, m2s_names, matches, p, mmr_key_to_idx, display_names,
+        epas_flat=epas_flat,
+    )
     return sheets

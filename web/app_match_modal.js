@@ -15,8 +15,140 @@
   const MR_ROLE_ORDER = { set: 0, spk: 1, lib: 2 };
   const MR_UPSET_MMR_GAP = 25;
   const MR_SMALL_2T_N = 10;
+  const MR_EP_CATS = [
+    { key: "atk", label: "Attacks" },
+    { key: "t2", label: "2nd-touch" },
+    { key: "set", label: "Sets" },
+    { key: "blk", label: "Blocks" },
+    { key: "srv", label: "Serves" },
+    { key: "def", label: "Pass & dig" },
+    { key: "oth", label: "Other" },
+  ];
   const MR_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const mrUi = { mode: "simple", group: "team", showSubs: false };
+  let mrEpaTipEl = null;
+  let mrEpaTipActive = null;
+
+  function mrHideEpaTip() {
+    if (mrEpaTipEl) mrEpaTipEl.classList.add("hidden");
+    mrEpaTipActive = null;
+  }
+
+  function mrEnsureEpaTip() {
+    if (mrEpaTipEl) return mrEpaTipEl;
+    mrEpaTipEl = document.createElement("div");
+    mrEpaTipEl.id = "mr-epa-tip";
+    mrEpaTipEl.className = "mr-epa-tip hidden";
+    mrEpaTipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(mrEpaTipEl);
+    return mrEpaTipEl;
+  }
+
+  function mrEpDetail(catIdx, n, it) {
+    const bx = it.bx, r = it.raw;
+    const parts = [];
+    if (catIdx === 0 && bx && bx[1] === n) {
+      if (bx[0]) parts.push(`${bx[0]} kill${bx[0] === 1 ? "" : "s"}`);
+      if (bx[2]) parts.push(`${bx[2]} err`);
+      if (bx[3]) parts.push(`${bx[3]} stuffed`);
+    } else if (catIdx === 1 && bx && bx[5] === n) {
+      if (bx[4]) parts.push(`${bx[4]} kill${bx[4] === 1 ? "" : "s"}`);
+      if (bx[6]) parts.push(`${bx[6]} err/stuffed`);
+    } else if (catIdx === 2) {
+      if (r.length > 17 && (r[16] || 0) > 0 && (it.role === "set" || (bx && bx[5] > 0))) {
+        parts.push(`${r[16]} ast`);
+      }
+      if (bx && (bx[18] || 0) > 0) parts.push(`${bx[18]} err`);
+    } else if (catIdx === 3 && bx && bx[9] === n) {
+      if (bx[8]) parts.push(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"}`);
+    } else if (catIdx === 4 && bx && bx[11] === n) {
+      if (bx[10]) parts.push(`${bx[10]} ace${bx[10] === 1 ? "" : "s"}`);
+      if (bx[12]) parts.push(`${bx[12]} missed`);
+    } else if (catIdx === 5 && bx && bx[15] === n) {
+      if (bx[13]) parts.push(`${bx[13]} rcv`);
+      if (bx[14]) parts.push(`${bx[14]} dig`);
+      if (bx[16]) parts.push(`${bx[16]} lost`);
+    }
+    return parts.join(" · ");
+  }
+
+  function mrEpaTipHtml(it) {
+    const ep = it.ep;
+    const rows = [];
+    for (let i = 0; i < MR_EP_CATS.length; i++) {
+      const n = Number(ep[7 + i] || 0);
+      if (n <= 0) continue;
+      rows.push({ idx: i, label: MR_EP_CATS[i].label, val: Number(ep[i] || 0), n, detail: mrEpDetail(i, n, it) });
+    }
+    rows.sort((a, b) => (b.val - a.val) || (b.n - a.n));
+    const maxAbs = Math.max(0.5, ...rows.map(rw => Math.abs(rw.val)));
+    const rowsHtml = rows.map(rw => {
+      const pct = rw.val === 0 ? 0 : Math.min(50, Math.max(2, (Math.abs(rw.val) / maxAbs) * 50));
+      const left = rw.val >= 0 ? 50 : 50 - pct;
+      const bg = rw.val >= 0 ? "var(--pos)" : "var(--neg)";
+      return `<div class="mr-et-row">
+        <div class="mr-et-lbl">
+          <span class="mr-et-name">${esc(rw.label)} <span class="mr-et-n">(${rw.n})</span></span>
+          ${rw.detail ? `<span class="mr-et-sub">${esc(rw.detail)}</span>` : ""}
+        </div>
+        <div class="mr-et-bar"><span class="mr-zero"></span><span class="mr-bfill" style="left:${left.toFixed(1)}%;width:${pct.toFixed(1)}%;background:${bg};"></span></div>
+        <span class="mr-et-val ${mrSignedCls(rw.val)}">${fmt(rw.val, 2, true)}</span>
+      </div>`;
+    }).join("");
+    return `<div class="mr-et-hdr">
+        <div>
+          <div class="mr-et-title">${esc(it.name)} · Match EPA</div>
+          <div class="mr-et-desc">Points added vs. an average play</div>
+        </div>
+        <b class="mr-et-total ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b>
+      </div>
+      <div class="mr-et-list">${rowsHtml}</div>
+      <div class="mr-et-foot">Adds up to <b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></div>`;
+  }
+
+  function mrPlaceEpaTip(anchorEl, tipEl) {
+    const r = anchorEl.getBoundingClientRect();
+    const tw = tipEl.offsetWidth || 280;
+    const th = tipEl.offsetHeight || 180;
+    const pad = 12, gap = 8;
+    let left = r.left + (r.width - tw) / 2;
+    left = Math.max(pad, Math.min(window.innerWidth - tw - pad, left));
+    let top = r.bottom + gap;
+    if (top + th > window.innerHeight - pad && r.top - th - gap >= pad) {
+      top = r.top - th - gap;
+    }
+    top = Math.max(pad, Math.min(window.innerHeight - th - pad, top));
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function mrShowEpaTip(anchorEl, it) {
+    if (!it || !it.ep) return;
+    const tip = mrEnsureEpaTip();
+    tip.innerHTML = mrEpaTipHtml(it);
+    tip.classList.remove("hidden");
+    mrPlaceEpaTip(anchorEl, tip);
+    mrEpaTipActive = anchorEl;
+  }
+
+  function mrBindEpaTips(root, itemsByIdx) {
+    root.querySelectorAll("[data-epa-idx]").forEach(el => {
+      const it = itemsByIdx[Number(el.dataset.epaIdx)];
+      if (!it || !it.ep) return;
+      el.addEventListener("pointerenter", e => {
+        if (e.pointerType !== "touch") mrShowEpaTip(el, it);
+      });
+      el.addEventListener("pointerleave", e => {
+        if (e.pointerType !== "touch" && mrEpaTipActive === el) mrHideEpaTip();
+      });
+      el.addEventListener("click", e => {
+        if (!window.matchMedia || !window.matchMedia("(hover: none)").matches) return;
+        e.stopPropagation();
+        if (mrEpaTipActive === el) mrHideEpaTip();
+        else mrShowEpaTip(el, it);
+      });
+    });
+  }
 
   function mrRoleOf(r) {
     const spkN = r[6] || 0, setN = r[8] || 0, libN = r[10] || 0;
@@ -89,14 +221,17 @@
       const mmrVal = (r[1] >= 0 && mmrPlayers[r[1]] && Number.isFinite(mmrPlayers[r[1]].bt_mmr))
         ? Math.round(mmrPlayers[r[1]].bt_mmr) : null;
       const ctx = (r.length > 21 && r[21] && typeof r[21] === "object") ? r[21] : null;
+      const ep = (ctx && Array.isArray(ctx.ep) && ctx.ep.length >= 14) ? ctx.ep : null;
       return {
-        raw: r, ctx, bx: ctx && Array.isArray(ctx.bx) ? ctx.bx : null,
+        raw: r, ctx, bx: ctx && Array.isArray(ctx.bx) ? ctx.bx : null, ep,
+        epIdx: 0,
         name: nm, mmrIdx: r[1], pbpIdx: pMatch ? pMatch.idx : -1,
         canClick: r[1] >= 0 || !!pMatch, mmr: mmrVal,
         isWin, isSub: !isCore, role: mrRoleOf(r),
         rallies: r[3] || 0, epa: Number(r[4] || 0), mvp: false,
       };
     });
+    items.forEach((it, idx) => { it.epIdx = idx; });
     const winCore = items.filter(it => it.isWin && !it.isSub).sort((a, b) => b.epa - a.epa);
     const winTop = winCore[0] || items.filter(it => it.isWin).sort((a, b) => b.epa - a.epa)[0];
     if (winTop && winTop.epa > 0) winTop.mvp = true;
@@ -127,7 +262,8 @@
     const r = it.raw, bx = it.bx;
     const attr = it.canClick ? ` class="mr-brow clickable" data-modal-mmr="${it.mmrIdx}" data-modal-pbp="${it.pbpIdx}" tabindex="0"` : ` class="mr-brow"`;
     const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname">${esc(it.name)}</span>${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
-    const epaCell = `<td title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"><div class="mr-bepa"><span class="mr-bepa-val ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</span>${mrBarHtml(it.epa, scale)}</div></td>`;
+    const epaAttr = it.ep ? ` class="mr-epa-trig" data-epa-idx="${it.epIdx}"` : ` title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"`;
+    const epaCell = `<td${epaAttr}><div class="mr-bepa"><span class="mr-bepa-val ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</span>${mrBarHtml(it.epa, scale)}</div></td>`;
     if (!bx) {
       return `<tr${attr}>${nameCell}${epaCell}<td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td><td class="mr-dash">-</td></tr>`;
     }
@@ -245,13 +381,14 @@
 
     const subMeta = it.isSub ? `sub · ${it.rallies}r` : `${it.mmr !== null ? `${it.mmr} · ` : ""}${it.rallies}r`;
     const attr = it.canClick ? ` class="mr-arow clickable${it.isSub ? " is-sub" : ""}" data-modal-mmr="${it.mmrIdx}" data-modal-pbp="${it.pbpIdx}" tabindex="0"` : ` class="mr-arow${it.isSub ? " is-sub" : ""}"`;
+    const epaAdvAttr = it.ep ? ` class="mr-epa-trig" data-epa-idx="${it.epIdx}"` : ` title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"`;
     return `<tr${attr}>
       <td class="left"><div class="mr-aname">
         <span class="mr-role-ic is-${it.role}${it.isSub ? " is-sub" : ""}">${MR_IC[it.role + "Sm"]}</span>
         <div><b>${esc(it.name)}</b>${it.mvp ? ` <span class="mr-mvp-pill" title="Match MVP" style="margin-left:4px;">mvp</span>` : ""}<span class="mr-vsub" style="margin-top:0;">${esc(subMeta)}</span></div>
       </div></td>
-      <td><b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></td>
-      <td>${mrBarHtml(it.epa, scale)}</td>
+      <td${epaAdvAttr}><b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></td>
+      <td${epaAdvAttr}>${mrBarHtml(it.epa, scale)}</td>
       <td>${spk}</td><td>${set}</td><td>${lib}</td><td>${blk}</td>
     </tr>`;
   }
@@ -287,6 +424,7 @@
   }
 
   function closeMatchModal(opts = {}) {
+    mrHideEpaTip();
     state.openMatchIdx = -1;
     if (matchModalEl) closeModal(matchModalEl);
     if (!opts.skipUrl && typeof syncUrlState === "function") syncUrlState({ push: false });
@@ -539,9 +677,11 @@
         tb.innerHTML = [...list].sort((a, b) => b.epa - a.epa).map(it => mrAdvRow(it, maxAbsEpa)).join("");
       }
       mrBindProfileLinks(tb);
+      mrBindEpaTips(tb, items);
     };
 
     const applyMode = mName => {
+      mrHideEpaTip();
       mrUi.mode = mName;
       mrSetHeaderState(metaParts.join(" · "), ts, true);
       const sEl = document.getElementById("mr-view-simple");
@@ -550,7 +690,9 @@
       if (aEl) aEl.classList.toggle("is-active", mName === "advanced");
     };
 
-    mrBindProfileLinks(body.querySelector("#mr-view-simple") || body);
+    const simpleWrap = body.querySelector("#mr-view-simple") || body;
+    mrBindProfileLinks(simpleWrap);
+    mrBindEpaTips(simpleWrap, items);
 
     const openAdvBtn = document.getElementById("mr-open-adv");
     if (openAdvBtn) {
@@ -568,6 +710,7 @@
       });
     }
     body.querySelectorAll("[data-mr-group]").forEach(b => b.addEventListener("click", () => {
+      mrHideEpaTip();
       mrUi.group = b.dataset.mrGroup;
       body.querySelectorAll("[data-mr-group]").forEach(x => {
         x.classList.toggle("is-active", x === b);
@@ -576,6 +719,7 @@
       renderAdvBody();
     }));
     body.querySelectorAll("[data-mr-subs]").forEach(b => b.addEventListener("click", () => {
+      mrHideEpaTip();
       mrUi.showSubs = b.dataset.mrSubs === "show";
       body.querySelectorAll("[data-mr-subs]").forEach(x => {
         x.classList.toggle("is-active", x === b);
@@ -593,6 +737,7 @@
   if (mrSegEl) {
     mrSegEl.querySelectorAll("[data-mr-mode]").forEach(btn => {
       btn.addEventListener("click", () => {
+        mrHideEpaTip();
         const nextMode = btn.dataset.mrMode;
         mrUi.mode = nextMode;
         mrSegEl.querySelectorAll("[data-mr-mode]").forEach(b => {
@@ -621,3 +766,8 @@
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && matchModalEl && !matchModalEl.classList.contains("hidden")) closeMatchModal();
   });
+  document.addEventListener("click", e => {
+    if (mrEpaTipActive && !mrEpaTipActive.contains(e.target)) mrHideEpaTip();
+  });
+  document.addEventListener("scroll", mrHideEpaTip, { passive: true, capture: true });
+  window.addEventListener("resize", mrHideEpaTip, { passive: true });

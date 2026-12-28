@@ -101,7 +101,38 @@ table.mr-box tr.mr-brow td {
 table.mr-box tr.mr-brow.clickable:hover td { background: var(--surface-hover); cursor: pointer; }
 table.mr-box tr.mr-brow td.left { text-align: left; padding-left: 8px; }
 table.mr-box tr.mr-brow td[title] { cursor: help; }
-table.mr-box tr.mr-brow td[title]:hover { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--ink) 28%, transparent); }
+table.mr-box tr.mr-brow td[title]:hover,
+table.mr-box tr.mr-brow td.mr-epa-trig:hover,
+table.mr-tbl tr.mr-arow td.mr-epa-trig:hover { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--ink) 28%, transparent); }
+td.mr-epa-trig { cursor: help; }
+
+.mr-epa-tip {
+  position: fixed; z-index: 90; pointer-events: none;
+  width: min(320px, calc(100vw - 24px));
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 11px 13px; box-shadow: var(--shadow-float);
+  font-size: 0.78rem; font-variant-numeric: tabular-nums;
+}
+.mr-et-hdr {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line-subtle); margin-bottom: 7px;
+}
+.mr-et-title { font-weight: 700; color: var(--ink); line-height: 1.25; }
+.mr-et-desc { font-size: 0.7rem; color: var(--ink-muted); margin-top: 1px; }
+.mr-et-total { font-size: 0.92rem; font-weight: 800; line-height: 1.2; white-space: nowrap; }
+.mr-et-list { display: flex; flex-direction: column; gap: 6px; }
+.mr-et-row { display: grid; grid-template-columns: minmax(0, 1fr) 54px 50px; align-items: center; gap: 8px; }
+.mr-et-lbl { display: flex; flex-direction: column; min-width: 0; }
+.mr-et-name { font-weight: 600; color: var(--ink); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-et-n { font-weight: 500; color: var(--ink-muted); font-size: 0.72rem; }
+.mr-et-sub { font-size: 0.68rem; color: var(--ink-muted); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-et-bar { position: relative; width: 54px; height: 5px; border-radius: 9999px; background: var(--surface-subtle); }
+.mr-et-val { text-align: right; font-weight: 700; white-space: nowrap; }
+.mr-et-foot {
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line-subtle);
+  font-size: 0.7rem; color: var(--ink-muted); text-align: right;
+}
 
 .mr-bcell { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .mr-bname { font-size: 0.9rem; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -3,15 +3,32 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 
 import numpy as np
 
 import pbp_arrays as pa
 
 BX_LEN = 20
+EP_CATS = 7
 BOX_DEF_KINDS = ("receive", "dig", "bump", "shank", "carom")
 SELF_FAULT_REASONS = {"line fault", "illegal attack on serve", "serve foul", "foot fault"}
 FAULT_REASONS = SELF_FAULT_REASONS | {"four touches"}
+
+
+def _round_ep_to_total(sums, counts: list[int], target: float) -> list[float]:
+    raw_tot = float(sum(float(v) for v in sums))
+    tgt = float(target)
+    if not (math.isfinite(raw_tot) and math.isfinite(tgt)) or abs(raw_tot - tgt) > 0.02:
+        raise ValueError(f"EPA breakdown sum {raw_tot!r} does not match Match EPA {tgt!r}")
+    vals = [0.0 if int(counts[k]) == 0 else round(float(sums[k]), 2) for k in range(EP_CATS)]
+    diff = round(tgt - sum(vals), 2)
+    if diff != 0.0:
+        nz = [k for k in range(EP_CATS) if counts[k] > 0]
+        if nz:
+            pick = max(nz, key=lambda k: (abs(float(sums[k])), counts[k]))
+            vals[pick] = round(vals[pick] + diff, 2)
+    return [0.0 if v == 0.0 else v for v in vals]
 
 
 def _human_pid_mask(p: pa.PackedRallies) -> np.ndarray:
@@ -29,28 +46,30 @@ def attach_match_box_counts(
     rallies: list[dict],
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
+    oof_std_epas: list[list[float]] | None = None,
 ) -> None:
-    """Attach compact per-player box counts (`bx`) and team won/direct/error totals (`tw`, `td`, `te`) into `row[21]`."""
+    """Attach compact per-player box counts (`bx`), EPA breakdown (`ep`), and team totals (`tw`, `td`, `te`) into `row[21]`."""
     sess_to_matches: dict[str, list[int]] = defaultdict(list)
     for mi, sname in match_to_sess_name.items():
         if sheets.get(str(mi)):
             sess_to_matches[sname].append(mi)
     if not sess_to_matches:
         return
-    rallies_by_sess: dict[str, list[dict]] = defaultdict(list)
-    for r in rallies:
+    rallies_by_sess: dict[str, list[tuple[int, dict]]] = defaultdict(list)
+    for ri, r in enumerate(rallies):
         sn = r.get("session", "")
         if sn in sess_to_matches:
-            rallies_by_sess[sn].append(r)
+            rallies_by_sess[sn].append((ri, r))
 
     def_kinds = set(BOX_DEF_KINDS)
     direct_kinds = pa.ATTACK_KINDS | {"block", "serve"}
     # bx indices: 0=kill,1=att,2=att_err,3=stuffed,4=t2_kill,5=t2_n,6=t2_err,
     # 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err,
     # 17=hit_err,18=set_err,19=other_err
+    # ep indices: 0..6 = [atk, t2, set, blk, srv, def, oth] EPA sums; 7..13 = matching touch counts
     for sname, mis in sess_to_matches.items():
         rs = rallies_by_sess.get(sname)
-        if not rs or not any(r.get("contacts") for r in rs):
+        if not rs or not any(r.get("contacts") for _, r in rs):
             continue
         for mi in mis:
             rows = sheets.get(str(mi))
@@ -63,7 +82,7 @@ def attach_match_box_counts(
             pk_ab_set2: dict[str, list[int]] = defaultdict(lambda: [0, 0])
             side_set2: list[int] = [0, 0]
             r_side_ab: list[tuple[int, int]] = []
-            for r in rs:
+            for _, r in rs:
                 tp, tn = r["team_pos"], r["team_neg"]
                 a_hit = sum(1 for k in tp if k in ta_set) + sum(1 for k in tn if k in tb_set)
                 b_hit = sum(1 for k in tp if k in tb_set) + sum(1 for k in tn if k in ta_set)
@@ -85,13 +104,17 @@ def attach_match_box_counts(
             }
             row_by_id: dict[tuple[int, str], list] = {(int(r[1]), str(r[0])): r for r in rows}
             bx_map: dict[tuple[int, str], list[int]] = {}
+            ep_map: dict[tuple[int, str], tuple[list[float], list[int]]] = {}
             tw = [0, 0]
             td = [0, 0]
             te = [0, 0]
-            for r, (pos_ab, neg_ab) in zip(rs, r_side_ab):
+            for (ri, r), (pos_ab, neg_ab) in zip(rs, r_side_ab):
                 cs = r["contacts"]
                 if not cs:
                     continue
+                ep_ri = oof_std_epas[ri] if oof_std_epas is not None else None
+                if ep_ri is not None and len(ep_ri) != len(cs):
+                    raise ValueError(f"EPA length mismatch for rally {ri}: {len(ep_ri)} != {len(cs)}")
                 Lc = len(cs)
                 w_side = r["winner_side"]
                 w_ab = pos_ab if w_side == 1 else neg_ab
@@ -156,6 +179,27 @@ def attach_match_box_counts(
                         bx = [0] * BX_LEN
                         bx_map[ik] = bx
                     is_2t = c.get("touch_no") == 2 and k in pa.SETTER_OFFENSE_KINDS and pk in desig_set
+                    if ep_ri is not None:
+                        if is_2t:
+                            ep_k = 1
+                        elif k in pa.ATTACK_KINDS:
+                            ep_k = 0
+                        elif k == "set":
+                            ep_k = 2
+                        elif k == "block":
+                            ep_k = 3
+                        elif k == "serve":
+                            ep_k = 4
+                        elif k in def_kinds:
+                            ep_k = 5
+                        else:
+                            ep_k = 6
+                        ep_entry = ep_map.get(ik)
+                        if ep_entry is None:
+                            ep_entry = ([0.0] * EP_CATS, [0] * EP_CATS)
+                            ep_map[ik] = ep_entry
+                        ep_entry[0][ep_k] += float(ep_ri[i])
+                        ep_entry[1][ep_k] += 1
                     if is_2t:
                         bx[5] += 1
                         if is_last and won and not is_fault_r:
@@ -206,13 +250,17 @@ def attach_match_box_counts(
             for row_i, row in enumerate(rows):
                 ik = (int(row[1]), str(row[0]))
                 bx = bx_map.get(ik)
-                if bx is None and row_i != 0:
+                ep_raw = ep_map.get(ik)
+                has_ep = ep_raw is not None and sum(ep_raw[1]) > 0
+                if bx is None and not has_ep and row_i != 0:
                     continue
                 while len(row) < 22:
                     row.append(None)
                 ctx = row[21] if isinstance(row[21], dict) else {}
                 if bx is not None:
                     ctx["bx"] = bx
+                if has_ep:
+                    ctx["ep"] = _round_ep_to_total(ep_raw[0], ep_raw[1], float(row[4] or 0.0)) + ep_raw[1]
                 if row_i == 0:
                     ctx["tw"] = tw
                     ctx["td"] = td
@@ -227,8 +275,9 @@ def attach_match_box_counts_packed(
     p: pa.PackedRallies,
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
+    epas_flat: np.ndarray | None = None,
 ) -> None:
-    """Vectorized per-match box-count attachment over PackedRallies."""
+    """Vectorized per-match box-count and EPA-breakdown attachment over PackedRallies."""
     sess_to_id = {s: i for i, s in enumerate(p.sess_names)}
     sess_to_matches: dict[int, list[int]] = defaultdict(list)
     for mi, sname in match_to_sess_name.items():
@@ -236,6 +285,8 @@ def attach_match_box_counts_packed(
             sess_to_matches[sess_to_id[sname]].append(mi)
     if not sess_to_matches:
         return
+    if epas_flat is not None and len(epas_flat) != p.n_c:
+        raise ValueError(f"epas_flat length {len(epas_flat)} != packed contacts {p.n_c}")
 
     r_order = np.argsort(p.r_sess, kind="stable")
     s_sorted = p.r_sess[r_order]
@@ -417,6 +468,7 @@ def attach_match_box_counts_packed(
             hm = c_hum & valid_pid_mask[np.clip(cpid, 0, n_pid - 1)]
             if not hm.any():
                 bx_map = {}
+                ep_map = {}
             else:
                 p_h = cpid[hm]
                 k_h = ck[hm]
@@ -465,17 +517,41 @@ def attach_match_box_counts_packed(
                     if m_c.any():
                         mat[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
                 bx_map = {pid_ident[int(u_pids[j])]: mat[j].tolist() for j in range(n_u)}
+                ep_map = {}
+                if epas_flat is not None:
+                    e_h = np.asarray(epas_flat[cidx[hm]], dtype=np.float64)
+                    # Exhaustive, disjoint partition matching every human contact summed into row[4].
+                    m_atk = not_2t & att_k[k_h]
+                    m_set = not_2t & (k_h == set_id)
+                    m_blk_all = not_2t & (k_h == blk_id)
+                    m_srv_all = not_2t & (k_h == srv_id)
+                    m_def_all = not_2t & def_k[k_h]
+                    m_oth = ~(m_atk | is_2t | m_set | m_blk_all | m_srv_all | m_def_all)
+                    ep_sums = np.zeros((n_u, EP_CATS), dtype=np.float64)
+                    ep_cnts = np.zeros((n_u, EP_CATS), dtype=np.int64)
+                    for col_i, m_c in enumerate((m_atk, is_2t, m_set, m_blk_all, m_srv_all, m_def_all, m_oth)):
+                        if m_c.any():
+                            ep_sums[:, col_i] = np.bincount(loc[m_c], weights=e_h[m_c], minlength=n_u)
+                            ep_cnts[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
+                    ep_map = {
+                        pid_ident[int(u_pids[j])]: (ep_sums[j], ep_cnts[j].tolist())
+                        for j in range(n_u)
+                    }
 
             for row_i, row in enumerate(rows):
                 ik = (int(row[1]), str(row[0]))
                 bx = bx_map.get(ik)
-                if bx is None and row_i != 0:
+                ep_raw = ep_map.get(ik)
+                has_ep = ep_raw is not None and sum(ep_raw[1]) > 0
+                if bx is None and not has_ep and row_i != 0:
                     continue
                 while len(row) < 22:
                     row.append(None)
                 ctx = row[21] if isinstance(row[21], dict) else {}
                 if bx is not None:
                     ctx["bx"] = bx
+                if has_ep:
+                    ctx["ep"] = _round_ep_to_total(ep_raw[0], ep_raw[1], float(row[4] or 0.0)) + ep_raw[1]
                 if row_i == 0:
                     ctx["tw"] = tw
                     ctx["td"] = td

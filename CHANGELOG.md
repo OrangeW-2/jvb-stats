@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-28 — EPA Breakdown on Match Recaps
+
+- **See what drove your Match EPA:** Hover over (or tap on mobile) any player's **EPA** score in a Match Recap to open a clean breakdown across Attacks, 2nd-touch plays, Sets, Blocks, Serves, and Pass & dig. Every row shows how many times you touched the ball, key moments like kills, errors, aces, stuffs, or assists, a quick bar showing what helped or hurt, and numbers that add up exactly to your total EPA.
+- **Works in both views:** The same breakdown now works in both the Simple box score and the Advanced Match Recap table (hovering either the number or the bar).
+
 ## 2026-12-28 — Higher Setter & Libero Minimums
 
 - **Setter leaderboard needs more games now:** You now need at least 300 setting actions and 600 rallies (up from 100 actions and 250 rallies) to appear on the main Setter leaderboard and Top 3 podium. Short hot streaks stop jumping into the top 10 of `S-Eff` (overall setting impact per 100 sets) or `Ast%` (how often a set leads straight to a point).
