@@ -188,6 +188,8 @@
     ace_pct: r[11], err_pct: r[12], opp_g3_pct: r[13], flt_pct: r[14], vpm: r[15],
     rec_eff: r[16], rec_n: r[17], jmp_eff: r[18], flt_eff: r[19],
     srv_rapm: r[20] ?? null, set_rcv_pct: r[21] ?? null, nonset_t2_pct: r[22] ?? null, opp_sos: r[23] ?? null,
+    disr_rapm: r[24] ?? null, ace_err_rapm: r[25] ?? null,
+    disrupt_pct: (r[13] !== null && r[13] !== undefined) ? +(100 - r[13]).toFixed(1) : null,
     is_primary: (r[14] ?? 0) < 50
   })) : [];
 
@@ -217,13 +219,13 @@
     const specH2 = document.querySelector("#tab-specialists h2");
     if (specH2) specH2.textContent = "Serve pressure";
     const specSub = document.getElementById("spec-sub");
-    if (specSub) specSub.textContent = "Independent RB-SR-Eq serve pressure (SP-Eff) and opponent/teammate-adjusted Serve-RAPM.";
+    if (specSub) specSub.textContent = "Balanced serve pressure (SP-RAPM & SP-Eff) weighting non-ace pass disruption alongside aces and faults.";
   }
 
   Object.assign(state, {
     specMode: "srv", specMSrv: 40, specMBlk: BLK_EFF_SHRINK, specUnqual: false, specErr: true, specDimLow: false, specRecent: false,
     specSearch: "", specSelSrv: 0, specSelBlk: 0,
-    specSortSrv: { key: "eff", dir: -1 }, specSortBlk: { key: "eff", dir: -1 }
+    specSortSrv: { key: "srv_rapm", dir: -1 }, specSortBlk: { key: "eff", dir: -1 }
   });
 
   function renderSpecialistsTab() {
@@ -254,22 +256,22 @@
     });
 
     const qList = rows.filter(p => p.qualified && p.eff !== null);
-    const byEff = [...qList].sort((a, b) => b.eff - a.eff);
+    const byEff = [...qList].sort((a, b) => isSrv ? ((b.srv_rapm ?? b.eff) - (a.srv_rapm ?? a.eff)) : (b.eff - a.eff));
     const lblEff = isSrv ? "SP-Eff" : "Blk-Eff";
-    const subSb = isSrv ? `Serve SB ${fmt(sm.srv_sb, 3)}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
+    const subSb = isSrv ? `Serve SB ${fmt(sm.srv_rapm_sess_sb ?? sm.srv_sb, 3)}${sm.disr_rapm_sess_sb !== undefined && sm.disr_rapm_sess_sb !== null ? ` · Disr SB ${fmt(sm.disr_rapm_sess_sb, 3)}` : ""}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
     document.getElementById("spec-sub").textContent = isSrv
-      ? `5-fold OOF RB-SR-Eq serve pressure across ${sm.srv_events_human.toLocaleString()} human serves (independent of Libero pass grades; ${subSb}).`
+      ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves balancing aces/faults and non-ace receive/set disruption (${fmt(sm.srv_disr_weight || 3, 1)}x disruption weight; ${subSb}).`
       : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human touched blocks (${subSb}). Blk-Eff scores touched blocks only; no-touch space coverage / funnel blocking shows up in Serve RAPM.`;
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
     document.getElementById("r-spec-tbl-note").textContent = isSrv
-      ? "Eligibility: >=20 serves (>=35 serves & >=300R qualified). Blue = Jump server, Orange = Float-heavy (>=50%)."
+      ? "Eligibility: >=20 serves (>=35 serves & >=300R qualified). Default sort: opponent-adjusted SP-RAPM. Blue = Jump server, Orange = Float-heavy (>=50%)."
       : "Eligibility: >=10 blocks (>=50 blocks & >=250R qualified). Blue = >=35% stuff rate.";
 
     const secondCard = isSrv
       ? (() => {
-          const bestAce = [...qList].sort((a, b) => (b.ace_pct ?? -9) - (a.ace_pct ?? -9))[0];
-          return bestAce ? { lbl: "Top TrueAce%", val: bestAce.name, sub: `${fmt(bestAce.ace_pct, 1)}% (${fmt(bestAce.err_pct, 1)}% err)`, tip: "Highest true ace rate", pickIdx: bestAce.idx } : { lbl: "Top TrueAce%", val: "-", sub: "" };
+          const bestDisr = [...qList].filter(p => p.disr_rapm !== null).sort((a, b) => b.disr_rapm - a.disr_rapm)[0];
+          return bestDisr ? { lbl: "Top Disr-RAPM", val: bestDisr.name, sub: `${fmt(bestDisr.disr_rapm, 2, true)} (${bestDisr.disrupt_pct !== null ? fmt(bestDisr.disrupt_pct, 1) + "% disr" : "-"})`, tip: "Highest opponent-adjusted non-ace disruption on received serves", pickIdx: bestDisr.idx } : { lbl: "Top Disr-RAPM", val: "-", sub: "" };
         })()
       : (() => {
           const bestStf = [...qList].sort((a, b) => (b.stuff_pct ?? -9) - (a.stuff_pct ?? -9))[0];
@@ -277,8 +279,8 @@
         })();
     const thirdCard = isSrv
       ? (() => {
-          const lowG3 = [...qList].filter(p => p.opp_g3_pct !== null).sort((a, b) => a.opp_g3_pct - b.opp_g3_pct)[0];
-          return lowG3 ? { lbl: "Lowest Opp InSys%", val: lowG3.name, sub: `${fmt(lowG3.opp_g3_pct, 1)}% G3 allowed`, tip: "Lowest opponent in-system G3 rate allowed on serves", pickIdx: lowG3.idx } : { lbl: "Lowest Opp InSys%", val: "-", sub: "" };
+          const bestAce = [...qList].sort((a, b) => (b.ace_pct ?? -9) - (a.ace_pct ?? -9))[0];
+          return bestAce ? { lbl: "Top TrueAce%", val: bestAce.name, sub: `${fmt(bestAce.ace_pct, 1)}% (${fmt(bestAce.err_pct, 1)}% err)`, tip: "Highest true ace rate", pickIdx: bestAce.idx } : { lbl: "Top TrueAce%", val: "-", sub: "" };
         })()
       : (() => {
           const bestEpa = [...qList].sort((a, b) => b.blk_epa_r - a.blk_epa_r)[0];
@@ -287,7 +289,7 @@
 
     const pickSel = idx => { if (isSrv) state.specSelSrv = idx; else state.specSelBlk = idx; renderSpecialistsTab(); };
     renderRoleKpis("spec-kpis", [
-      byEff[0] ? { lbl: `Top ${lblEff} (m=${mS}${state.specRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: `${fmt(byEff[0].eff, 2, true)} ±${fmt(byEff[0].se, 1)} (${byEff[0].n})`, tip: `Highest ${lblEff}`, pickIdx: byEff[0].idx } : { lbl: `Top ${lblEff}`, val: "-", sub: "" },
+      byEff[0] ? { lbl: isSrv ? "Top SP-RAPM" : `Top ${lblEff} (m=${mS}${state.specRecent ? ", 7d" : ""})`, val: byEff[0].name, sub: isSrv ? `${fmt(byEff[0].srv_rapm, 2, true)} (${byEff[0].n} srv · Disr ${fmt(byEff[0].disr_rapm, 2, true)})` : `${fmt(byEff[0].eff, 2, true)} ±${fmt(byEff[0].se, 1)} (${byEff[0].n})`, tip: isSrv ? "Highest opponent- and teammate-adjusted SP-RAPM (aces/faults + disruption)" : `Highest ${lblEff}`, pickIdx: byEff[0].idx } : { lbl: `Top ${lblEff}`, val: "-", sub: "" },
       secondCard,
       thirdCard,
       { lbl: isSrv ? "Qualified servers" : "Qualified blockers", val: `${isSrv ? sm.srv_qual_n : sm.blk_qual_n} players`, sub: `${subSb}`, tip: "Reliability of specialist skill" }
@@ -311,7 +313,7 @@
       yLabel: `${lblEff}${state.specRecent ? " (Last 7d)" : ""} (pts / 100, m=${mS})`,
       selIdx,
       tipHtml: p => isSrv
-        ? `<b>${esc(p.name)}</b><br/>SP-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SP-RAPM: ${fmt(p.srv_rapm, 2, true)}<br/>Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt) · Ace%: ${fmt(p.ace_pct, 1)}% · SetRcv%: ${p.set_rcv_pct !== null ? fmt(p.set_rcv_pct, 1) + "%" : "-"}`
+        ? `<b>${esc(p.name)}</b><br/>SP-RAPM: <b>${fmt(p.srv_rapm, 2, true)}</b> (Disr: ${fmt(p.disr_rapm, 2, true)} · Ace/Err: ${fmt(p.ace_err_rapm, 2, true)})<br/>SP-Eff: ${fmt(p.eff, 2, true)} (±${fmt(p.se, 1)}) · Srv: ${p.n} (${p.jmp_n} jmp, ${p.flt_n} flt)<br/>Disrupt%: ${p.disrupt_pct !== null ? fmt(p.disrupt_pct, 1) + "%" : "-"} · Ace%: ${fmt(p.ace_pct, 1)}% · Err%: ${fmt(p.err_pct, 1)}%`
         : `<b>${esc(p.name)}</b><br/>Blk-Eff: <b>${fmt(p.eff, 2, true)}</b> (±${fmt(p.se, 1)}) · SrvRAPM: ${fmt(p.srv_rapm, 2, true)}<br/>BlkEPA/100R: ${fmt(p.blk_epa_r, 2, true)} · Blk: ${p.n} (${p.stuff_n} stuff, ${p.inplay_n} touch, ${p.err_n} err)`,
       onSelect: pickSel
     });
@@ -323,19 +325,19 @@
           <div class="muted">${isSrv ? (p.flt_pct >= 50 ? "Float-heavy" : "Jump server") : (p.stuff_pct >= 35 ? "Stuff blocker" : "Touch blocker")} · ${p.rallies}R</div>
         </div>
         <div style="text-align:right;">
-          <div class="muted">${lblEff} (m=${mS})</div>
-          <div class="kpi-val tabnum ${valCls(p.eff)}">${fmt(p.eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.se, 1)}</span></div>
+          <div class="muted">${isSrv ? "SP-RAPM" : `${lblEff} (m=${mS})`}</div>
+          <div class="kpi-val tabnum ${valCls(isSrv ? (p.srv_rapm ?? p.eff) : p.eff)}">${isSrv ? fmt(p.srv_rapm, 2, true) : `${fmt(p.eff, 2, true)} <span class="muted" style="font-size:var(--text-sm);font-weight:500;">±${fmt(p.se, 1)}</span>`}</div>
         </div>
       </div>
       ${detailGridHtml(isSrv ? [
-        ["SP-Eff raw (m=0) / RAPM", `${fmt(p.eff_raw, 2, true)} / ${fmt(p.srv_rapm, 2, true)}`, valCls(p.srv_rapm ?? p.eff_raw)],
-        ["SP-VPM (/100R) / OppSoS", `${fmt(p.sp_vpm, 2, true)} / ${fmt(p.opp_sos, 2, true)}`, ""],
+        ["Disr-RAPM / AceErr-RAPM", `${fmt(p.disr_rapm, 2, true)} / ${fmt(p.ace_err_rapm, 2, true)}`, valCls(p.disr_rapm ?? p.ace_err_rapm)],
+        ["SP-Eff (m=" + mS + ") / raw", `${fmt(p.eff, 2, true)} / ${fmt(p.eff_raw, 2, true)}`, valCls(p.eff)],
+        ["Disrupt% / Float%", `${p.disrupt_pct !== null ? fmt(p.disrupt_pct, 1) + "%" : "-"} / ${fmt(p.flt_pct, 1)}%`, ""],
+        ["TrueAce% / SrvErr%", `${fmt(p.ace_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["Jump / Float SP-Eff", `${fmt(p.jmp_eff, 1, true)} / ${fmt(p.flt_eff, 1, true)}`, ""],
         ["Serves (Jmp / Flt)", `${p.n} (${p.jmp_n} / ${p.flt_n})`, ""],
-        ["TrueAce% / SrvErr%", `${fmt(p.ace_pct, 1)}% / ${fmt(p.err_pct, 1)}%`, ""],
         ["SetRcv% / NonSet2T%", `${p.set_rcv_pct !== null ? fmt(p.set_rcv_pct, 1) + "%" : "-"} / ${p.nonset_t2_pct !== null ? fmt(p.nonset_t2_pct, 1) + "%" : "-"}`, ""],
-        ["Opp InSys% / Float%", `${fmt(p.opp_g3_pct, 1)}% / ${fmt(p.flt_pct, 1)}%`, ""],
-        [`Last 7d (${p.rec_n} srv) · VPM`, `${fmt(p.rec_eff, 2, true)} · ${fmt(p.vpm, 2, true)}`, ""]
+        ["OppSoS · Last 7d (" + p.rec_n + ")", `${fmt(p.opp_sos, 2, true)} · ${fmt(p.rec_eff, 2, true)}`, ""]
       ] : [
         ["Blk-Eff raw (m=0)", fmt(p.eff_raw, 2, true), valCls(p.eff_raw)],
         ["Blk-VPM (/100R)", fmt(p.blk_vpm, 2, true), valCls(p.blk_vpm)],
@@ -352,16 +354,16 @@
 
     const cols = isSrv ? [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
-      { k: "eff", lbl: "SP-Eff", tip: "RB-SR-Eq serve pressure pts/100 serves above baseline" },
-      { k: "srv_rapm", lbl: "SP-RAPM", tip: "Opponent- and teammate-adjusted RB-SR-Eq Serve-RAPM (pts/100 serves)" },
-      { k: "sp_vpm", lbl: "SP-VPM", tip: "Serve Pressure per 100 rallies (m=150)" },
-      { k: "n", lbl: "Srv", tip: "Total human serves tracked" },
+      { k: "srv_rapm", lbl: "SP-RAPM", tip: "Opponent- and teammate-adjusted serve rating combining aces/faults + 3x non-ace disruption" },
+      { k: "disr_rapm", lbl: "Disr-RAPM", tip: "Opponent- and teammate-adjusted pure disruption on received serves (excludes aces & faults)" },
+      { k: "disrupt_pct", lbl: "Disrupt%", tip: "Share of received serves that prevent a clean in-system pass and set" },
       { k: "ace_pct", lbl: "Ace%", tip: "True ace percentage" },
       { k: "err_pct", lbl: "Err%", tip: "Serve fault percentage" },
+      { k: "eff", lbl: "SP-Eff", tip: "Unadjusted serve pressure per 100 serves (m slider)" },
+      { k: "n", lbl: "Srv", tip: "Total human serves tracked" },
       { k: "set_rcv_pct", lbl: "SetRcv%", tip: "Share of received serves forcing the opposing designated setter to take 1st contact" },
       { k: "nonset_t2_pct", lbl: "NonSet2T%", tip: "Share of 2nd-touch sets taken by a non-designated setter" },
-      { k: "opp_sos", lbl: "OppSoS", tip: "Average receiving-team strength faced (pts/100; positive = tougher receivers)" },
-      { k: "opp_g3_pct", lbl: "OppG3%", tip: "Opponent G3 in-system pass rate allowed" },
+      { k: "opp_sos", lbl: "OppSoS", tip: "Average receiving-team strength faced (positive = tougher receivers)" },
       { k: "rec_eff", lbl: "7d", tip: "Last 7 days SP-Eff" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
     ] : [
@@ -383,16 +385,16 @@
       pickSel,
       r => isSrv ? `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
-        <td class="right ${valCls(r.eff)}"><b>${fmt(r.eff, 2, true)}</b></td>
-        <td class="right ${valCls(r.srv_rapm)}">${fmt(r.srv_rapm, 2, true)}</td>
-        <td class="right">${fmt(r.sp_vpm, 2, true)}</td>
-        <td class="right">${r.n}</td>
+        <td class="right ${valCls(r.srv_rapm)}"><b>${fmt(r.srv_rapm, 2, true)}</b></td>
+        <td class="right ${valCls(r.disr_rapm)}">${fmt(r.disr_rapm, 2, true)}</td>
+        <td class="right">${r.disrupt_pct !== null ? fmt(r.disrupt_pct, 1) + "%" : "-"}</td>
         <td class="right">${fmt(r.ace_pct, 1)}%</td>
         <td class="right">${fmt(r.err_pct, 1)}%</td>
+        <td class="right ${valCls(r.eff)}">${fmt(r.eff, 2, true)}</td>
+        <td class="right">${r.n}</td>
         <td class="right">${r.set_rcv_pct !== null ? fmt(r.set_rcv_pct, 1) + "%" : "-"}</td>
         <td class="right">${r.nonset_t2_pct !== null ? fmt(r.nonset_t2_pct, 1) + "%" : "-"}</td>
         <td class="right ${valCls(r.opp_sos)}">${fmt(r.opp_sos, 2, true)}</td>
-        <td class="right">${r.opp_g3_pct !== null ? fmt(r.opp_g3_pct, 1) + "%" : "-"}</td>
         <td class="right ${valCls(r.rec_eff)}">${fmt(r.rec_eff, 1, true)}</td>
         <td class="right">${fmt(r.vpm, 2, true)}</td>` : `
         <td class="left"><b>${esc(r.name)}</b>${r.qualified ? "" : ' <span class="muted">(unq)</span>'}</td>
@@ -461,7 +463,7 @@
       card("Spiker A-Eff", "spiker", sp, o => (100 * o.sum_epa) / (o.att + 40), sp ? (rm.spk_sigma || 25) / Math.sqrt(sp.att + 40) : 0, sp ? `${sp.att} att · Hit ${fmtPct(sp.true_hit, 1)}` : "", "spiker", i => { state.rKSel = i; }),
       card("Setter S-Eff (Arch EB)", "setter", st, o => o.s_eff, st ? (st.s_arch_se ?? ((rm.set_sigma || 18) / Math.sqrt(st.act + 40))) : 0, st ? `${st.act} acts · Att% ${fmt(st.att_pct, 1)}%` : "", "setter", i => { state.rSSel = i; }),
       card("Libero L-Eff", "libero", lb, getLiberoEff, libSe, lb ? `${lb.fc_n} FC · InSys ${fmt(lb.in_sys, 1)}% · 2nd ${fmt(lb.sec_pct, 1)}%` : "", "libero", i => { state.rLSel = i; }),
-      card("Serve SP-Eff", "srv", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 20) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
+      card("Serve SP-Eff", "srv", sv, o => (100 * o.sum_d) / (o.n + 40), sv ? (sm.srv_sigma || 25) / Math.sqrt(sv.n + 40) : 0, sv ? `${sv.n} srv · Disr ${fmt(sv.disr_rapm, 2, true)} · Ace ${fmt(sv.ace_pct, 1)}%` : "", "specialists", i => { state.specMode = "srv"; state.specSelSrv = i; }),
       ...(hasBlockers ? [card("Block Blk-Eff", "blk", bk, o => (100 * o.sum_d) / (o.n + BLK_EFF_SHRINK), bk ? (sm.blk_sigma || 30) / Math.sqrt(bk.n + BLK_EFF_SHRINK) : 0, bk ? `${bk.n} blk · Stuff ${fmt(bk.stuff_pct, 1)}%` : "", "specialists", i => { state.specMode = "blk"; state.specSelBlk = i; })] : [])
     ];
     el.classList.toggle("ledger-5", hasBlockers);

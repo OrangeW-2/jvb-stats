@@ -1,5 +1,11 @@
 # What's New
 
+## 2026-12-28 — Fairer Serve Ratings (Disruption + Aces)
+
+- **Disruption now counts just as much as aces in tough lobbies:** Before, strong servers mostly got judged on aces, which naturally gave a big boost to players facing weaker passers. Now **Serve Eff** and `SP-RAPM` (overall serve rating) weigh knocking the other team off balance right alongside aces and faults, and adjust for how strong the opposing receivers are.
+- **Better track of tough passes:** Serves now get proper credit when they force a low shank, a tight overpass, the enemy setter to take the first ball, a non-setter to step in and set, a wild high-charge rescue set, or a deep pass far off the net. A clean second-touch attack or tip by the setter now counts against the server instead of looking like disruption.
+- **New pure Disruption score and cleaner Disrupt %:** The Server leaderboard now shows `Disr-RAPM` / **Disrupt** (how much a serve disrupts passing even without scoring an ace) and an updated **Disrupt %** (how often a received serve stops a clean pass and set).
+
 ## 2026-12-28 — Last 14d Role Trends
 
 - **See your recent progress in every role:** Open any player's **Player Card → Roles** tab to see how they played over the **last 14 days** compared to their earlier games for Spiker, Setter, Libero, Server, and Blocker. Each role also tracks key everyday stats like kill %, error %, attackable %, serve passing, digging, ace %, fault %, and stuff %.

@@ -79,20 +79,20 @@
     },
     srv: {
       label: "Server", short: "SRV", advTab: "specialists", color: "var(--role-server)", ink: "var(--role-server)", src: specServers,
-      eff: r => (100 * r.sum_d) / (r.n + 40),
+      eff: r => r.srv_rapm ?? ((100 * r.sum_d) / (r.n + 40)),
       gridCols: "minmax(180px,1.6fr) repeat(5, minmax(66px,0.65fr))",
-      desc: "Qualified Servers (min 300 rallies, 35 serves) ranked by pressure and points created from the service line.",
-      primaryStat: r => `${fmt(r.ace_pct, 1)}% aces`,
+      desc: "Qualified Servers (min 300 rallies, 35 serves) ranked by aces and passing disruption, adjusted for opponent strength.",
+      primaryStat: r => `${fmt(r.ace_pct, 1)}% aces · ${r.disrupt_pct !== null ? fmt(r.disrupt_pct, 0) + "% disrupt" : "-"}`,
       detail: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float) · ${fmt(r.err_pct, 1)}% faults`,
-      tip: "How well this player scores aces and disrupts opposing passers.",
+      tip: "How well this player disrupts passers and scores aces against the receivers they face.",
       sub: r => `${r.n.toLocaleString()} serves (${r.jmp_n} jump, ${r.flt_n} float)`,
-      podiumStat: r => `${fmt(r.ace_pct, 1)}% aces · ${fmt(r.err_pct, 1)}% fault`,
+      podiumStat: r => `${fmt(r.ace_pct, 1)}% aces · ${r.disrupt_pct !== null ? fmt(r.disrupt_pct, 0) + "% disr" : "-"}`,
       cols: [
-        { lbl: "Serve Eff", sortKey: "eff", tip: "Serving impact per 100 serves compared to an average server (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Serve Eff", sortKey: "eff", tip: "Overall serving impact balancing aces/faults and passing disruption, adjusted for receiver strength (0.0 = average)", val: (r, eff) => fmt(eff, 1, true), main: true },
+        { lbl: "Disrupt", sortKey: "disr_rapm", tip: "How strongly received serves knock passing off balance, excluding aces and faults (0.0 = average)", val: r => fmt(r.disr_rapm, 2, true) },
+        { lbl: "Disrupt %", sortKey: "disrupt_pct", tip: "How often a received serve breaks a clean pass and set", val: r => r.disrupt_pct !== null ? fmt(r.disrupt_pct, 1) + "%" : "-" },
         { lbl: "Ace %", sortKey: "ace_pct", tip: "How often a serve scores an ace or forces an unplayable pass", val: r => fmt(r.ace_pct, 1) + "%" },
-        { lbl: "Fault %", sortKey: "err_pct", asc: true, tip: "How often a serve goes out or into the net (lower is better)", val: r => fmt(r.err_pct, 1) + "%" },
-        { lbl: "Disrupt %", sortKey: "disrupt_pct", sortVal: r => r.opp_g3_pct !== null ? (100 - r.opp_g3_pct) : null, tip: "How often a received serve stops the other team from running a clean attack (noisier in small samples)", val: r => r.opp_g3_pct !== null ? fmt(100 - r.opp_g3_pct, 1) + "%" : "-" },
-        { lbl: "Aces / 100R", sortKey: "aces_100r", sortVal: r => (r.n / Math.max(1, r.rallies)) * r.ace_pct, tip: "Aces and forced failed passes scored per 100 rallies played", val: r => fmt((r.n / Math.max(1, r.rallies)) * r.ace_pct, 1) }
+        { lbl: "Fault %", sortKey: "err_pct", asc: true, tip: "How often a serve goes out or into the net (lower is better)", val: r => fmt(r.err_pct, 1) + "%" }
       ]
     },
     blk: {
