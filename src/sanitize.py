@@ -571,3 +571,164 @@ def rally_session_rank(src: str, count: int) -> tuple[int, int]:
     if count <= 0:
         return (-1, 0)
     return (1 if src != "vbr" else 0, count)
+
+
+PROFILE_DEDUP_MAX_DT = 60.0
+PROFILE_BOX_DEDUP_MAX_DT = 240.0
+VBR_SAME_END_DUP_MAX_DT = 240.0
+VBR_SAME_END_DUR_MAX_DIFF = 10.0
+VBR_EXACT_COPY_DUR_MAX_DIFF = 1.0
+VBR_SIMUL_SAME_END_MAX_DT = 30.0
+VBR_SIMUL_DUP_MAX_DT = 120.0
+VBR_MIN_REMATCH_GAP_S = 15.0
+VBR_OVERLAP_DUP_MAX_DT = 480.0
+VBR_EARLY_LEAVE_SLACK_S = 30.0
+VBR_START_ALIGN_MAX_DT = 180.0
+RALLY_SEED_CLUSTER_MAX_DT = 280.0
+PROFILE_BOX_STAT_KEYS: tuple[str, ...] = ("pts", "spk", "blk", "rcv", "set", "ast", "ace", "dig")
+
+
+def vbr_same_match_meta(
+    mt_a: float,
+    meta_a: dict[str, Any],
+    mt_b: float,
+    meta_b: dict[str, Any],
+    last_pt_a: dict[str, Any] | None = None,
+    last_pt_b: dict[str, Any] | None = None,
+) -> bool:
+    """Return True if two same-seed `.vbr` rows belong to the same match."""
+    if mt_a > mt_b:
+        mt_a, meta_a, last_pt_a, mt_b, meta_b, last_pt_b = mt_b, meta_b, last_pt_b, mt_a, meta_a, last_pt_a
+    dt = mt_b - mt_a
+    da = float(meta_a.get("duration") or 0.0)
+    db = float(meta_b.get("duration") or 0.0)
+    same_end = (
+        meta_a.get("home_sets") is not None
+        and meta_a.get("away_sets") is not None
+        and meta_a.get("home_sets") == meta_b.get("home_sets")
+        and meta_a.get("away_sets") == meta_b.get("away_sets")
+        and meta_a.get("home_score") == meta_b.get("home_score")
+        and meta_a.get("away_score") == meta_b.get("away_score")
+        and (last_pt_a == last_pt_b or not last_pt_a or not last_pt_b)
+    )
+    if same_end and da > 0.0 and db > 0.0 and abs(da - db) <= VBR_EXACT_COPY_DUR_MAX_DIFF:
+        return True
+    if dt <= VBR_SAME_END_DUP_MAX_DT and same_end and (
+        dt <= VBR_SIMUL_SAME_END_MAX_DT
+        or da <= 0.0
+        or db <= 0.0
+        or abs(da - db) <= VBR_SAME_END_DUR_MAX_DIFF
+        or dt < db - VBR_MIN_REMATCH_GAP_S
+    ):
+        return True
+    if dt <= VBR_SIMUL_DUP_MAX_DT and (db <= 0.0 or dt < db - VBR_MIN_REMATCH_GAP_S):
+        return True
+    if dt <= VBR_OVERLAP_DUP_MAX_DT:
+        hs_a = int(meta_a.get("home_sets") or 0)
+        aws_a = int(meta_a.get("away_sets") or 0)
+        stw_a = int(meta_a.get("sets_to_win") or 0)
+        hs_b = int(meta_b.get("home_sets") or 0)
+        aws_b = int(meta_b.get("away_sets") or 0)
+        a_incomplete = (
+            meta_a.get("home_sets") is not None
+            and meta_a.get("away_sets") is not None
+            and (hs_a == aws_a or (stw_a > 0 and max(hs_a, aws_a) < stw_a))
+        )
+        if (
+            (db > 0.0 and dt < db - VBR_EARLY_LEAVE_SLACK_S and (da <= 0.0 or abs((mt_b - db) - (mt_a - da)) <= VBR_START_ALIGN_MAX_DT))
+            or (a_incomplete and hs_b >= hs_a and aws_b >= aws_a)
+        ):
+            return True
+    return False
+
+
+def cluster_same_seed_vbr(
+    items: list[tuple[float, dict[str, Any], dict[str, Any] | None, Any]],
+) -> list[list[tuple[float, dict[str, Any], dict[str, Any] | None, Any]]]:
+    """Partition same-seed `(mtime_ts, meta, last_pt, payload)` rows into distinct match clusters."""
+    if len(items) <= 1:
+        return [list(items)] if items else []
+    ordered = sorted(items, key=lambda it: it[0])
+    clusters: list[list[tuple[float, dict[str, Any], dict[str, Any] | None, Any]]] = [[ordered[0]]]
+    for it in ordered[1:]:
+        for cl in clusters:
+            if any(vbr_same_match_meta(p[0], p[1], it[0], it[1], p[2], it[2]) for p in cl):
+                cl.append(it)
+                break
+        else:
+            clusters.append([it])
+    return clusters
+
+
+def vbr_cluster_session_key(seed: int, multi: bool, min_mt: float) -> str:
+    """Return the SQLite `pbp_sessions.session_key` for one match cluster of a seed."""
+    return f"seed:{seed}@{int(round(min_mt))}" if multi else f"seed:{seed}"
+
+
+def parse_seed_from_session_key(sk: str) -> int | None:
+    """Parse integer `match_seed` from `seed:<id>` or `seed:<id>@<ts>` session keys."""
+    if not sk.startswith("seed:"):
+        return None
+    head = sk[5:].split("@", 1)[0].strip()
+    if head and head.lstrip("-").isdigit() and head != "-":
+        return int(head)
+    return None
+
+
+def cluster_seed_rally_sessions(
+    sessions: list[tuple[float, Any]],
+    max_dt: float = RALLY_SEED_CLUSTER_MAX_DT,
+) -> list[list[tuple[float, Any]]]:
+    """Group `(end_ts, payload)` rally sessions sharing a seed into chronological match clusters."""
+    if len(sessions) <= 1:
+        return [list(sessions)] if sessions else []
+    ordered = sorted(sessions, key=lambda it: it[0])
+    clusters: list[list[tuple[float, Any]]] = [[ordered[0]]]
+    for it in ordered[1:]:
+        if it[0] - clusters[-1][-1][0] <= max_dt:
+            clusters[-1].append(it)
+        else:
+            clusters.append([it])
+    return clusters
+
+
+def profile_last_set_score(m: dict[str, Any]) -> tuple[int, int] | None:
+    """Return sorted `(low, high)` ints for a profile match's final set score, or None."""
+    ss = m.get("set_scores")
+    if not isinstance(ss, list) or not ss:
+        return None
+    last = ss[-1]
+    if not isinstance(last, (list, tuple)) or len(last) < 2:
+        return None
+    a, b = last[0], last[1]
+    if isinstance(a, bool) or isinstance(b, bool) or not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+        return None
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return None
+    ia, ib = int(round(a)), int(round(b))
+    return (ia, ib) if ia <= ib else (ib, ia)
+
+
+def vbr_end_score(meta: dict[str, Any]) -> tuple[int, int] | None:
+    """Return sorted `(low, high)` ints for a `.vbr` replay's final set point score, or None."""
+    hs, aws = meta.get("home_score"), meta.get("away_score")
+    if hs is None or aws is None or isinstance(hs, bool) or isinstance(aws, bool):
+        return None
+    if not isinstance(hs, (int, float)) or not isinstance(aws, (int, float)):
+        return None
+    if not (math.isfinite(hs) and math.isfinite(aws)):
+        return None
+    ih, ia = int(round(hs)), int(round(aws))
+    return (ih, ia) if ih <= ia else (ia, ih)
+
+
+def profile_box_sig_match(
+    box_a: dict[str, tuple[int, ...]],
+    box_b: dict[str, tuple[int, ...]],
+) -> bool:
+    """Return True when shared human players have matching non-zero profile box stat lines."""
+    common = box_a.keys() & box_b.keys()
+    req = 1 if min(len(box_a), len(box_b)) <= 1 else 2
+    if len(common) < req:
+        return False
+    return sum(1 for k in common if box_a[k] == box_b[k] and any(box_a[k])) >= req

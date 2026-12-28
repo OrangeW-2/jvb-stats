@@ -180,39 +180,120 @@ def invalidate_verify_counts(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = ?", (VERIFY_COUNTS_META_KEY,))
 
 
-def _read_vbr_pbp_cache_meta_ext(
+def _read_vbr_pbp_cache_meta_ver(
     conn: sqlite3.Connection,
-) -> tuple[bool, dict[str, int], dict[str, int], dict[str, int], dict[str, list[int]]]:
+) -> tuple[str | None, dict[str, int], dict[str, int], dict[str, int], dict[str, list[int]]]:
     import corpus_db as cdb
 
     row = conn.execute(
         "SELECT value FROM meta WHERE key = ?", (cdb.VBR_PBP_CACHE_META_KEY,)
     ).fetchone()
     if row is None:
-        return False, {}, {}, {}, {}
+        return None, {}, {}, {}, {}
     try:
         doc = json.loads(row[0])
     except (TypeError, ValueError):
-        return False, {}, {}, {}, {}
-    if not isinstance(doc, dict) or doc.get("ver") != cdb.VBR_PBP_CACHE_VER:
-        return False, {}, {}, {}, {}
+        return None, {}, {}, {}, {}
+    ver = doc.get("ver") if isinstance(doc, dict) else None
+    if ver not in (cdb.VBR_PBP_CACHE_VER, cdb.VBR_PBP_CACHE_V8):
+        return None, {}, {}, {}, {}
+    want_len = 6 if ver == cdb.VBR_PBP_CACHE_VER else 4
 
     def _int_map(raw: Any) -> dict[str, int]:
         if not isinstance(raw, dict):
             return {}
-        return {
-            str(k): int(v)
-            for k, v in raw.items()
-            if not isinstance(v, bool) and isinstance(v, int)
-        }
+        return {str(k): int(v) for k, v in raw.items() if not isinstance(v, bool) and isinstance(v, int)}
 
     raw_rich = doc.get("rich") if isinstance(doc.get("rich"), dict) else {}
     rich_map = {
-        str(k): [int(x) for x in v[:4]]
+        str(k): [int(x) for x in v]
         for k, v in raw_rich.items()
-        if isinstance(v, list) and len(v) == 4 and all(not isinstance(x, bool) and isinstance(x, int) for x in v)
+        if isinstance(v, list) and len(v) == want_len and all(not isinstance(x, bool) and isinstance(x, int) for x in v)
     }
-    return True, _int_map(doc.get("seeds")), _int_map(doc.get("empty")), _int_map(doc.get("blk_done")), rich_map
+    return str(ver), _int_map(doc.get("seeds")), _int_map(doc.get("empty")), _int_map(doc.get("blk_done")), rich_map
+
+
+def _read_vbr_pbp_cache_meta_ext(
+    conn: sqlite3.Connection,
+) -> tuple[bool, dict[str, int], dict[str, int], dict[str, int], dict[str, list[int]]]:
+    import corpus_db as cdb
+
+    ver, seeds, empty, blk_done, rich = _read_vbr_pbp_cache_meta_ver(conn)
+    return ver == cdb.VBR_PBP_CACHE_VER, seeds, empty, blk_done, rich
+
+
+def vbr_seed_stats(conn: sqlite3.Connection) -> tuple[dict[int, list[int]], dict[int, tuple[int, int, int, int]]]:
+    """Return `(seed_fp, v8_max_rich)` per integer match_seed from `vbr_replays`."""
+    import corpus_db as cdb
+
+    has_cc = has_column(conn, "vbr_replays", "coord_count")
+    has_sp = has_column(conn, "vbr_replays", "has_spatial")
+    sql = (
+        "SELECT json_extract(meta_json, '$.match_seed'), event_count, "
+        + ("COALESCE(coord_count, 0), " if has_cc else "0, ")
+        + ("COALESCE(has_spatial, 0), " if has_sp else "0, ")
+        + "json_extract(meta_json, '$.blk_attr') FROM vbr_replays"
+    )
+    fp_out: dict[int, list[int]] = {}
+    v8_out: dict[int, tuple[int, int, int, int]] = {}
+    for raw_seed, ev_n, cc, hs, b_attr in conn.execute(sql):
+        if (s := cdb._as_seed_int(raw_seed)) is None:
+            continue
+        ev_i, cc_i, hs_i, ba_i = int(ev_n), int(cc or 0), int(hs or 0), int(b_attr or 0)
+        r = (ev_i, cc_i, hs_i, ba_i)
+        if s not in v8_out or r > v8_out[s]:
+            v8_out[s] = r
+        fp = fp_out.get(s)
+        if fp is None:
+            fp_out[s] = [1, ev_i, ev_i, cc_i, hs_i, ba_i]
+        else:
+            fp[0] += 1; fp[1] += ev_i
+            if ev_i > fp[2]: fp[2] = ev_i
+            if cc_i > fp[3]: fp[3] = cc_i
+            if hs_i > fp[4]: fp[4] = hs_i
+            if ba_i > fp[5]: fp[5] = ba_i
+    return fp_out, v8_out
+
+
+def vbr_seed_fingerprints(conn: sqlite3.Connection) -> dict[int, list[int]]:
+    """Return `[row_count, sum_ev, max_ev, max_cc, max_hs, max_blk]` per integer match_seed."""
+    return vbr_seed_stats(conn)[0]
+
+
+def get_cached_vbr_pbp_seeds_conn(conn: sqlite3.Connection) -> set[int]:
+    """Return match_seeds whose VBR PBP cache is current (on v8, only single-row non-vbtsess seeds)."""
+    import corpus_db as cdb
+
+    ver, cached_seeds, cached_empty, _blk, cached_rich = _read_vbr_pbp_cache_meta_ver(conn)
+    if ver is None or (not cached_seeds and not cached_empty):
+        return set()
+    seed_fp, v8_rich = vbr_seed_stats(conn)
+    vbr_seeds: set[int] = set()
+    non_vbr_seeds: set[int] = set()
+    for sk, src, rc in conn.execute("SELECT session_key, src, rally_count FROM pbp_sessions"):
+        if (sd := sanitize.parse_seed_from_session_key(str(sk))) is None:
+            continue
+        if str(src) == "vbr":
+            if int(rc) > 0:
+                vbr_seeds.add(sd)
+        else:
+            non_vbr_seeds.add(sd)
+    out: set[int] = set()
+    if ver == cdb.VBR_PBP_CACHE_VER:
+        for sk_str, cached_ev in cached_seeds.items():
+            if (s := cdb._as_seed_int(sk_str)) is not None and (fp := seed_fp.get(s)) is not None and fp[2] == cached_ev and cached_rich.get(sk_str) == fp and s in vbr_seeds:
+                out.add(s)
+        for sk_str, cached_ev in cached_empty.items():
+            if (s := cdb._as_seed_int(sk_str)) is not None and (fp := seed_fp.get(s)) is not None and fp[2] == cached_ev and cached_rich.get(sk_str) == fp:
+                out.add(s)
+    else:
+        for sk_str, cached_ev in cached_seeds.items():
+            if (s := cdb._as_seed_int(sk_str)) is not None and (fp := seed_fp.get(s)) is not None and fp[0] == 1 and s not in non_vbr_seeds and (mr := v8_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr) and s in vbr_seeds:
+                out.add(s)
+        for sk_str, cached_ev in cached_empty.items():
+            if (s := cdb._as_seed_int(sk_str)) is not None and (fp := seed_fp.get(s)) is not None and fp[0] == 1 and s not in non_vbr_seeds and (mr := v8_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr):
+                out.add(s)
+    return out
 
 
 def vbr_max_rich_by_seed(conn: sqlite3.Connection) -> dict[int, tuple[int, int, int, int]]:
@@ -249,32 +330,44 @@ def cache_vbr_pbp_rallies(
     import corpus_db as cdb
 
     ensure_compat_columns(conn)
-    valid, cached_seeds, cached_empty, cached_blk_done, cached_rich = _read_vbr_pbp_cache_meta_ext(conn)
-    existing_sess: dict[str, tuple[str, int]] = {}
-    block_ok_by_sess: dict[str, bool] = {}
-    null_bo_sess: list[str] = []
+    ver, cached_seeds, cached_empty, cached_blk_done, cached_rich = _read_vbr_pbp_cache_meta_ver(conn)
+    valid = ver == cdb.VBR_PBP_CACHE_VER
+    from_v8 = ver == cdb.VBR_PBP_CACHE_V8
+    vbr_keys_by_seed: dict[int, dict[str, tuple[int, bool]]] = {}
+    non_vbr_keys_by_seed: dict[int, list[str]] = {}
+    null_bo_sess: list[tuple[int, str]] = []
     for sk, src, rc, bo in conn.execute("SELECT session_key, src, rally_count, block_ok FROM pbp_sessions"):
         sk_s = str(sk)
-        existing_sess[sk_s] = (str(src), int(rc))
-        if bo is None:
-            null_bo_sess.append(sk_s)
+        sd = sanitize.parse_seed_from_session_key(sk_s)
+        if sd is None:
+            continue
+        if str(src) != "vbr":
+            non_vbr_keys_by_seed.setdefault(sd, []).append(sk_s)
         else:
-            block_ok_by_sess[sk_s] = bool(bo)
+            vbr_keys_by_seed.setdefault(sd, {})[sk_s] = (int(rc), bool(bo) if bo is not None else False)
+            if bo is None:
+                null_bo_sess.append((sd, sk_s))
 
     if null_bo_sess:
-        for i in range(0, len(null_bo_sess), cdb._SQL_IN_CHUNK):
-            chunk = null_bo_sess[i : i + cdb._SQL_IN_CHUNK]
+        sk_to_seed = {sk_s: sd for sd, sk_s in null_bo_sess}
+        null_keys = list(sk_to_seed)
+        for i in range(0, len(null_keys), cdb._SQL_IN_CHUNK):
+            chunk = null_keys[i : i + cdb._SQL_IN_CHUNK]
             ph = ",".join("?" * len(chunk))
             for sk, bo in conn.execute(
                 f"SELECT session_key, json_extract(rally_json, '$.block_ok') "
                 f"FROM pbp_rallies WHERE rally_idx = 0 AND session_key IN ({ph})",
                 chunk,
             ):
-                block_ok_by_sess[str(sk)] = bool(bo)
+                sk_s = str(sk)
+                sd = sk_to_seed[sk_s]
+                prev_rc = vbr_keys_by_seed[sd][sk_s][0]
+                vbr_keys_by_seed[sd][sk_s] = (prev_rc, bool(bo))
 
     rows_by_seed: dict[int, list[str]] = {}
     max_ev: dict[int, int] = {}
-    max_rich: dict[int, tuple[int, int, int, int]] = {}
+    v8_rich: dict[int, tuple[int, int, int, int]] = {}
+    seed_fp: dict[int, list[int]] = {}
     blk_seeds: set[int] = set()
     for rk, ev_n, cc, hs, raw_seed, b_attr in conn.execute(
         "SELECT replay_key, event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
@@ -283,37 +376,50 @@ def cache_vbr_pbp_rallies(
     ):
         if (s := cdb._as_seed_int(raw_seed)) is None:
             continue
-        ev_i = int(ev_n)
-        r = (ev_i, int(cc or 0), int(hs or 0), int(b_attr or 0))
+        ev_i, cc_i, hs_i, ba_i = int(ev_n), int(cc or 0), int(hs or 0), int(b_attr or 0)
+        r = (ev_i, cc_i, hs_i, ba_i)
         rows_by_seed.setdefault(s, []).append(rk)
         if s not in max_ev or ev_i > max_ev[s]:
             max_ev[s] = ev_i
-        if s not in max_rich or r > max_rich[s]:
-            max_rich[s] = r
-        if b_attr:
+        if s not in v8_rich or r > v8_rich[s]:
+            v8_rich[s] = r
+        fp = seed_fp.get(s)
+        if fp is None:
+            seed_fp[s] = [1, ev_i, ev_i, cc_i, hs_i, ba_i]
+        else:
+            fp[0] += 1; fp[1] += ev_i
+            if ev_i > fp[2]: fp[2] = ev_i
+            if cc_i > fp[3]: fp[3] = cc_i
+            if hs_i > fp[4]: fp[4] = hs_i
+            if ba_i > fp[5]: fp[5] = ba_i
+        if ba_i:
             blk_seeds.add(s)
 
     pending_seeds: dict[int, list[str]] = {}
     meta_dirty = not valid
     for s, m_ev in max_ev.items():
-        s_str, sess = str(s), existing_sess.get(f"seed:{s}")
-        m_rich = list(max_rich[s])
-        if sess is not None and sess[0] != "vbr":
-            if (
-                cached_seeds.pop(s_str, None) is not None
-                or cached_empty.pop(s_str, None) is not None
-                or cached_blk_done.pop(s_str, None) is not None
-                or cached_rich.pop(s_str, None) is not None
+        s_str = str(s)
+        existing_vbr = vbr_keys_by_seed.get(s, {})
+        has_pos_vbr = any(rc > 0 for rc, _ in existing_vbr.values())
+        any_bo = any(bo for _, bo in existing_vbr.values())
+        blk_ok = s not in blk_seeds or any_bo or cached_blk_done.get(s_str) == m_ev
+        if valid:
+            rich_ok = cached_rich.get(s_str) == seed_fp[s]
+            if rich_ok and blk_ok and (
+                (has_pos_vbr and cached_seeds.get(s_str) == m_ev)
+                or (not has_pos_vbr and cached_empty.get(s_str) == m_ev)
             ):
-                meta_dirty = True
-            continue
-        blk_ok = s not in blk_seeds or block_ok_by_sess.get(f"seed:{s}", False) or cached_blk_done.get(s_str) == m_ev
-        rich_ok = cached_rich.get(s_str) == m_rich
-        if sess is not None and sess[1] > 0:
-            if cached_seeds.get(s_str) == m_ev and blk_ok and rich_ok:
                 continue
-        elif cached_empty.get(s_str) == m_ev and blk_ok and rich_ok:
-            continue
+        elif from_v8 and len(rows_by_seed[s]) == 1 and s not in non_vbr_keys_by_seed:
+            pos_single = existing_vbr.get(f"seed:{s}")
+            v8_ok = cached_rich.get(s_str) == list(v8_rich[s])
+            if v8_ok and blk_ok and (
+                (pos_single is not None and pos_single[0] > 0 and cached_seeds.get(s_str) == m_ev)
+                or (not existing_vbr and cached_empty.get(s_str) == m_ev)
+            ):
+                cached_rich[s_str] = seed_fp[s]
+                meta_dirty = True
+                continue
         pending_seeds[s] = rows_by_seed[s]
 
     if not pending_seeds and not meta_dirty:
@@ -321,10 +427,23 @@ def cache_vbr_pbp_rallies(
 
     sessions_updated = rallies_written = empty_count = 0
     pbp_deleted = False
-    reconstructed: dict[int, list[dict[str, Any]]] = {}
+    reconstructed: dict[int, list[tuple[str, list[dict[str, Any]]]]] = {}
     if pending_seeds:
         import ingest as ing
         import vbr_pbp
+
+        vb_end_ts_by_seed: dict[int, list[float]] = {}
+        vb_keys = [sk_s for s in pending_seeds for sk_s in non_vbr_keys_by_seed.get(s, ())]
+        for i in range(0, len(vb_keys), cdb._SQL_IN_CHUNK):
+            chunk = vb_keys[i : i + cdb._SQL_IN_CHUNK]
+            ph = ",".join("?" * len(chunk))
+            for sk, mx_ts in conn.execute(
+                f"SELECT session_key, MAX(json_extract(rally_json, '$.ts')) FROM pbp_rallies "
+                f"WHERE session_key IN ({ph}) GROUP BY session_key",
+                chunk,
+            ):
+                if mx_ts is not None and (sd := sanitize.parse_seed_from_session_key(str(sk))) is not None:
+                    vb_end_ts_by_seed.setdefault(sd, []).append(float(mx_ts))
 
         if sid_latest is None or name_to_sid is None or prof_recs is None:
             p_rows = conn.execute("SELECT match_json FROM profile_matches ORDER BY ts_int, match_key").fetchall()
@@ -339,7 +458,7 @@ def cache_vbr_pbp_rallies(
         prof_idx = ing._mode_ts_index(prof_recs) if prof_recs else None
         all_keys = [rk for rks in pending_seeds.values() for rk in rks]
         key_to_seed = {rk: s for s, rks in pending_seeds.items() for rk in rks}
-        best: dict[int, tuple[tuple[int, int, int, int], list[dict[str, Any]]]] = {}
+        rows_loaded: dict[int, list[tuple[float, dict[str, Any], dict[str, Any] | None, Any]]] = {}
         for i in range(0, len(all_keys), cdb._SQL_IN_CHUNK):
             chunk = all_keys[i : i + cdb._SQL_IN_CHUNK]
             ph = ",".join("?" * len(chunk))
@@ -350,44 +469,84 @@ def cache_vbr_pbp_rallies(
             ):
                 s = key_to_seed[rk]
                 meta_obj = json.loads(mj)
+                slots_obj = json.loads(sj)
                 evs_obj = json.loads(ej)
-                rs, _ = vbr_pbp.reconstruct_with_stats(
-                    fn, float(mt), meta_obj, json.loads(sj), evs_obj,
-                    sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
-                )
+                last_pt: dict[str, Any] | None = None
+                for ev in reversed(evs_obj):
+                    if isinstance(ev, dict) and ev.get("k") == "point" and isinstance(ev.get("d"), dict):
+                        last_pt = ev["d"]
+                        break
                 cc = int(cc_col) if cc_col is not None else sanitize.vbr_event_coord_count(evs_obj)
-                rank = (int(bool(rs and rs[0].get("block_ok"))), len(rs), cc, int(ev_n))
-                if s not in best or rank > best[s][0]:
-                    best[s] = (rank, rs)
-        reconstructed = {s: [sanitize.strip_forbidden_keys(r) for r in pair[1]] for s, pair in best.items()}
-        sanitize.assert_no_forbidden_keys(list(reconstructed.values()))
+                rows_loaded.setdefault(s, []).append((float(mt), meta_obj, last_pt, (fn, float(mt), int(ev_n), cc, meta_obj, slots_obj, evs_obj)))
+
+        for s in pending_seeds:
+            items = rows_loaded.get(s, [])
+            clusters = sanitize.cluster_same_seed_vbr(items)
+            vb_ts_list = vb_end_ts_by_seed.get(s, ())
+            valid_clusters: list[tuple[float, list[dict[str, Any]]]] = []
+            for cl in clusters:
+                cmin, cmax = min(x[0] for x in cl), max(x[0] for x in cl)
+                if any(cmin - sanitize.RALLY_SEED_CLUSTER_MAX_DT <= vt <= cmax + sanitize.RALLY_SEED_CLUSTER_MAX_DT for vt in vb_ts_list):
+                    continue
+                best_rank: tuple[int, int, int, int] | None = None
+                best_rs: list[dict[str, Any]] = []
+                for _, _, _, (fn, mt, ev_n, cc, meta_obj, slots_obj, evs_obj) in cl:
+                    rs, _ = vbr_pbp.reconstruct_with_stats(
+                        fn, mt, meta_obj, slots_obj, evs_obj,
+                        sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
+                    )
+                    rank = (len(rs), int(bool(rs and rs[0].get("block_ok"))), cc, ev_n)
+                    if best_rank is None or rank > best_rank:
+                        best_rank, best_rs = rank, rs
+                if best_rs:
+                    valid_clusters.append((cmin, [sanitize.strip_forbidden_keys(r) for r in best_rs]))
+            use_multi = len(valid_clusters) > 1 or f"seed:{s}" in non_vbr_keys_by_seed.get(s, ())
+            assigned: list[tuple[str, list[dict[str, Any]]]] = []
+            used_sks: set[str] = set()
+            for cmin, rs in valid_clusters:
+                sk_ts = cmin
+                sk = sanitize.vbr_cluster_session_key(s, use_multi, sk_ts)
+                while sk in used_sks:
+                    sk_ts += 1.0
+                    sk = sanitize.vbr_cluster_session_key(s, True, sk_ts)
+                used_sks.add(sk)
+                assigned.append((sk, rs))
+            reconstructed[s] = assigned
+        sanitize.assert_no_forbidden_keys([rs for pair_list in reconstructed.values() for _, rs in pair_list])
 
     now_iso = cdb._utc_now_iso()
     with conn:
-        for s, rs in reconstructed.items():
-            sk, s_str, m_ev = f"seed:{s}", str(s), max_ev[s]
-            row = conn.execute("SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?", (sk,)).fetchone()
-            if row is not None and str(row[0]) != "vbr":
-                cached_seeds.pop(s_str, None)
-                cached_empty.pop(s_str, None)
-                cached_blk_done.pop(s_str, None)
-                cached_rich.pop(s_str, None)
-                continue
-            rich_changed = cached_rich.get(s_str) != list(max_rich[s])
-            if rs:
+        for s, assigned in reconstructed.items():
+            s_str, m_ev = str(s), max_ev[s]
+            existing_vbr = vbr_keys_by_seed.get(s, {})
+            rich_changed = cached_rich.get(s_str) != seed_fp[s]
+            kept_sks: set[str] = set()
+            seed_touched = False
+            for sk, rs in assigned:
+                row = conn.execute("SELECT src, rally_count FROM pbp_sessions WHERE session_key = ?", (sk,)).fetchone()
+                if row is not None and str(row[0]) != "vbr":
+                    continue
+                kept_sks.add(sk)
+                old_bo = existing_vbr.get(sk, (0, False))[1]
                 if (
                     not valid or row is None or len(rs) > int(row[1]) or rich_changed
-                    or (bool(rs[0].get("block_ok")) and not block_ok_by_sess.get(sk, False))
+                    or (bool(rs[0].get("block_ok")) and not old_bo)
                 ):
                     updated, deleted = cdb._upsert_pbp_session(conn, sk, "vbr", rs)
                     if updated:
                         pbp_deleted = pbp_deleted or deleted
                         sessions_updated += 1
                         rallies_written += len(rs)
-                        block_ok_by_sess[sk] = bool(rs[0].get("block_ok"))
-                cached_seeds[s_str] = m_ev
-                cached_empty.pop(s_str, None)
-            elif row is not None and int(row[1]) > 0:
+                        seed_touched = True
+            for old_sk in existing_vbr:
+                if old_sk not in kept_sks:
+                    conn.execute("DELETE FROM pbp_rallies WHERE session_key = ?", (old_sk,))
+                    conn.execute("DELETE FROM pbp_sessions WHERE session_key = ?", (old_sk,))
+                    pbp_deleted = True
+                    if not seed_touched:
+                        sessions_updated += 1
+                        seed_touched = True
+            if kept_sks:
                 cached_seeds[s_str] = m_ev
                 cached_empty.pop(s_str, None)
             else:
@@ -398,7 +557,7 @@ def cache_vbr_pbp_rallies(
                 cached_blk_done[s_str] = m_ev
             else:
                 cached_blk_done.pop(s_str, None)
-            cached_rich[s_str] = list(max_rich[s])
+            cached_rich[s_str] = seed_fp[s]
         meta_payload: dict[str, Any] = {"ver": cdb.VBR_PBP_CACHE_VER, "seeds": cached_seeds}
         if cached_empty:
             meta_payload["empty"] = cached_empty

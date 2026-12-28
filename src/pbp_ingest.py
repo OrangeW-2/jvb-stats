@@ -23,7 +23,7 @@ _CONTACT_EVENT_TOKENS = (
     b'"combo"', b'"burst"', b'"bigspike"', b'"fx_impact"',
     b'"combo_burst"', b'"shock"', b'"float"', b'"sfx"',
 )
-VBR_PBP_EMPTY_CACHE_VER = "v8"
+VBR_PBP_EMPTY_CACHE_VER = "v9"
 
 
 def _load_empty_pbp_cache(cache_path: pathlib.Path | None) -> dict[str, dict]:
@@ -262,28 +262,40 @@ def _session_key(r: dict) -> str:
     return f"seed:{seed}" if seed is not None else f"file:{r['session']}"
 
 
-def _session_rank(rs: list[dict]) -> tuple[int, int]:
+def _session_rank(rs: list[dict]) -> tuple[int, int, int]:
     """Archived full-contact sessions outrank `.vbr`-reconstructed PBP for one seed."""
     if not rs:
-        return (-1, 0)
+        return (-1, 0, 0)
     is_full = 1 if rs[0].get("src", "archive") != "vbr" else 0
-    return (is_full, len(rs))
+    return (is_full, len(rs), int(bool(rs[0].get("block_ok"))))
 
 
 def _merge_rallies_by_session(archived: list[dict], live: list[dict]) -> list[dict]:
-    arch_by_sess: dict[str, list[dict]] = defaultdict(list)
-    live_by_sess: dict[str, list[dict]] = defaultdict(list)
-    for r in archived:
-        arch_by_sess[_session_key(r)].append(r)
-    for r in live:
-        live_by_sess[_session_key(r)].append(r)
+    by_file: dict[str, tuple[tuple[int, int, int, int], list[dict]]] = {}
+    by_seed: dict[int, list[tuple[float, tuple[int, int, int, int], list[dict]]]] = defaultdict(list)
+    for is_live, pool in ((0, archived), (1, live)):
+        grouped: dict[str, list[dict]] = defaultdict(list)
+        for r in pool:
+            grouped[str(r.get("session") or "")].append(r)
+        for sname, rs in grouped.items():
+            rk = (*_session_rank(rs), is_live)
+            sd = rs[0].get("seed")
+            if sd is None:
+                fkey = f"file:{sname}"
+                prev = by_file.get(fkey)
+                if prev is None or rk >= prev[0]:
+                    by_file[fkey] = (rk, rs)
+            else:
+                end_ts = max(float(r.get("ts") or 0.0) for r in rs)
+                by_seed[sd].append((end_ts, rk, rs))
 
     merged: list[dict] = []
-    for sk in sorted(set(arch_by_sess) | set(live_by_sess)):
-        a_rs = arch_by_sess.get(sk, [])
-        l_rs = live_by_sess.get(sk, [])
-        chosen = l_rs if _session_rank(l_rs) >= _session_rank(a_rs) else a_rs
-        merged.extend(chosen)
+    for fkey in sorted(by_file):
+        merged.extend(by_file[fkey][1])
+    for sd in sorted(by_seed):
+        for cl in sanitize.cluster_seed_rally_sessions(by_seed[sd]):
+            best_rs = max(cl, key=lambda it: it[1])[2]
+            merged.extend(best_rs)
     merged.sort(key=lambda r: (r["session"], r["rally_id"]))
     return merged
 
@@ -327,6 +339,7 @@ def _collect_vbr_pbp_rallies(
     preparsed_vbr: dict[str, tuple[float, dict, list, list]] | None = None,
     prof_recs: list | None = None,
     empty_cache_path: pathlib.Path | None = None,
+    cached_vbr_seeds: set[int] | None = None,
 ) -> list[dict]:
     """Reconstruct contact-only PBP from `.vbr` replay events (never 3D frames).
 
@@ -338,12 +351,25 @@ def _collect_vbr_pbp_rallies(
     import vbr_pbp
 
     prof_idx = _ing._mode_ts_index(prof_recs) if prof_recs else None
-    best: dict[tuple, list[dict]] = {}
+    best_files: dict[tuple, list[dict]] = {}
+    seed_items: dict[Any, list[tuple[float, dict, dict | None, tuple[tuple[int, int, int, int], list[dict]]]]] = defaultdict(list)
 
-    def keep(key: tuple, rallies: list[dict]) -> None:
-        prev = best.get(key)
-        if prev is None or len(rallies) > len(prev):
-            best[key] = rallies
+    def _last_pt(events: list) -> dict | None:
+        for ev in reversed(events):
+            if isinstance(ev, dict) and ev.get("k") == "point" and isinstance(ev.get("d"), dict):
+                return ev["d"]
+        return None
+
+    def keep_vbr(seed: Any, mt_ts: float, meta: dict, events: list, file_key: tuple, rallies: list[dict]) -> None:
+        if not rallies:
+            return
+        if seed is None:
+            prev = best_files.get(file_key)
+            if prev is None or len(rallies) > len(prev):
+                best_files[file_key] = rallies
+            return
+        rank = (len(rallies), int(bool(rallies[0].get("block_ok"))), sanitize.vbr_event_coord_count(events), len(events))
+        seed_items[seed].append((mt_ts, meta, _last_pt(events), (rank, rallies)))
 
     if submissions_dir and submissions_dir.exists():
         for zp in sorted(submissions_dir.glob("*.zip")):
@@ -364,22 +390,25 @@ def _collect_vbr_pbp_rallies(
                     stats["vbr_skipped_archived"] += 1
                     continue
                 name = str(item.get("file") or f"{zp.name}.vbr")
+                mt_ts = _vbr_entry_ts(item)
+                evs_item = item.get("events") or []
                 try:
                     rallies, _ = vbr_pbp.reconstruct_with_stats(
-                        name, _vbr_entry_ts(item), meta,
-                        item.get("slots") or [], item.get("events") or [],
+                        name, mt_ts, meta,
+                        item.get("slots") or [], evs_item,
                         sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
                     )
                 except Exception:
                     stats["vbr_reconstruct_errors"] += 1
                     continue
                 stats["zip_vbr_replays"] += 1
-                keep(("seed", seed) if seed is not None else ("file", zp.name, name), rallies)
+                keep_vbr(seed, mt_ts, meta, evs_item, ("file", zp.name, name), rallies)
 
     import corpus_db
     db_path = corpus_db.find_corpus_db(submissions_dir)
-    cached_vbr_seeds = corpus_db.get_cached_vbr_pbp_seeds(db_path) if db_path is not None else set()
-    sqlite_skip_seeds = covered_seeds | archived_seeds | cached_vbr_seeds
+    if cached_vbr_seeds is None:
+        cached_vbr_seeds = corpus_db.get_cached_vbr_pbp_seeds(db_path) if db_path is not None else set()
+    sqlite_skip_seeds = covered_seeds | cached_vbr_seeds
     for src_id, mt_ts, meta, slots, events in r2_sync.iter_json_gz_vbr_entries(
         submissions_dir, skip_seeds=sqlite_skip_seeds or None
     ):
@@ -397,7 +426,7 @@ def _collect_vbr_pbp_rallies(
             stats["vbr_reconstruct_errors"] += 1
             continue
         stats["json_gz_vbr_replays"] += 1
-        keep(("seed", seed) if seed is not None else ("file", src_id), rallies)
+        keep_vbr(seed, mt_ts, meta, events, ("file", src_id), rallies)
 
     if include_local and local_root and (local_root / "replays").exists():
         skip_local = covered_seeds | archived_seeds if local_covered_seeds is None else local_covered_seeds
@@ -445,31 +474,32 @@ def _collect_vbr_pbp_rallies(
 
         keep_kinds = set(vbr_pbp.PBP_EVENT_KINDS)
 
-        def _parse_local(item: tuple[pathlib.Path, Any]) -> tuple[pathlib.Path, Any, list[dict] | None]:
+        def _parse_local(item: tuple[pathlib.Path, Any]) -> tuple[pathlib.Path, Any, float, dict, list, list[dict] | None]:
             lp, lseed = item
             try:
                 meta, slots, events = _ing.read_vbr_file_meta_slots_events(
                     lp, keep_event_kinds=keep_kinds,
                     keep_sfx_names=vbr_pbp.SFX_ALLOW, skip_d_kinds=vbr_pbp.PRESENCE_KINDS,
                 )
+                mt_ts = lp.stat().st_mtime
                 rs, _ = vbr_pbp.reconstruct_with_stats(
-                    lp.name, lp.stat().st_mtime, meta, slots, events, sid_latest, name_to_sid,
+                    lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
                     prof_recs=prof_recs, prof_idx=prof_idx,
                 )
-                return lp, lseed, rs
+                return lp, lseed, mt_ts, meta, events, rs
             except Exception:
-                return lp, lseed, None
+                return lp, lseed, 0.0, {}, [], None
 
-        parsed_local: list[tuple[pathlib.Path, Any, list[dict] | None]] = []
+        parsed_local: list[tuple[pathlib.Path, Any, float, dict, list, list[dict] | None]] = []
         for lp, lseed, (mt_ts, meta, slots, events) in preparsed_items:
             try:
                 rs, _ = vbr_pbp.reconstruct_with_stats(
                     lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
                     prof_recs=prof_recs, prof_idx=prof_idx,
                 )
-                parsed_local.append((lp, lseed, rs))
+                parsed_local.append((lp, lseed, mt_ts, meta, events, rs))
             except Exception:
-                parsed_local.append((lp, lseed, None))
+                parsed_local.append((lp, lseed, mt_ts, meta, events, None))
         if len(uncovered_paths) >= 4:
             raw_parsed: list[tuple[float, dict, list, list] | None] | None = None
             try:
@@ -482,7 +512,7 @@ def _collect_vbr_pbp_rallies(
             if raw_parsed is not None:
                 for (lp, lseed), res in zip(uncovered_paths, raw_parsed):
                     if res is None:
-                        parsed_local.append((lp, lseed, None))
+                        parsed_local.append((lp, lseed, 0.0, {}, [], None))
                         continue
                     try:
                         mt_ts, meta, slots, events = res
@@ -490,9 +520,9 @@ def _collect_vbr_pbp_rallies(
                             lp.name, mt_ts, meta, slots, events, sid_latest, name_to_sid,
                             prof_recs=prof_recs, prof_idx=prof_idx,
                         )
-                        parsed_local.append((lp, lseed, rs))
+                        parsed_local.append((lp, lseed, mt_ts, meta, events, rs))
                     except Exception:
-                        parsed_local.append((lp, lseed, None))
+                        parsed_local.append((lp, lseed, 0.0, {}, [], None))
             else:
                 parsed_local.extend(_parse_local(item) for item in uncovered_paths)
         elif len(uncovered_paths) > 1:
@@ -500,7 +530,7 @@ def _collect_vbr_pbp_rallies(
                 parsed_local.extend(ex.map(_parse_local, uncovered_paths))
         else:
             parsed_local.extend(_parse_local(item) for item in uncovered_paths)
-        for lp, lseed, rs in parsed_local:
+        for lp, lseed, mt_ts, meta, events, rs in parsed_local:
             ekey, psize, pmtime = path_meta[lp]
             if rs is None:
                 stats["vbr_read_errors"] += 1
@@ -511,7 +541,7 @@ def _collect_vbr_pbp_rallies(
                 if ekey in empty_files:
                     del empty_files[ekey]
                     empty_dirty = True
-                keep(("seed", lseed) if lseed is not None else ("file", lp.name), rs)
+                keep_vbr(lseed, mt_ts, meta, events, ("file", lp.name), rs)
         stale_keys = [
             k for k in empty_files
             if k not in seen_empty_keys and pathlib.Path(k).parent == pathlib.Path(replays_prefix)
@@ -524,9 +554,14 @@ def _collect_vbr_pbp_rallies(
             _write_json_atomic(empty_cache_path, {"ver": VBR_PBP_EMPTY_CACHE_VER, "files": empty_files})
 
     out: list[dict] = []
-    for rallies in best.values():
+    n_replays = len(best_files)
+    for rallies in best_files.values():
         out.extend(rallies)
-    stats["vbr_pbp_replays"] += len(best)
+    for items in seed_items.values():
+        for cl in sanitize.cluster_same_seed_vbr(items):
+            out.extend(max(cl, key=lambda it: it[3][0])[3][1])
+            n_replays += 1
+    stats["vbr_pbp_replays"] += n_replays
     stats["vbr_pbp_rallies"] += len(out)
     return out
 
@@ -575,8 +610,10 @@ def extract_pbp_rallies(
 
     import corpus_db
     sqlite_rallies: list[dict] = []
+    cached_vbr_seeds: set[int] | None = None
     db_path = corpus_db.find_corpus_db(submissions_dir)
     if db_path is not None:
+        cached_vbr_seeds = corpus_db.get_cached_vbr_pbp_seeds(db_path)
         sqlite_rallies = corpus_db.iter_sqlite_pbp_rallies(db_path)
     gz_rallies: list[dict] = []
     for _, doc in r2_sync.iter_json_gz_docs(submissions_dir):
@@ -624,7 +661,7 @@ def extract_pbp_rallies(
     arch_sess: set[str] = set()
     for r in archived:
         if archive_path is not None:
-            arch_sess.add(_session_key(r))
+            arch_sess.add(str(r.get("session") or _session_key(r)))
         sd = r.get("seed")
         if sd is not None:
             all_archived_seeds.add(sd)
@@ -644,6 +681,7 @@ def extract_pbp_rallies(
         preparsed_vbr=preparsed_vbr,
         prof_recs=prof_recs,
         empty_cache_path=empty_cache_path,
+        cached_vbr_seeds=cached_vbr_seeds,
     )
 
     rallies_out: list[dict] = []
@@ -664,7 +702,7 @@ def extract_pbp_rallies(
             inplace_ids.update(id(r) for r in sqlite_rallies)
             to_relink = _merge_rallies_by_session(archived, rallies_out)
             merged = _relink_rallies_batch(to_relink, sid_latest, name_to_sid, inplace_ids=inplace_ids)
-            merged_sess = {_session_key(r) for r in merged}
+            merged_sess = {str(r.get("session") or _session_key(r)) for r in merged}
             merged_coord_n = sum(1 for r in merged for c in r.get("contacts", ()) if c.get("p") is not None)
             merged_blk_n = sum(1 for r in merged if r.get("block_ok"))
             enriched = (merged_coord_n != arch_coord_n) or (merged_blk_n != arch_blk_n)

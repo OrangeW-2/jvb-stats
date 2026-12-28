@@ -1248,3 +1248,160 @@ def test_supporter_cli_resolution_and_roundtrip(tmp_path: pathlib.Path) -> None:
     removed, _ = mod.update_supporter("remove", sid, path=sup_path)
     assert removed is True
     assert json.loads(sup_path.read_text(encoding="utf-8"))["sha256"] == []
+
+
+def _mk_vbr_pbp_replay(
+    fn: str,
+    mt_ts: float,
+    seed: int,
+    hs: int,
+    aws: int,
+    hsc: int,
+    asc: int,
+    dur: float,
+    n_pts: int,
+    *,
+    stw: int = 2,
+) -> dict[str, Any]:
+    names = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn", "Gina", "Hank"]
+    slots = [{"name": nm, "side": 1 if i < 4 else -1, "is_bot": False} for i, nm in enumerate(names)]
+    evs: list[dict[str, Any]] = []
+    for pi in range(n_pts):
+        t0 = 10.0 + pi * 8.0
+        w = 1 if pi % 2 == 0 else -1
+        evs.append({"t": t0, "k": "combo", "d": {"slot": 0 if w == 1 else 4, "n": 1, "p": [0.0, 2.0, 0.0]}})
+        evs.append({"t": t0 + 0.5, "k": "burst", "d": {"slot": 0 if w == 1 else 4, "d": [0.0, 3.0, -5.0]}})
+        evs.append({"t": t0 + 1.5, "k": "point", "d": {"w": w, "h": pi + 1 if w == 1 else pi, "a": pi if w == 1 else pi + 1, "set": hs + aws, "r": ""}})
+    mt_iso = dt.datetime.fromtimestamp(mt_ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "file": fn,
+        "mtime_utc": mt_iso,
+        "meta": {
+            "online": True, "home_sets": hs, "away_sets": aws, "sets_to_win": stw,
+            "home_score": hsc, "away_score": asc, "team_size": 4, "stage": "grass",
+            "match_seed": seed, "duration": dur, "set_points": 14,
+        },
+        "slots": slots,
+        "events": evs,
+    }
+
+
+def test_rematch_seed_clustering_and_v8_to_v9_migration(tmp_path: pathlib.Path) -> None:
+    import extra_metrics as em
+    import ingest as ing
+    import pbp_arrays as pa
+    import pbp_ingest
+
+    base_ts = 1798000000.0
+    rematch_seed = 777001
+    single_seed = 777002
+    g1_a = _mk_vbr_pbp_replay("g1a.vbr", base_ts, rematch_seed, 2, 0, 14, 7, 420.0, 4)
+    g1_b = _mk_vbr_pbp_replay("g1b.vbr", base_ts + 150.0, rematch_seed, 2, 0, 14, 7, 420.5, 4)  # skewed dup
+    g1_tz = _mk_vbr_pbp_replay("g1a.vbr", base_ts + 32400.0, rematch_seed, 2, 0, 14, 7, 420.0, 4)  # timezone-shifted copy
+    g1_lj = _mk_vbr_pbp_replay("g1lj.vbr", base_ts + 2.0, rematch_seed, 2, 0, 14, 7, 5.7, 1)  # match-point late-joiner
+    g1_el = _mk_vbr_pbp_replay("g1el.vbr", base_ts - 180.0, rematch_seed, 1, 0, 8, 5, 240.0, 2)  # early leave
+    g2 = _mk_vbr_pbp_replay("g2.vbr", base_ts + 600.0, rematch_seed, 0, 2, 9, 14, 510.0, 5)  # genuine rematch
+    s1 = _mk_vbr_pbp_replay("s1.vbr", base_ts + 1200.0, single_seed, 2, 0, 14, 10, 400.0, 3)
+
+    zp = tmp_path / "batch.zip"
+    with zipfile.ZipFile(zp, "w") as zf:
+        zf.writestr("replays/vbr_replays.json", json.dumps([g1_a, g1_b, g1_tz, g1_lj, g1_el, g2, s1]))
+
+    db_path = tmp_path / corpus_db.CORPUS_DB_FILENAME
+    conn = corpus_db.init_db(db_path)
+    try:
+        corpus_db.ingest_bundle(conn, zp, vacuum=False)
+        # Seed a legacy v8 cache meta so single_seed migrates without reconstruction while rematch_seed splits.
+        single_ev = len(s1["events"])
+        rem_ev = len(g2["events"])
+        v8_map = corpus_db._cc.vbr_max_rich_by_seed(conn)
+        with conn:
+            conn.execute("DELETE FROM pbp_rallies")
+            conn.execute("DELETE FROM pbp_sessions")
+            corpus_db._upsert_pbp_session(conn, f"seed:{single_seed}", "vbr", [{"session": "s1.vbr#777002", "rally_id": "s1#1", "seed": single_seed, "ts": base_ts + 1200.0, "src": "vbr"}])
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (
+                    corpus_db.VBR_PBP_CACHE_META_KEY,
+                    json.dumps({
+                        "ver": corpus_db.VBR_PBP_CACHE_V8,
+                        "seeds": {str(single_seed): single_ev, str(rematch_seed): rem_ev},
+                        "rich": {str(single_seed): list(v8_map[single_seed]), str(rematch_seed): list(v8_map[rematch_seed])},
+                    }),
+                ),
+            )
+        prev_counts = corpus_db.get_counts(conn)
+        cached_v8 = corpus_db._cc.get_cached_vbr_pbp_seeds_conn(conn)
+        assert single_seed in cached_v8 and rematch_seed not in cached_v8
+
+        res1 = corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False)
+        assert res1["seeds_checked"] == 1  # only rematch_seed reconstructed
+        rem_keys = [
+            r[0] for r in conn.execute("SELECT session_key FROM pbp_sessions WHERE session_key LIKE ?", (f"seed:{rematch_seed}%",))
+        ]
+        assert len(rem_keys) == 2
+        corpus_db.verify_monotonic(prev_counts, corpus_db.get_counts(conn))
+
+        res2 = corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False)
+        assert res2["seeds_checked"] == 0
+
+        # Verify _merge_rallies_by_session and match_sessions_to_matches keep both rematch games distinct.
+        all_rs = corpus_db.iter_sqlite_pbp_rallies(db_path)
+        rem_rs = [r for r in all_rs if r.get("seed") == rematch_seed]
+        merged_rs = pbp_ingest._merge_rallies_by_session(rem_rs[:2], rem_rs)
+        assert len({r["session"] for r in merged_rs}) == 2
+        names = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn", "Gina", "Hank"]
+        ta = [f"NAME::{n}" for n in names[:4]]
+        tb = [f"NAME::{n}" for n in names[4:]]
+        matches = [
+            ing.MatchRecord("vbr", "m1", base_ts, "4v4", "grass", ta, tb, "A", 2, 0, seed=rematch_seed),
+            ing.MatchRecord("vbr", "m2", base_ts + 600.0, "4v4", "grass", ta, tb, "B", 0, 2, seed=rematch_seed),
+        ]
+        m2s = em.match_sessions_to_matches(matches, pa.pack_rallies(merged_rs))
+        assert set(m2s.keys()) == {0, 1} and len(set(m2s.values())) == 2
+    finally:
+        conn.close()
+
+
+def test_profile_dedup_team_switch_clock_skew_and_vbr_incomplete() -> None:
+    import ingest as ing
+
+    base_ts = 1798000000
+    def _pl(name: str, sid: str, side: int, pts: int) -> dict[str, Any]:
+        return {"name": name, "sid": sid, "side": side, "pts": pts, "spk": pts, "blk": 0, "rcv": 1, "set": 0, "ast": 0, "ace": 0, "dig": 1}
+
+    def _pm(tok: str, ts: int, players: list[dict[str, Any]], scores: list[list[int]]) -> dict[str, Any]:
+        return {
+            "match_token": tok, "ts": ts, "online": True, "mode": "4v4", "stage": "grass",
+            "home_sets": 2, "away_sets": 0, "set_scores": scores, "players": players,
+        }
+
+    p_switch_a = _pm(
+        "sw1", base_ts,
+        [_pl("Alice", "76561198000000011", 1, 5), _pl("Bob (CPU)", "76561198000000012", 1, 1), _pl("Bob", "76561198000000012", -1, 4), _pl("Cara", "76561198000000013", -1, 3)],
+        [[14, 10], [14, 8]],
+    )
+    p_switch_b = _pm(
+        "sw2", base_ts + 1,
+        [_pl("Alice", "76561198000000011", 1, 5), _pl("Bob (CPU)", "76561198000000012", 1, 1), _pl("Bob", "76561198000000012", -1, 4), _pl("Cara", "76561198000000013", -1, 3)],
+        [[14, 10], [14, 8]],
+    )
+    p_skew_dup = _pm(
+        "sk1", base_ts + 135,
+        [_pl("Alice", "76561198000000011", 1, 5), _pl("Bob (CPU)", "76561198000000012", 1, 1), _pl("Bob", "76561198000000012", -1, 4), _pl("Cara", "76561198000000013", -1, 3)],
+        [[14, 10], [14, 8]],
+    )
+    p_rematch = _pm(
+        "rm1", base_ts + 197,
+        [_pl("Alice", "76561198000000011", 1, 2), _pl("Bob", "76561198000000012", -1, 7), _pl("Cara", "76561198000000013", -1, 6)],
+        [[14, 12], [14, 11]],
+    )
+    blobs = [("p.json", {"profiles": [{"match_history": [p_switch_a, p_switch_b, p_skew_dup, p_rematch]}]})]
+    sl, _, n2s = ing.build_identity_maps(blobs)
+    deduped = ing._collect_raw_matches_by_token(blobs, sl, n2s)
+    assert len(deduped) == 2
+
+    # Incomplete early-leave replay (0-1 when sets_to_win=2) must be skipped.
+    early = _mk_vbr_pbp_replay("early.vbr", float(base_ts), 555001, 0, 1, 5, 9, 250.0, 2, stw=2)
+    rec, status = ing.match_from_vbr_parsed("early.vbr", float(base_ts), early["meta"], early["slots"], early["events"], sl, n2s)
+    assert rec is None and status == "skipped_incomplete_or_tie"

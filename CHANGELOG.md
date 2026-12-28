@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-27 — More Complete Match Recaps
+
+- **Rematch recaps no longer overwrite each other:** When a lobby plays back-to-back Rematch games, every game now keeps its own play-by-play Match Recap instead of only one game in the series getting a player breakdown.
+- **Fewer duplicate and early-leave matches:** Matches that showed up twice because a player's computer clock was slightly off or someone switched teams mid-match are now merged into one entry, and unfinished replays from early disconnects no longer clutter match history with empty recaps.
+
 ## 2026-12-27 — Cleaner Blocker Rankings
 
 - **Higher minimum for the Blocker leaderboard:** Players now need at least 50 blocks and 250 rallies (up from 15 blocks and 100 rallies) to qualify, so short lucky runs stop jumping to the top of `Blk-Eff` (blocking impact per 100 blocks) or `Stuff%` (how often a block wins the point right away).

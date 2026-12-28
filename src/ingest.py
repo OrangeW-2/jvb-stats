@@ -24,20 +24,15 @@ def _load_zip_vbr_entries(zp: pathlib.Path, *, require_tokens: tuple[bytes, ...]
     key = (os.path.abspath(zp), st.st_size, st.st_mtime_ns)
     if key in _ZIP_VBR_CACHE:
         hit = _ZIP_VBR_CACHE[key]
-        if hit is None or (require_tokens is not None and not any(tok in hit[1] for tok in require_tokens)):
-            return None
-        return hit[0]
+        return None if (hit is None or (require_tokens is not None and not any(tok in hit[1] for tok in require_tokens))) else hit[0]
     with zipfile.ZipFile(zp, "r") as zf:
-        vbr_nm = r2_sync.find_zip_member(zf, "replays/vbr_replays.json")
-        if vbr_nm is None:
+        if (vbr_nm := r2_sync.find_zip_member(zf, "replays/vbr_replays.json")) is None:
             _ZIP_VBR_CACHE[key] = None
             return None
         raw_vbr = r2_sync.read_zip_member_limited(zf, vbr_nm, r2_sync.MAX_ZIP_VBR_JSON_BYTES)
-    if require_tokens is not None and not any(tok in raw_vbr for tok in require_tokens):
-        return None
+    if require_tokens is not None and not any(tok in raw_vbr for tok in require_tokens): return None
     entries = sanitize.loads_strict_json(raw_vbr)
-    if not isinstance(entries, list):
-        raise ValueError("replays/vbr_replays.json must be a list")
+    if not isinstance(entries, list): raise ValueError("replays/vbr_replays.json must be a list")
     _ZIP_VBR_CACHE[key] = (entries, raw_vbr)
     return entries
 
@@ -78,6 +73,8 @@ class MatchRecord:
     name_keys_b: dict[str, set[str]] = field(default_factory=dict)
     vbr_rank: tuple[int, int] = (0, 0)
     kind: str = ""
+    end_score: tuple[int, int] | None = None
+    vbr_meta_sig: dict[str, Any] | None = None
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -173,13 +170,9 @@ def build_identity_maps(
 
 def resolve_player_key(raw_name: str, sid: str | None, is_bot: bool, sid_latest_name: dict[str, str], name_to_sid: dict[str, str]) -> tuple[str, str]:
     base_name, has_cpu_sfx = strip_cpu_suffix(raw_name.strip())
-    if sid and sid != "0":
-        return f"SID::{sid}", sid_latest_name.get(sid, base_name or f"Player …{sid[-4:]}")
-    if is_bot or (has_cpu_sfx and not sid):
-        return CPU_KEY, "[CPU]"
-    if base_name in name_to_sid:
-        s = name_to_sid[base_name]
-        return f"SID::{s}", sid_latest_name[s]
+    if sid and sid != "0": return f"SID::{sid}", sid_latest_name.get(sid, base_name or f"Player …{sid[-4:]}")
+    if is_bot or (has_cpu_sfx and not sid): return CPU_KEY, "[CPU]"
+    if base_name in name_to_sid: return f"SID::{name_to_sid[base_name]}", sid_latest_name[name_to_sid[base_name]]
     return f"NAME::{base_name}", base_name
 
 
@@ -237,42 +230,51 @@ def _collect_raw_matches_by_token(
                         raw_by_key[k] = (m, ts_val, rich, sides, hs, aws)
 
     deduped: dict[str, dict] = {}
-    seen_online: list[tuple[str, tuple[frozenset[str], frozenset[str]], frozenset[str], float, tuple[int, int, int, int], int]] = []
+    seen_online: list[tuple[str, tuple[frozenset[str], frozenset[str]], tuple[frozenset[str], frozenset[str]], frozenset[str], float, tuple[int, int, int, int], int]] = []
     online_buckets: dict[tuple[Any, Any, int, int, int], list[int]] = defaultdict(list)
+    box_cache: dict[int, dict[str, tuple[int, ...]]] = {}
+
+    def _box_map(rm_obj: dict) -> dict[str, tuple[int, ...]]:
+        out: dict[str, tuple[int, ...]] = {}
+        for pl in rm_obj.get("players") or []:
+            k, _, _ = _resolve_profile_player(pl, sid_latest_name, name_to_sid)
+            if k != CPU_KEY: out[k] = tuple(int(pl.get(f) or 0) for f in sanitize.PROFILE_BOX_STAT_KEYS)
+        return out
+
     for (base_tok, ts_i), (m, ts_val, rich, sides, hs, aws) in raw_by_key.items():
         tok = base_tok if base_tok not in deduped else f"{base_tok}@{ts_i}"
-        if sides is None:
-            deduped[tok] = m
-            continue
+        if sides is None: deduped[tok] = m; continue
         a2, b2 = sides
-        u2 = a2 | b2
-        n_u2 = len(u2)
-        mode, stage = m.get("mode"), m.get("stage")
-        b = int(ts_val // 60.0)
+        sw2 = a2 & b2
+        pa2, pb2 = a2 - sw2, b2 - sw2
+        u2, n_u2 = a2 | b2, len(a2 | b2)
+        mode, stage, b = m.get("mode"), m.get("stage"), int(ts_val // 60.0)
         dup_idx: int | None = None
-        for bk in (b - 1, b, b + 1):
+        b2_sig: dict[str, tuple[int, ...]] | None = None
+        for bk in range(b - 4, b + 5):
             for i in online_buckets.get((mode, stage, hs, aws, bk), ()):
-                if dup_idx is not None and i >= dup_idx:
-                    continue
-                _, (a1, b1), pu1, pts_f, _, _ = seen_online[i]
-                if abs(pts_f - ts_val) <= 60.0 and not ((a1 & b2) or (b1 & a2)):
-                    min_shared = 1 if min(len(pu1), n_u2) <= 2 else 2
-                    if len((a1 & a2) | (b1 & b2)) >= min_shared:
-                        dup_idx = i
+                if dup_idx is not None and i >= dup_idx: continue
+                ptok, (a1, b1), (pa1, pb1), pu1, pts_f, _, _ = seen_online[i]
+                dt = abs(pts_f - ts_val)
+                if dt > sanitize.PROFILE_BOX_DEDUP_MAX_DT or (pa1 & pb2) or (pb1 & pa2): continue
+                if dt <= sanitize.PROFILE_DEDUP_MAX_DT:
+                    if len((a1 & a2) | (b1 & b2)) >= (1 if min(len(pu1), n_u2) <= 2 else 2): dup_idx = i
+                else:
+                    if b2_sig is None: b2_sig = _box_map(m)
+                    b1_sig = box_cache.get(i)
+                    if b1_sig is None: b1_sig = box_cache[i] = _box_map(deduped[ptok])
+                    if sanitize.profile_box_sig_match(b1_sig, b2_sig): dup_idx = i
         if dup_idx is None:
             deduped[tok] = m
             online_buckets[(mode, stage, hs, aws, b)].append(len(seen_online))
-            seen_online.append((tok, sides, u2, ts_val, rich, b))
+            seen_online.append((tok, sides, (pa2, pb2), u2, ts_val, rich, b))
         else:
-            ptok, _, _, _, prich, pb = seen_online[dup_idx]
+            ptok, _, _, _, _, prich, pb = seen_online[dup_idx]
             if rich >= prich:
                 del deduped[ptok]
                 ntok = base_tok if base_tok not in deduped else f"{base_tok}@{ts_i}"
-                deduped[ntok] = m
-                seen_online[dup_idx] = (ntok, sides, u2, ts_val, rich, b)
-                if b != pb:
-                    online_buckets[(mode, stage, hs, aws, pb)].remove(dup_idx)
-                    online_buckets[(mode, stage, hs, aws, b)].append(dup_idx)
+                deduped[ntok] = m; seen_online[dup_idx] = (ntok, sides, (pa2, pb2), u2, ts_val, rich, b); box_cache.pop(dup_idx, None)
+                if b != pb: online_buckets[(mode, stage, hs, aws, pb)].remove(dup_idx); online_buckets[(mode, stage, hs, aws, b)].append(dup_idx)
     return deduped
 
 
@@ -352,7 +354,7 @@ def load_profile_matches(
             mode=str(m.get("mode", "")), stage=str(m.get("stage", "")),
             team_a=team_a, team_b=team_b, winner=winner, sets_a=sets_a, sets_b=sets_b,
             raw_names_a=names_a, raw_names_b=names_b, name_keys_a=dict(nk_a), name_keys_b=dict(nk_b),
-            kind=str(m.get("kind") or ""),
+            kind=str(m.get("kind") or ""), end_score=sanitize.profile_last_set_score(m),
         ))
         stats["kept"] += 1
     return records, dict(stats)
@@ -488,7 +490,8 @@ def match_from_vbr_parsed(
         return None, "skipped_offline"
     hs = sanitize.strict_int(meta.get("home_sets", 0), field="meta.home_sets")
     aws = sanitize.strict_int(meta.get("away_sets", 0), field="meta.away_sets")
-    if hs == aws or max(hs, aws) == 0:
+    stw = sanitize.strict_int(meta.get("sets_to_win") or 0, field="meta.sets_to_win")
+    if hs == aws or max(hs, aws) == 0 or (stw > 0 and max(hs, aws) < stw):
         return None, "skipped_incomplete_or_tie"
 
     pt_events: list[tuple[float, dict]] = []
@@ -629,6 +632,8 @@ def match_from_vbr_parsed(
             stage=str(meta.get("stage", "")), team_a=team_a, team_b=team_b, winner=winner,
             sets_a=sets_a, sets_b=sets_b, seed=meta.get("match_seed"),
             raw_names_a=names_a, raw_names_b=names_b, vbr_rank=(vbr_trust, len(events)),
+            end_score=sanitize.vbr_end_score(meta),
+            vbr_meta_sig={"home_sets": hs, "away_sets": aws, "sets_to_win": stw, "home_score": meta.get("home_score"), "away_score": meta.get("away_score"), "duration": dur},
         ),
         "kept",
     )
@@ -741,18 +746,12 @@ def load_vbr_matches(
     return records, dict(stats)
 
 
-def _hset(m: MatchRecord) -> frozenset[str]:
-    return frozenset(p for p in (m.team_a + m.team_b) if p != CPU_KEY)
-
-
+def _hset(m: MatchRecord) -> frozenset[str]: return frozenset(p for p in (m.team_a + m.team_b) if p != CPU_KEY)
 def _team_wl(m: MatchRecord) -> tuple[frozenset[str], frozenset[str]]:
     a, b = frozenset(p for p in m.team_a if p != CPU_KEY), frozenset(p for p in m.team_b if p != CPU_KEY)
     return (a, b) if m.winner == "A" else (b, a)
-
-
 def _pair_counts(m1: MatchRecord, m2: MatchRecord) -> tuple[int, int]:
-    w1, l1 = _team_wl(m1)
-    w2, l2 = _team_wl(m2)
+    w1, l1 = _team_wl(m1); w2, l2 = _team_wl(m2)
     return len(w1 & w2) + len(l1 & l2), len(w1 & l2) + len(l1 & w2)
 
 
@@ -768,7 +767,10 @@ def _same_match_meta(m1: MatchRecord, m2: MatchRecord) -> bool:
 
 
 def _same_seed_near(m1: MatchRecord, m2: MatchRecord, max_dt: float) -> bool:
-    return m1.seed is not None and m1.seed == m2.seed and abs(m1.ts - m2.ts) <= max_dt
+    if m1.seed is None or m1.seed != m2.seed: return False
+    if m1.vbr_meta_sig is not None and m2.vbr_meta_sig is not None:
+        return sanitize.vbr_same_match_meta(m1.ts, m1.vbr_meta_sig, m2.ts, m2.vbr_meta_sig)
+    return abs(m1.ts - m2.ts) <= max_dt
 
 
 def check_pair_agreement(m1: MatchRecord, m2: MatchRecord, label: str) -> None:
@@ -785,23 +787,21 @@ def _mode_ts_index(recs: list[MatchRecord]) -> dict[tuple[str, int], list[tuple[
 
 
 def _matches_any_profile(
-    r: MatchRecord,
-    prof_recs: list[MatchRecord],
+    r: MatchRecord, prof_recs: list[MatchRecord],
     prof_idx: dict[tuple[str, int], list[tuple[int, MatchRecord]]] | None = None,
     hcache: dict[int, frozenset[str]] | None = None,
 ) -> bool:
     hr = hcache[id(r)] if hcache is not None and id(r) in hcache else _hset(r)
-    if prof_idx is None:
-        cands = (pm for pm in prof_recs if pm.mode == r.mode)
-    else:
-        b = int(r.ts // 120.0)
-        cands = (pm for bk in (b - 1, b, b + 1) for _, pm in prof_idx.get((r.mode, bk), ()))
+    b = int(r.ts // 120.0)
+    cands = (pm for pm in prof_recs if pm.mode == r.mode) if prof_idx is None else (
+        pm for bk in range(b - 2, b + 3) for _, pm in prof_idx.get((r.mode, bk), ())
+    )
     for pm in cands:
+        dt = abs(pm.ts - r.ts)
+        if dt > sanitize.VBR_SAME_END_DUP_MAX_DT or not _same_match_meta(pm, r): continue
+        if dt > 120.0 and (pm.end_score is None or r.end_score is None or pm.end_score != r.end_score): continue
         hp = hcache[id(pm)] if hcache is not None and id(pm) in hcache else _hset(pm)
-        if abs(pm.ts - r.ts) <= 120 and _same_match_meta(pm, r) and (hr & hp):
-            agree, conflict = _pair_counts(pm, r)
-            if agree > 0 and conflict == 0:
-                return True
+        if (hr & hp) and (lambda ag, cf: ag > 0 and cf == 0)(*_pair_counts(pm, r)): return True
     return False
 
 
@@ -867,19 +867,21 @@ def _match_pool_source(
     pm: MatchRecord, hp: frozenset[str],
     pool_idx: dict[tuple[str, int], list[tuple[int, MatchRecord]]], matched: set[str],
     label: str, ov_key: str, max_dt: float, min_shared: int, allow_set0: bool,
-    hcache: dict[int, frozenset[str]], overlaps: Counter,
+    hcache: dict[int, frozenset[str]], overlaps: Counter, ext_max_dt: float = 0.0,
 ) -> None:
-    b = int(pm.ts // 120.0)
-    span = 1 if max_dt <= 120 else 2
-    cands = [
-        (orig_i, c, shared)
-        for bk in range(b - span, b + span + 1)
-        for orig_i, c in pool_idx.get((pm.mode, bk), ())
-        if c.source_id not in matched and abs(pm.ts - c.ts) <= max_dt
-        and _same_match_meta(pm, c) and (shared := len(hp & hcache[id(c)])) >= min_shared
-    ]
-    if not cands:
-        return
+    eff_dt = max(max_dt, ext_max_dt)
+    b, span = int(pm.ts // 120.0), max(1, int(math.ceil(eff_dt / 120.0)))
+    ext_req = max(2, len(hp) // 2)
+    cands = []
+    for bk in range(b - span, b + span + 1):
+        for orig_i, c in pool_idx.get((pm.mode, bk), ()):
+            if c.source_id in matched or (dt := abs(pm.ts - c.ts)) > eff_dt or not _same_match_meta(pm, c): continue
+            shared = len(hp & hcache[id(c)])
+            if (dt <= max_dt and shared >= min_shared) or (
+                ext_max_dt > max_dt and shared >= ext_req and pm.end_score is not None and pm.end_score == c.end_score
+            ):
+                cands.append((orig_i, c, shared))
+    if not cands: return
     cands.sort(key=lambda it: (0 if (lambda ag, cf: cf == 0 and ag > 0)(*_pair_counts(pm, it[1])) else 1, -it[2], abs(pm.ts - it[1].ts), it[0]))
     chosen = cands[0][1]
     _check_authoritative_pair(pm, chosen, label, overlaps, allow_low_trust_set0=allow_set0)
@@ -901,11 +903,11 @@ def verify_and_deduplicate(
     # records far apart in time are separate matches even when the seed matches.
     dedup_vbr: list[MatchRecord] = []
     vbr_indices_by_seed: dict[int, list[int]] = defaultdict(list)
-    for vm in vbr_recs:
+    for vm in sorted(vbr_recs, key=lambda m: (m.ts, m.source_id)):
         if vm.seed is None:
             dedup_vbr.append(vm)
             continue
-        idx = next((i for i in vbr_indices_by_seed[vm.seed] if abs(dedup_vbr[i].ts - vm.ts) <= VBR_DUP_MAX_DT), None)
+        idx = next((i for i in vbr_indices_by_seed[vm.seed] if _same_seed_near(dedup_vbr[i], vm, VBR_DUP_MAX_DT)), None)
         if idx is None:
             if vbr_indices_by_seed[vm.seed]:
                 overlaps["vbr_seed_reuse"] += 1
@@ -939,7 +941,7 @@ def verify_and_deduplicate(
     matched_vbr_ids, matched_sess_ids = set(), set()
     for pm in prof_recs:
         hp = hcache[id(pm)]
-        _match_pool_source(pm, hp, vbr_idx, matched_vbr_ids, "profiles<->vbr", "profiles_vbr", 120, 1, True, hcache, overlaps)
+        _match_pool_source(pm, hp, vbr_idx, matched_vbr_ids, "profiles<->vbr", "profiles_vbr", 120, 1, True, hcache, overlaps, ext_max_dt=sanitize.VBR_SAME_END_DUP_MAX_DT)
         _match_pool_source(pm, hp, sess_idx, matched_sess_ids, "profiles<->sess", "profiles_sess", 180, 2, False, hcache, overlaps)
 
     seed_records = [vm for vm in dedup_vbr if vm.source_id in matched_vbr_ids] + [sm for sm in sess_recs if sm.source_id in matched_sess_ids]
@@ -950,32 +952,22 @@ def verify_and_deduplicate(
     emitted_ids = {r.source_id for r in seed_records}
     merged: list[MatchRecord] = list(prof_recs)
     for vm in dedup_vbr:
-        if vm.source_id in matched_vbr_ids or vm.source_id in emitted_ids:
-            continue
-        if vm.seed is not None and any(_same_seed_near(vm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_by_seed.get(vm.seed, ())):
-            continue
+        if vm.source_id in matched_vbr_ids or vm.source_id in emitted_ids: continue
+        if vm.seed is not None and any(_same_seed_near(vm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_by_seed.get(vm.seed, ())): continue
         chosen = vm
         if vm.seed is not None:
             sess_cands = [sm for sm in sess_by_seed.get(vm.seed, []) if sm.source_id not in emitted_ids and abs(sm.ts - vm.ts) <= VBR_SESS_MAX_DT]
             if sess_cands:
                 sm = min(sess_cands, key=lambda s: abs(s.ts - vm.ts))
-                if sm.source_id in prefer_sess_ids or len(hcache[id(sm)]) > len(hcache[id(vm)]):
-                    chosen = sm
+                if sm.source_id in prefer_sess_ids or len(hcache[id(sm)]) > len(hcache[id(vm)]): chosen = sm
         if chosen.source_id not in emitted_ids:
-            merged.append(chosen)
-            emitted_ids.add(chosen.source_id)
-            if chosen.seed is not None:
-                seed_by_seed[chosen.seed].append(chosen)
-
+            merged.append(chosen); emitted_ids.add(chosen.source_id)
+            if chosen.seed is not None: seed_by_seed[chosen.seed].append(chosen)
     for sm in sess_recs:
-        if sm.source_id in matched_sess_ids or sm.source_id in emitted_ids:
-            continue
-        if sm.seed is not None and any(_same_seed_near(sm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_by_seed.get(sm.seed, ())):
-            continue
-        merged.append(sm)
-        emitted_ids.add(sm.source_id)
-        if sm.seed is not None:
-            seed_by_seed[sm.seed].append(sm)
+        if sm.source_id in matched_sess_ids or sm.source_id in emitted_ids: continue
+        if sm.seed is not None and any(_same_seed_near(sm, o, VBR_DUP_MAX_DT if o.source == "vbr" else VBR_SESS_MAX_DT) for o in seed_by_seed.get(sm.seed, ())): continue
+        merged.append(sm); emitted_ids.add(sm.source_id)
+        if sm.seed is not None: seed_by_seed[sm.seed].append(sm)
 
     final_matches: list[MatchRecord] = []
     for m in merged:

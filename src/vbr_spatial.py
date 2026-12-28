@@ -475,28 +475,26 @@ def _attach_sidecar_inner(
     name_to_sid: dict[str, str] | None,
 ) -> dict[str, int]:
     import ingest as _ing
-    sid_lat = sid_latest or {}
-    nm_sid = name_to_sid or {}
+    sid_lat, nm_sid = sid_latest or {}, name_to_sid or {}
     rep_map = {str(k): v for k, v in seeds_raw.items() if isinstance(v, dict)}
     by_seed: dict[str, list[dict]] = {}
     for r in rallies:
-        sd = r.get("seed")
-        if sd is None:
-            continue
-        sk = str(sd)
-        if sk in rep_map:
+        if (sd := r.get("seed")) is not None and (sk := str(sd)) in rep_map:
             by_seed.setdefault(sk, []).append(r)
     for sk, vr_raw in by_seed.items():
         stats["seeds"] += 1
-        vr = sorted(vr_raw, key=_rid_num)
         entry = rep_map[sk]
         rr = entry.get("rs") or []
-        hw = entry.get("hw")
-        hl = entry.get("hl")
-        snaps = entry.get("snaps") or []
+        by_sess: dict[str, list[dict]] = {}
+        for r in vr_raw:
+            by_sess.setdefault(str(r.get("session") or ""), []).append(r)
+        if len(by_sess) > 1:
+            vr = max((sorted(s_rs, key=_rid_num) for s_rs in by_sess.values()), key=lambda s_rs: (len(_align_seed_rallies(s_rs, rr)), -abs(len(s_rs) - len(rr))))
+        else:
+            vr = sorted(vr_raw, key=_rid_num)
+        hw, hl, snaps = entry.get("hw"), entry.get("hl"), entry.get("snaps") or []
         snap_ts = [float(sn[0]) for sn in snaps]
-        sl_raw = entry.get("sl") or []
-        se_raw = entry.get("se") or []
+        sl_raw, se_raw = entry.get("sl") or [], entry.get("se") or []
         slot_state: dict[int, tuple[str, int]] = {}
         for si_idx, row_s in enumerate(sl_raw):
             k_res, _ = _ing.resolve_player_key(str(row_s[0]), None, bool(row_s[1]), sid_lat, nm_sid)

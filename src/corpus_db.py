@@ -24,7 +24,8 @@ import vbr_reader
 
 SCHEMA_VERSION = 1
 VERIFY_COUNTS_VER = _cc.VERIFY_COUNTS_VER
-VBR_PBP_CACHE_VER = "v8"
+VBR_PBP_CACHE_V8 = "v8"
+VBR_PBP_CACHE_VER = "v9"
 VBR_PBP_CACHE_META_KEY = "vbr_pbp_cache_meta"
 _SQL_IN_CHUNK = 900
 CORPUS_DB_FILENAME = "jvb.sqlite"
@@ -548,20 +549,37 @@ def _stage_pbp_list(
     rallies: list[Any],
     staged: dict[str, list[dict[str, Any]]],
 ) -> int:
-    by_sess: dict[str, list[dict[str, Any]]] = {}
+    by_raw_sess: dict[str, list[dict[str, Any]]] = {}
     accepted = 0
     for r in rallies:
         if not isinstance(r, dict):
             continue
         clean_r = sanitize.strip_forbidden_keys(r)
         raw_ts = clean_r.get("ts")
-        clean_r["ts"] = sanitize.validate_timestamp(
-            0.0 if raw_ts is None else raw_ts,
-            field="pbp.ts",
-            allow_zero=True,
-        )
-        by_sess.setdefault(_rally_session_key(clean_r), []).append(clean_r)
+        clean_r["ts"] = sanitize.validate_timestamp(0.0 if raw_ts is None else raw_ts, field="pbp.ts", allow_zero=True)
+        by_raw_sess.setdefault(str(clean_r.get("session") or ""), []).append(clean_r)
         accepted += 1
+    by_sess: dict[str, list[dict[str, Any]]] = {}
+    seed_groups: dict[int, list[tuple[float, list[dict[str, Any]]]]] = {}
+    for rs in by_raw_sess.values():
+        sd = _as_seed_int(rs[0].get("seed"))
+        if sd is None:
+            by_sess.setdefault(f"file:{rs[0].get('session', '')}", []).extend(rs)
+        else:
+            seed_groups.setdefault(sd, []).append((max(float(r["ts"]) for r in rs), rs))
+    for sd, items in seed_groups.items():
+        clusters = sanitize.cluster_seed_rally_sessions(items)
+        use_multi = len(clusters) > 1
+        used_sks: set[str] = set()
+        for cl in clusters:
+            best_rs = max((rs for _, rs in cl), key=lambda rs: sanitize.rally_session_rank(str(rs[0].get("src") or "archive"), len(rs)))
+            sk_ts = min(ts for ts, _ in cl)
+            sk = sanitize.vbr_cluster_session_key(sd, use_multi, sk_ts)
+            while sk in used_sks:
+                sk_ts += 1.0
+                sk = sanitize.vbr_cluster_session_key(sd, True, sk_ts)
+            used_sks.add(sk)
+            by_sess[sk] = best_rs
     for sk, rs in by_sess.items():
         prev_rs = staged.get(sk, [])
         cur_src = str(rs[0].get("src") or "archive") if rs else "archive"
@@ -895,23 +913,9 @@ def get_cached_vbr_pbp_seeds(db_path: pathlib.Path) -> set[int]:
     """Return match_seeds whose VBR PBP reconstruction is cached at VBR_PBP_CACHE_VER and matches richness."""
     conn = _open_existing_db(db_path)
     try:
-        valid, cached_seeds, cached_empty, _blk, cached_rich = _cc._read_vbr_pbp_cache_meta_ext(conn)
-        if not valid or (not cached_seeds and not cached_empty):
-            return set()
-        max_rich = _cc.vbr_max_rich_by_seed(conn)
-        vbr_sess = {
-            sk for (sk,) in conn.execute("SELECT session_key FROM pbp_sessions WHERE src = 'vbr' AND rally_count > 0")
-        }
+        return _cc.get_cached_vbr_pbp_seeds_conn(conn)
     finally:
         conn.close()
-    out: set[int] = set()
-    for sk_str, cached_ev in cached_seeds.items():
-        if (s := _as_seed_int(sk_str)) is not None and (mr := max_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr) and f"seed:{s}" in vbr_sess:
-            out.add(s)
-    for sk_str, cached_ev in cached_empty.items():
-        if (s := _as_seed_int(sk_str)) is not None and (mr := max_rich.get(s)) is not None and mr[0] == cached_ev and cached_rich.get(sk_str) == list(mr):
-            out.add(s)
-    return out
 
 
 def iter_sqlite_vbr_entries_uncached(db_path: pathlib.Path, skip_seeds: set[int]) -> list[tuple[str, float, dict[str, Any], list[Any], list[Any]]]:
