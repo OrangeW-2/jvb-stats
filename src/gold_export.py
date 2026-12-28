@@ -21,6 +21,7 @@ ELO_SCALE = 400.0
 CSS_FILES: tuple[str, ...] = (
     "app_base.css",
     "app_simple.css",
+    "app_tour.css",
     "app_match_modal.css",
 )
 
@@ -42,6 +43,7 @@ CORE_JS_FILES: tuple[str, ...] = (
     "app_player_card.js",
     "app_match_modal.js",
     "app_router.js",
+    "app_tour.js",
     "app_changelog.js",
 )
 

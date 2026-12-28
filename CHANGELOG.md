@@ -1,5 +1,11 @@
 # What's New
 
+## 2026-12-28 — Better First-Time Guide & Tour
+
+- **Guided tour across every Simple tab:** The welcome tour now walks through Home, Player Card, Role Leaders, Head-to-Head, and the top-bar tools instead of stopping on the Home page. Pick yourself right inside the tour to preview your own card, try out **Matches**, **Roles**, and **Duos** live, and pin your profile with one click.
+- **Find yourself right from Home:** First-time visitors now see a quick player search bar inside the welcome card on Home, plus clear links to Player Card, Role Leaders, Head-to-Head, and Upload Data.
+- **Cleaner first visit:** New visitors no longer get hit with the **What's new** popup before they have seen the site. Returning players still get new update popups as usual, and anyone can replay the tour from **About** or **Quick guide** in the footer.
+
 ## 2026-12-28 — EPA Breakdown on Match Recaps
 
 - **See what drove your Match EPA:** Hover over (or tap on mobile) any player's **EPA** score in a Match Recap to open a clean breakdown across Attacks, 2nd-touch plays, Sets, Blocks, Serves, and Pass & dig. Every row shows how many times you touched the ball, key moments like kills, errors, aces, stuffs, or assists, a quick bar showing what helped or hurt, and numbers that add up exactly to your total EPA.

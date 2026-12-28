@@ -82,9 +82,13 @@
     const params = new URLSearchParams(window.location.search || "");
     const hasDirectMatch = (params.get("match") || params.get("m") || "").trim() !== "";
     let seenId = "";
-    try { seenId = localStorage.getItem(SEEN_KEY) || ""; } catch (_) {}
+    let isBrandNewVisitor = false;
+    try {
+      seenId = localStorage.getItem(SEEN_KEY) || "";
+      isBrandNewVisitor = !seenId && !localStorage.getItem("jv_guide_dismissed") && !localStorage.getItem("jv_my_profile_v1");
+    } catch (_) {}
     const currentId = String(latest.id || latest.date || "");
-    if (!hasDirectMatch && !isAnyModalOpen() && currentId && seenId !== currentId) {
+    if (!hasDirectMatch && !isBrandNewVisitor && !isAnyModalOpen() && currentId && seenId !== currentId) {
       openChangelog();
     }
   })();
