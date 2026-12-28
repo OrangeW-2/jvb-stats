@@ -44,6 +44,7 @@ C2_POW_HIGH = 0.70
 C1_DEEP_Z = 11.0
 C1_HIGH_PY = 1.4
 C2_FAR_Z = 3.5
+RCV_MOVE_LONG_M = 4.5
 
 RAPM_ALPHA_SRV = 180.0
 RAPM_ALPHA_RCV = 60.0
@@ -193,9 +194,34 @@ def _extract_contact_tyz(flat_cs: list[dict[str, Any]], c_idx: np.ndarray, mask:
     return t_arr, py_arr, az_arr
 
 
+def _extract_srv_snaps(
+    rallies: list[dict[str, Any]],
+    ri_arr: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Read compact `_srv_snap = (c1_dive, c1_2dive, rcv_move_m)` with NaN for missing distance."""
+    n = int(ri_arr.size)
+    has_snap = np.zeros(n, dtype=bool)
+    c1_dive = np.zeros(n, dtype=bool)
+    c1_2dive = np.zeros(n, dtype=bool)
+    rcv_move = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        tup = rallies[int(ri_arr[i])].get("_srv_snap")
+        if tup is None:
+            continue
+        has_snap[i] = True
+        c1_dive[i] = bool(tup[0])
+        c1_2dive[i] = bool(tup[1])
+        rcv_move[i] = float(tup[2])
+    return has_snap, c1_dive, c1_2dive, rcv_move
+
+
 def _build_disruption_features(
     is_vbr: np.ndarray,
     has_coord: np.ndarray,
+    has_snap: np.ndarray,
+    c1_dive: np.ndarray,
+    c1_2dive: np.ndarray,
+    rcv_move: np.ndarray,
     m_carom: np.ndarray,
     m_ovp_blk: np.ndarray,
     m_ovp_alv: np.ndarray,
@@ -216,14 +242,16 @@ def _build_disruption_features(
     has_c1: np.ndarray,
     has_c2: np.ndarray,
 ) -> np.ndarray:
-    """Build pure c1+c2+spatial disruption design matrix (no c3 noise, no is_float tag)."""
+    """Build pure c1+c2+spatial+snapshot disruption design matrix (no c3 noise, no is_float tag)."""
     has_t12 = has_c2 & np.isfinite(dt12) & (dt12 > DT12_MIN_S) & (dt12 < DT12_MAX_S)
     has_p1 = has_c1 & np.isfinite(c1_az) & np.isfinite(c1_py)
     has_p2 = m_c2s & np.isfinite(c2_az)
     c2_pow_ok = m_c2s & np.isfinite(c2_pow)
+    is_deep = has_p1 & (c1_az >= C1_DEEP_Z)
     return np.column_stack([
         is_vbr.astype(np.float64),
         has_coord.astype(np.float64),
+        has_snap.astype(np.float64),
         m_carom.astype(np.float64),
         m_ovp_blk.astype(np.float64),
         m_ovp_alv.astype(np.float64),
@@ -239,21 +267,33 @@ def _build_disruption_features(
         m_c1_shk_vbr.astype(np.float64),
         (has_t12 & (dt12 < DT12_FAST_S)).astype(np.float64),
         (has_t12 & (dt12 >= DT12_HIGH_S)).astype(np.float64),
-        (has_p1 & (c1_az >= C1_DEEP_Z)).astype(np.float64),
+        (is_deep & (~has_snap)).astype(np.float64),
+        (is_deep & has_snap & (~c1_dive)).astype(np.float64),
+        (is_deep & has_snap & c1_dive).astype(np.float64),
+        (has_snap & c1_2dive).astype(np.float64),
+        (has_snap & np.isfinite(rcv_move) & (rcv_move >= RCV_MOVE_LONG_M)).astype(np.float64),
         (has_p1 & (c1_py >= C1_HIGH_PY)).astype(np.float64),
         (has_p2 & (c2_az >= C2_FAR_Z)).astype(np.float64),
     ])
 
 
-def _cohort_center_inplace(out: np.ndarray, vals: np.ndarray, mask: np.ndarray, is_vbr: np.ndarray, has_coord: np.ndarray) -> None:
+def _cohort_center_inplace(
+    out: np.ndarray,
+    vals: np.ndarray,
+    mask: np.ndarray,
+    is_vbr: np.ndarray,
+    has_coord: np.ndarray,
+    has_snap: np.ndarray,
+) -> None:
     for bv in (False, True):
         for bh in (False, True):
-            mc = mask & (is_vbr == bv) & (has_coord == bh)
-            if mc.any():
-                out[mc] = vals[mc] - float(vals[mc].mean())
+            for bs in (False, True):
+                mc = mask & (is_vbr == bv) & (has_coord == bh) & (has_snap == bs)
+                if mc.any():
+                    out[mc] = vals[mc] - float(vals[mc].mean())
 
 
-def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: int):
+def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: int, rallies: list[dict[str, Any]]):
     """Vectorized serve extraction, c1+c2 disruption features, and sparse M2 matrix."""
     if p.n_r == 0 or p.n_c == 0:
         return None
@@ -331,11 +371,13 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
     is_nonset_t2_arr = has_t2_set_arr & (~t2_desig)
     m_c1_shk_vbr = m_alive & (c1_k != car_id) & is_vbr_arr & (c1_k == shk_id)
 
+    has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr = _extract_srv_snaps(rallies, srv_r)
     t1, c1_py, c1_az = _extract_contact_tyz(flat_cs, c1_ci, has_c1)
     t2, _, c2_az = _extract_contact_tyz(flat_cs, c2_ci, has_c2)
     dt12 = t2 - t1
     x_disr = _build_disruption_features(
-        is_vbr_arr, has_coord_arr, m_carom, m_ovp_blk, m_ovp_alv, m_c2_bmp,
+        is_vbr_arr, has_coord_arr, has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr,
+        m_carom, m_ovp_blk, m_ovp_alv, m_c2_bmp,
         m_c2_2t_tip_s, m_c2_2t_att_s, m_c2_2t_dmp_s, m_c2_2t_off_ns,
         is_set_rcv_arr, m_c2s & (~t2_desig), m_c2s, c2_pow, m_c1_shk_vbr,
         dt12, c1_py, c1_az, c2_az, has_c1, has_c2,
@@ -396,7 +438,7 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
     rows_arr = np.repeat(np.arange(n_ev, dtype=np.int32), valid_m.sum(axis=1))
     x_full = fast_ml.SparseMat(n_ev, n_cols, rows_arr, cols_mat[valid_m], vals_mat[valid_m])
     return (
-        n_ev, srv_r.astype(np.int32), r_sess.astype(np.int32), folds, is_vbr_arr, has_coord_arr, y_won,
+        n_ev, srv_r.astype(np.int32), r_sess.astype(np.int32), folds, is_vbr_arr, has_coord_arr, has_snap_arr, y_won,
         m_alive, x_disr, is_clean_att_arr,
         all_servers, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, n_cols,
         sk_arr, x_full, opp_cols, opp_vals,
@@ -494,9 +536,11 @@ def _extract_serves_unpacked(rallies, sess_fold, desig_setters, desig_spikers, n
     m_c2_2t_att_s = m_nc2 & c2_is_att & t2_desig
     m_c2_2t_dmp_s = m_nc2 & c2_is_dmp & t2_desig
     m_c2_2t_off_ns = m_nc2 & (c2_is_att | c2_is_tip | c2_is_dmp) & (~t2_desig)
+    has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr = _extract_srv_snaps(rallies, ri_arr)
     m_c1_shk_vbr = m_alive & (~c1_is_car) & is_vbr_arr & c1_is_shk
     x_disr = _build_disruption_features(
-        is_vbr_arr, has_coord_arr, m_carom, m_ovp_blk, m_ovp_alv, m_c2_bmp,
+        is_vbr_arr, has_coord_arr, has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr,
+        m_carom, m_ovp_blk, m_ovp_alv, m_c2_bmp,
         m_c2_2t_tip_s, m_c2_2t_att_s, m_c2_2t_dmp_s, m_c2_2t_off_ns,
         is_set_rcv_arr, m_c2s & (~t2_desig), m_c2s, c2_pow, m_c1_shk_vbr,
         dt12, c1_py, c1_az, c2_az, has_c1, has_c2,
@@ -541,7 +585,7 @@ def _extract_serves_unpacked(rallies, sess_fold, desig_setters, desig_spikers, n
     is_flt_arr = np.array([e[9] for e in evs], dtype=bool)
     is_rec_arr = np.array([e[10] for e in evs], dtype=bool)
     return (
-        n_ev, ri_arr, sess_i_arr, folds, is_vbr_arr, has_coord_arr, y_won,
+        n_ev, ri_arr, sess_i_arr, folds, is_vbr_arr, has_coord_arr, has_snap_arr, y_won,
         m_alive, x_disr, is_clean_att_arr,
         all_servers, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, n_cols,
         sk_arr, x_full, opp_cols, opp_vals,
@@ -633,7 +677,7 @@ def compute_serve_metrics(
     n_folds = rm.N_FOLDS
     if packed is not None:
         desig_setters, desig_spikers = rf.find_designated_sets(packed)
-        ext = _extract_serves_packed(packed, sess_fold, desig_setters, desig_spikers, n_folds)
+        ext = _extract_serves_packed(packed, sess_fold, desig_setters, desig_spikers, n_folds, rallies)
     else:
         human_keys = rm._collect_human_keys(rallies)
         desig_setters, desig_spikers, _ = rm._find_designated_role_sessions(rallies, human_keys)
@@ -641,7 +685,7 @@ def compute_serve_metrics(
     if ext is None:
         return [], {}
     (
-        n_ev, ri_arr, sess_i_arr, folds, is_vbr_arr, has_coord_arr, y_won,
+        n_ev, ri_arr, sess_i_arr, folds, is_vbr_arr, has_coord_arr, has_snap_arr, y_won,
         m_alive, x_disr, is_clean_att_arr,
         all_servers, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, n_cols,
         sk_arr, x_full, opp_cols, opp_vals,
@@ -655,18 +699,18 @@ def compute_serve_metrics(
     pen[mat_off:m5_col] = RAPM_ALPHA_MATE
     n_workers = max(1, min(4, os.cpu_count() or 4))
 
-    # 1. Independent c1+c2+spatial disruption oracle (FWL opp_sos controlled, OOF).
+    # 1. Independent c1+c2+spatial+snapshot disruption oracle (FWL opp_sos controlled, OOF).
     v_dis = _fit_disruption_oof(
         x_full, x_disr, y_won, m_alive, folds, n_folds,
         opp_cols, opp_vals, rcv_off, mat_off, pen, n_workers,
     )
     d_res = np.zeros(n_ev, dtype=np.float64)
-    _cohort_center_inplace(d_res, v_dis, m_alive, is_vbr_arr, has_coord_arr)
+    _cohort_center_inplace(d_res, v_dis, m_alive, is_vbr_arr, has_coord_arr, has_snap_arr)
 
     mu_y = float(y_won.mean()) if n_ev else 0.5
     ae_wp = np.where(is_ace_arr, 1.0 - mu_y, np.where(is_err_arr, -mu_y, 0.0))
     ae_res = np.zeros(n_ev, dtype=np.float64)
-    _cohort_center_inplace(ae_res, ae_wp, np.ones(n_ev, dtype=bool), is_vbr_arr, has_coord_arr)
+    _cohort_center_inplace(ae_res, ae_wp, np.ones(n_ev, dtype=bool), is_vbr_arr, has_coord_arr, has_snap_arr)
     tot_res = ae_res + DISR_WEIGHT * d_res
 
     cnt_all = np.bincount(sk_arr, minlength=n_srv)
@@ -856,6 +900,7 @@ def compute_serve_metrics(
         ))
     srv_meta = {
         "srv_events_human": n_ev,
+        "srv_snap_events": int(has_snap_arr.sum()),
         "srv_sigma": round(float(np.std(tot_res)) * 100.0, 2) if n_ev else 25.0,
         "srv_qual_n": sum(1 for x in srv_items if x[0]),
         "srv_sb": _split_half_raw(sk_arr, even_ral, tot_res, n_srv, 15),
@@ -867,5 +912,7 @@ def compute_serve_metrics(
         "srv_oof_r_won": oof_r_won,
         "srv_oof_res_coord": oof_res_c,
         "srv_oof_res_nocoord": oof_res_nc,
+        "srv_oof_res_snap": round(100.0 * float(oof_resid[has_snap_arr].mean()), 3) if has_snap_arr.any() else 0.0,
+        "srv_oof_res_nosnap": round(100.0 * float(oof_resid[~has_snap_arr].mean()), 3) if (~has_snap_arr).any() else 0.0,
     }
     return [x[2] for x in srv_items], srv_meta

@@ -526,6 +526,12 @@ def build_site(
             sc_stats = vbr_spatial.attach_sidecar(rallies, sc_doc, sid_latest, name_to_sid)
             if sc_stats["matched_rallies"]:
                 print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
+        if rallies:
+            import corpus_db
+            import serve_snaps
+            ss_stats = serve_snaps.attach_serve_snap_features(rallies, corpus_db.find_corpus_db(submissions_dir))
+            if ss_stats["from_inline"] or ss_stats["from_db"]:
+                print(f"Attached serve snapshots: {ss_stats['from_inline'] + ss_stats['from_db']} serves ({ss_stats['from_db']} from DB across {ss_stats['seeds']} seeds)")
         t_sidecar = time.perf_counter()
         has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
         packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
