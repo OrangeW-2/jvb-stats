@@ -109,7 +109,8 @@ def iter_json_gz_docs(submissions_dir: pathlib.Path | None) -> list[tuple[pathli
     """Load and cache all community/baseline *.json.gz bundles in submissions_dir."""
     if not submissions_dir or not submissions_dir.exists():
         return []
-    files = sorted(p for p in submissions_dir.glob("*.json.gz") if p.name != "pbp_archive.json.gz")
+    _skip_gz = frozenset({"pbp_archive.json.gz", "player_history.json.gz", "player_history.new.json.gz"})
+    files = sorted(p for p in submissions_dir.glob("*.json.gz") if p.name not in _skip_gz)
     if not files:
         return []
     sig = tuple((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in files)

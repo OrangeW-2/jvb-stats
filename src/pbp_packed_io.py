@@ -850,6 +850,39 @@ def load_or_update_packed_pbp(
     return p_raw, info
 
 
+def build_packed_cache_on_conn(conn: sqlite3.Connection) -> bool:
+    """Build and store `corpus_cache['pbp_packed_v1']` directly on an open writable connection."""
+    ensure_cache_tables(conn)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "pbp_sessions" not in tables or "pbp_rallies" not in tables:
+        return False
+    sess_rows = conn.execute(
+        "SELECT session_key, rally_count, allowed_count, block_ok FROM pbp_sessions"
+    ).fetchall()
+    cur_sigs = {
+        str(sk): [int(rc or 0), int(ac) if ac is not None else -1, int(bk) if bk is not None else -1]
+        for sk, rc, ac, bk in sess_rows
+    }
+    derived_by_seed, derived_sig = _load_vbr_derived_map(conn)
+    all_rs: list[dict[str, Any]] = []
+    sess_key_by_name: dict[str, str] = {}
+    for sk, rj in conn.execute("SELECT session_key, rally_json FROM pbp_rallies ORDER BY session_key, rally_idx"):
+        r = json.loads(rj)
+        if _is_allowed_rally(r):
+            all_rs.append(r)
+            sess_key_by_name[str(r["session"])] = str(sk)
+    all_rs.sort(key=lambda r: (float(r["ts"]), str(r["session"]), _rid_num(str(r["rally_id"]))))
+    p_raw = _pack_rallies_for_cache(all_rs, derived_by_seed)
+    blob = serialize_packed_pbp(p_raw, cur_sigs, sess_key_by_name, derived_sig)
+    meta_j = _dumps({"n_r": p_raw.n_r, "n_c": p_raw.n_c, "n_sess": len(cur_sigs), "updated_utc": _utc_now()})
+    conn.execute(
+        "INSERT OR REPLACE INTO corpus_cache (key, ver, meta_json, blob) VALUES (?, ?, ?, ?)",
+        (_PACK_VER, _PACK_VER, meta_j, sqlite3.Binary(blob)),
+    )
+    conn.commit()
+    return True
+
+
 def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

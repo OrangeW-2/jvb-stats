@@ -542,9 +542,13 @@ def build_site(
         box_res = compute_box_metrics(box_matches)
         t_box = time.perf_counter()
         pre_arch = arch_fut.result() if arch_fut is not None else None
+        _non_sub_gz = frozenset({"pbp_archive.json.gz", "player_history.json.gz", "player_history.new.json.gz"})
         has_extra_sub = bool(
             submissions_dir is not None and submissions_dir.exists()
-            and (any(submissions_dir.glob("*.zip")) or any(submissions_dir.glob("*.json.gz")))
+            and (
+                any(submissions_dir.glob("*.zip"))
+                or any(p.name not in _non_sub_gz for p in submissions_dir.glob("*.json.gz"))
+            )
         )
         can_fast_pbp = (
             db_path is not None and not include_local and not has_arch and not has_extra_sub

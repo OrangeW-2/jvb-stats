@@ -91,12 +91,17 @@ def archive_and_strip_to_hot(
     pbp_packed_io.ensure_cache_tables(conn)
     pbp_packed_io.backfill_vbr_derived(conn)
 
-    # Verify pbp_packed_v1 exists and is up-to-date before stripping pbp_rallies!
+    # Ensure pbp_packed_v1 exists and covers all current pbp_sessions before stripping pbp_rallies.
     has_packed = conn.execute(
         "SELECT 1 FROM corpus_cache WHERE key = ?", (pbp_packed_io._PACK_VER,)
     ).fetchone()
     if has_packed is None:
-        raise RuntimeError("Refusing to strip pbp_rallies into Hot DB without corpus_cache['pbp_packed_v1']")
+        pbp_packed_io.build_packed_cache_on_conn(conn)
+        has_packed = conn.execute(
+            "SELECT 1 FROM corpus_cache WHERE key = ?", (pbp_packed_io._PACK_VER,)
+        ).fetchone()
+        if has_packed is None:
+            raise RuntimeError("Refusing to strip pbp_rallies into Hot DB without corpus_cache['pbp_packed_v1']")
 
     # 1. Identify VBR replays with unstripped events_json or snaps_json.
     vbr_todo = conn.execute(
