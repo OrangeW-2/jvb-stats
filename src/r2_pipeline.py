@@ -411,7 +411,7 @@ def run_compact(args: argparse.Namespace) -> int:
         hot_res = None
         if hot_cold:
             hot_res = silver_split.archive_and_strip_to_hot(client, conn, dry_run=args.dry_run)
-        did_vacuum = bool(hot_res and (hot_res.get("vbr_archived") or hot_res.get("pbp_sess_archived")))
+        did_vacuum = bool(hot_res and hot_res.get("did_vacuum"))
         if not did_vacuum and any_deleted and corpus_db._cc.should_vacuum(conn):
             conn.execute("VACUUM")
             did_vacuum = True
@@ -427,20 +427,32 @@ def run_compact(args: argparse.Namespace) -> int:
         conn.close()
     t_c_prep = time.perf_counter()
 
-    c_zst_s = c_arch_s = 0.0
-    if merged_pairs and not args.dry_run:
+    c_zst_s = c_arch_s = c_copy_s = 0.0
+    copied_prev = False
+    can_copy_prev = (not args.dry_run) and prev_etag is not None and hasattr(client, "copy_object")
+    if not args.dry_run and (merged_pairs or can_copy_prev):
         def _timed_c(fn, *a, **kw):
             ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=3) as ex:
             zst_fut = ex.submit(_timed_c, corpus_db.compress_db_zst_checked, db_path)
-            arch_fut = ex.submit(
-                _timed_c, bronze_archive.archive_staged_submissions,
-                client, merged_pairs,
-                submitted_at_map=pending.get("validated_submitted_at"),
-                dry_run=False,
+            arch_fut = (
+                ex.submit(
+                    _timed_c, bronze_archive.archive_staged_submissions,
+                    client, merged_pairs,
+                    submitted_at_map=pending.get("validated_submitted_at"),
+                    dry_run=False,
+                )
+                if merged_pairs else None
             )
+            copy_fut = (
+                ex.submit(_timed_c, client.copy_object, target_r2_key, target_prev_key, if_match=prev_etag)
+                if can_copy_prev else None
+            )
+            if copy_fut is not None:
+                copied_prev, c_copy_s = copy_fut.result()
+                copied_prev = bool(copied_prev)
             new_zst, c_zst_s = zst_fut.result()
-            arch_res, c_arch_s = arch_fut.result()
+            arch_res, c_arch_s = arch_fut.result() if arch_fut is not None else ({"archived": [], "skipped": []}, 0.0)
     else:
         ts0 = time.perf_counter()
         new_zst = corpus_db.compress_db_zst_checked(db_path)
@@ -461,11 +473,8 @@ def run_compact(args: argparse.Namespace) -> int:
         )
         return 0
 
-    copied_prev = False
     t_c_up0 = time.perf_counter()
-    if prev_etag is not None and hasattr(client, "copy_object"):
-        copied_prev = bool(client.copy_object(target_r2_key, target_prev_key, if_match=prev_etag))
-    t_c_copy = time.perf_counter()
+    t_c_copy = t_c_up0
     put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
     uploaded_etag = client.put_bytes(target_r2_key, new_zst, "application/zstd", **put_kwargs)
     bronze_archive.verify_etag_md5(uploaded_etag, new_zst, target_r2_key)
@@ -516,8 +525,8 @@ def run_compact(args: argparse.Namespace) -> int:
     t_c_end = time.perf_counter()
     c_line = (
         f"Compact timings: total={t_c_end - t_c0:.2f}s ("
-        f"db_prep={t_c_prep - t_c0:.2f}s, compress+arch={t_c_comp - t_c_prep:.2f}s [zst={c_zst_s:.2f}s, bronze={c_arch_s:.2f}s], "
-        f"copy_prev={t_c_copy - t_c_up0:.2f}s, put_corpus={t_c_put - t_c_copy:.2f}s, "
+        f"db_prep={t_c_prep - t_c0:.2f}s, compress+arch+copy={t_c_comp - t_c_prep:.2f}s [zst={c_zst_s:.2f}s, bronze={c_arch_s:.2f}s, copy_prev={c_copy_s:.2f}s], "
+        f"put_corpus={t_c_put - t_c_copy:.2f}s, "
         f"side_uploads={t_c_side - t_c_put:.2f}s, del_inbox={t_c_end - t_c_side:.2f}s)"
     )
     hot_note = f", cold_shards={hot_res['shards_uploaded']}" if hot_res else ""

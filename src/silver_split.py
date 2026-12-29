@@ -17,6 +17,7 @@ Cold Monthly Shards (`corpus/vbr_cold/YYYY-MM.sqlite.zst`):
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import pathlib
 import sqlite3
@@ -136,16 +137,11 @@ def archive_and_strip_to_hot(
     pbp_sess_archived = 0
 
     if months and not dry_run:
+        ts_tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         with tempfile.TemporaryDirectory() as td:
             td_path = pathlib.Path(td)
             for ym in months:
-                shard_key = f"{COLD_PREFIX}{ym}.sqlite.zst"
                 shard_path = td_path / f"{ym}.sqlite"
-                prev_head = client.head_object(shard_key) if client is not None else None
-                prev_etag = None
-                if prev_head is not None:
-                    raw_zst, prev_etag = client.get_bytes_with_etag(shard_key)
-                    corpus_db.decompress_db_zst(raw_zst, shard_path)
                 sconn = _init_cold_shard(shard_path)
                 try:
                     rks = vbr_by_month.get(ym) or []
@@ -188,8 +184,13 @@ def archive_and_strip_to_hot(
                 finally:
                     sconn.close()
                 shard_zst = corpus_db.compress_db_zst_checked(shard_path)
-                put_kw: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
-                client.put_bytes(shard_key, shard_zst, "application/zstd", **put_kw)
+                sha12 = hashlib.sha256(shard_zst).hexdigest()[:12]
+                shard_key = f"{COLD_PREFIX}{ym}/delta_{ts_tag}_{sha12}.sqlite.zst"
+                import r2_sync
+                try:
+                    client.put_bytes(shard_key, shard_zst, "application/zstd", if_none_match="*")
+                except r2_sync.R2PreconditionError:
+                    pass
                 shard_path.unlink(missing_ok=True)
                 shards_uploaded += 1
     else:
@@ -211,13 +212,16 @@ def archive_and_strip_to_hot(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)",
             (corpus_db._utc_now_iso(),),
         )
-    if did_strip:
+    did_vac = False
+    if did_strip and corpus_db._cc.should_vacuum(conn):
         conn.execute("VACUUM")
+        did_vac = True
     return {
         "months": months,
         "shards_uploaded": shards_uploaded,
         "vbr_archived": vbr_archived,
         "pbp_sess_archived": pbp_sess_archived,
+        "did_vacuum": did_vac,
         "elapsed_s": round(time.perf_counter() - t0, 3),
     }
 
