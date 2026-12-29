@@ -763,7 +763,7 @@
 
     /* Share Links, Table Pagers & Missing-Player Notice */
     .copy-link-btn { gap: 5px; }
-    .copy-link-btn.is-copied { border-color: var(--pos); color: var(--pos); }
+    .btn.is-copied, .copy-link-btn.is-copied { border-color: var(--pos); color: var(--pos); }
     .tbl-pager {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 8px 12px; padding-top: 8px; font-size: var(--text-sm); color: var(--ink-muted);

@@ -41,34 +41,78 @@
   const _copyTimers = new WeakMap();
   const _copyOrigLabel = new WeakMap();
 
-  async function copyText(text, btnEl, labelEl, copiedMsg = "Copied") {
+  function _legacyCopyText(str, anchorEl) {
+    if (typeof document === "undefined" || !document.body) return false;
+    const prevFocus = document.activeElement;
+    const sel = typeof window !== "undefined" && typeof window.getSelection === "function"
+      ? window.getSelection() : null;
+    const savedRanges = [];
+    if (sel) {
+      for (let i = 0; i < sel.rangeCount; i++) savedRanges.push(sel.getRangeAt(i));
+    }
+    const container = (anchorEl && typeof anchorEl.closest === "function"
+      && anchorEl.closest('.modal-box, [role="dialog"], dialog')) || document.body;
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.setAttribute("aria-hidden", "true");
+    ta.tabIndex = -1;
+    // Rendered offscreen at >=16px so Firefox/Safari allow selection and iOS Safari does not auto-zoom.
+    ta.style.cssText = "position:fixed;top:0;left:-9999px;width:2em;height:2em;padding:0;border:0;outline:0;box-shadow:none;background:transparent;font-size:16px;opacity:0;pointer-events:none;";
+    container.appendChild(ta);
     let ok = false;
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch (_) {}
-    if (!ok) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
+      if (typeof ta.focus === "function") ta.focus({ preventScroll: true });
+      if (typeof ta.select === "function") ta.select();
+      if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, str.length);
+      ok = !!document.execCommand("copy");
+      // Older iOS Safari can reject execCommand on readonly textareas without a Range selection.
+      if (!ok && sel && typeof document.createRange === "function") {
+        ta.contentEditable = "true";
+        ta.readOnly = false;
+        const range = document.createRange();
+        range.selectNodeContents(ta);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, str.length);
         ok = !!document.execCommand("copy");
-        ta.remove();
+      }
+    } catch (_) {
+      ok = false;
+    } finally {
+      ta.remove();
+      if (sel) {
+        try {
+          sel.removeAllRanges();
+          for (const r of savedRanges) sel.addRange(r);
+        } catch (_) {}
+      }
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+        try { prevFocus.focus({ preventScroll: true }); } catch (_) {}
+      }
+    }
+    return ok;
+  }
+
+  async function copyText(text, btnEl, labelEl, copiedMsg = "Copied") {
+    const str = String(text ?? "");
+    let ok = false;
+    const canAsyncClip = typeof window !== "undefined" && window.isSecureContext !== false
+      && typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function";
+    if (canAsyncClip) {
+      try {
+        await navigator.clipboard.writeText(str);
+        ok = true;
       } catch (_) {}
     }
+    if (!ok) ok = _legacyCopyText(str, btnEl);
     const target = labelEl || btnEl;
     if (target) {
       if (!_copyOrigLabel.has(target)) _copyOrigLabel.set(target, target.textContent);
       const prevTimer = _copyTimers.get(target);
       if (prevTimer) clearTimeout(prevTimer);
       target.textContent = ok ? copiedMsg : "Copy failed";
-      if (btnEl && ok) btnEl.classList.add("is-copied");
+      if (btnEl) btnEl.classList.toggle("is-copied", ok);
       const tid = setTimeout(() => {
         target.textContent = _copyOrigLabel.get(target) ?? "";
         if (btnEl) btnEl.classList.remove("is-copied");

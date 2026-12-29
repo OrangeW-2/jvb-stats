@@ -503,3 +503,158 @@ test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hid
   assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 15, 42]]]);
   assert.deepEqual(parsed.snaps[1], [1.5, "f", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 0, [[0, 0.5, 1.2, 2.5, 15, 42]]]);
 });
+
+test("split upload bundle copy-path buttons and copyText fallbacks work across browser modes", async () => {
+  const stateSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_state.js"), "utf8");
+  const routerSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_router.js"), "utf8");
+  assert.match(routerSrc, /__jvbUploadHost\s*=\s*\{[\s\S]*?\bcopyText\b/, "app_router.js must expose copyText on __jvbUploadHost");
+
+  const loadCopyText = (win, nav, doc) => {
+    const fn = new Function("window", "navigator", "document", "setTimeout", "clearTimeout",
+      `"use strict";\n${stateSrc}\nreturn copyText;`);
+    return fn(win, nav, doc, () => 1, () => {});
+  };
+
+  const makeMockBtn = (label = "Copy path", modalBox = null) => {
+    const classes = new Set();
+    const listeners = {};
+    const btn = {
+      textContent: label,
+      isConnected: true,
+      focused: false,
+      focus() { this.focused = true; },
+      closest: sel => (modalBox && sel.includes(".modal-box") ? modalBox : null),
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        toggle: (c, v) => (v ? classes.add(c) : classes.delete(c)),
+        contains: c => classes.has(c)
+      },
+      addEventListener: (ev, cb) => { (listeners[ev] ||= []).push(cb); },
+      click: () => { for (const cb of listeners.click || []) cb({ target: btn, preventDefault() {} }); }
+    };
+    return btn;
+  };
+
+  const makeEnv = ({ secure = true, clipFn = null, execFn = () => true } = {}) => {
+    const appended = [];
+    const modalBox = { appendChild: el => { appended.push({ parent: "modal", el }); } };
+    const doc = {
+      activeElement: null,
+      body: { appendChild: el => { appended.push({ parent: "body", el }); } },
+      createElement: () => ({
+        value: "", style: {}, readOnly: true, contentEditable: "inherit",
+        setAttribute(k, v) { if (k === "readonly") this.readOnly = true; this[k] = v; },
+        focus() { doc.activeElement = this; },
+        select() { this._selected = true; },
+        setSelectionRange(a, b) { this._range = [a, b]; },
+        remove() { this._removed = true; }
+      }),
+      createRange: () => ({ selectNodeContents(n) { this.node = n; } }),
+      execCommand: cmd => execFn(cmd, appended[appended.length - 1]?.el)
+    };
+    const sel = { ranges: [], get rangeCount() { return this.ranges.length; }, getRangeAt(i) { return this.ranges[i]; }, removeAllRanges() { this.ranges = []; }, addRange(r) { this.ranges.push(r); } };
+    const win = { isSecureContext: secure, getSelection: () => sel, addEventListener: () => {} };
+    const nav = clipFn ? { clipboard: { writeText: clipFn } } : {};
+    return { win, nav, doc, modalBox, appended };
+  };
+
+  // 1) HTTPS async clipboard success
+  {
+    let wrote = null;
+    const { win, nav, doc, modalBox } = makeEnv({ secure: true, clipFn: async t => { wrote = t; } });
+    const copyText = loadCopyText(win, nav, doc);
+    const btn = makeMockBtn("Copy path", modalBox);
+    assert.equal(await copyText("hello", btn), true);
+    assert.equal(wrote, "hello");
+    assert.equal(btn.textContent, "Copied");
+    assert.equal(btn.classList.contains("is-copied"), true);
+  }
+
+  // 2) Async clipboard rejection -> execCommand fallback mounted inside modal + restores focus
+  {
+    let copied = null;
+    const { win, nav, doc, modalBox, appended } = makeEnv({
+      secure: true,
+      clipFn: async () => { throw new Error("NotAllowedError"); },
+      execFn: (cmd, el) => { copied = `${cmd}:${el.value}`; return true; }
+    });
+    const copyText = loadCopyText(win, nav, doc);
+    const btn = makeMockBtn("Copy path", modalBox);
+    doc.activeElement = btn;
+    assert.equal(await copyText("fallback-text", btn), true);
+    assert.equal(copied, "copy:fallback-text");
+    assert.equal(appended[0].parent, "modal");
+    assert.equal(appended[0].el._removed, true);
+    assert.equal(btn.focused, true);
+  }
+
+  // 3) Non-secure context skips navigator.clipboard and uses execCommand synchronously
+  {
+    let clipCalled = false;
+    let copied = null;
+    const { win, nav, doc } = makeEnv({
+      secure: false,
+      clipFn: async () => { clipCalled = true; },
+      execFn: (_cmd, el) => { copied = el.value; return true; }
+    });
+    const copyText = loadCopyText(win, nav, doc);
+    assert.equal(await copyText("http-path", makeMockBtn()), true);
+    assert.equal(clipCalled, false);
+    assert.equal(copied, "http-path");
+  }
+
+  // 4) Older iOS Safari readonly failure -> contentEditable + Range retry succeeds
+  {
+    let calls = 0;
+    const { win, nav, doc } = makeEnv({
+      secure: false,
+      execFn: (_cmd, el) => { calls++; return calls === 2 && el.readOnly === false && el.contentEditable === "true"; }
+    });
+    const copyText = loadCopyText(win, nav, doc);
+    assert.equal(await copyText("ios-path", makeMockBtn()), true);
+    assert.equal(calls, 2);
+  }
+
+  // 5) Split upload.js bundle executes without lexical copyText and wires both Copy path buttons via __jvbUploadHost
+  {
+    const copiedTexts = [];
+    const byId = new Map();
+    for (const id of [
+      "upload-modal", "upload-modal-body", "upload-copy-path", "upload-copy-deck-path",
+      "upload-guide", "upload-guide-hide", "upload-guide-show", "upload-folder-drop",
+      "upload-folder", "upload-saved-row", "upload-saved-name", "upload-sync-saved",
+      "upload-forget-saved", "upload-zip-file", "upload-zip-submit", "upload-status",
+      "upload-progress-row", "upload-progress-bar", "upload-cancel-btn", "close-upload"
+    ]) byId.set(id, makeMockBtn(id));
+    byId.get("upload-progress-bar").style = {};
+    const mockDoc = {
+      getElementById: id => byId.get(id) || null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    };
+    const prevHost = globalThis.__jvbUploadHost;
+    const prevLazy = globalThis.__jvbUploadLazy;
+    globalThis.__jvbUploadLazy = true;
+    globalThis.__jvbUploadHost = {
+      openModal: () => {},
+      closeModal: () => {},
+      esc: s => String(s),
+      copyText: async text => { copiedTexts.push(text); return true; },
+      safeName: s => String(s),
+      getSiteData: () => ({ meta: {} })
+    };
+    try {
+      const splitLoader = new Function("document", "window",
+        `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadSrc}`);
+      splitLoader(mockDoc, {});
+      byId.get("upload-copy-path").click();
+      byId.get("upload-copy-deck-path").click();
+    } finally {
+      globalThis.__jvbUploadHost = prevHost;
+      globalThis.__jvbUploadLazy = prevLazy;
+    }
+    assert.equal(copiedTexts[0], "%APPDATA%\\Godot\\app_userdata\\volleyball");
+    assert.match(copiedTexts[1], /compatdata\/5037200\/.*\/volleyball$/);
+  }
+});

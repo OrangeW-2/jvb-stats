@@ -184,6 +184,7 @@
     openModal,
     closeModal,
     esc,
+    copyText,
     safeName: typeof safeName === "function" ? safeName : null,
     getSiteData: () => SITE_DATA,
   };

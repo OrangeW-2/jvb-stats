@@ -401,6 +401,9 @@
   const _openModal = __host && __host.openModal ? __host.openModal : (typeof openModal === "function" ? openModal : null);
   const _closeModal = __host && __host.closeModal ? __host.closeModal : (typeof closeModal === "function" ? closeModal : null);
   const _esc = __host && __host.esc ? __host.esc : (typeof esc === "function" ? esc : null);
+  const _copyText = __host && typeof __host.copyText === "function"
+    ? __host.copyText
+    : (typeof copyText === "function" ? copyText : null);
   const _safeName = __host && __host.safeName ? __host.safeName : (typeof safeName === "function" ? safeName : null);
   const _getSiteData = () => (__host && typeof __host.getSiteData === "function" ? __host.getSiteData() : (typeof SITE_DATA !== "undefined" ? SITE_DATA : null));
   const escHtml = s => _esc
@@ -749,8 +752,25 @@
     }
   }
 
-  copyBtn.addEventListener("click", () => copyText(WIN_FOLDER_PATH, copyBtn, null, "Copied"));
-  if (copyDeckBtn) copyDeckBtn.addEventListener("click", () => copyText(DECK_FOLDER_PATH, copyDeckBtn, null, "Copied"));
+  const selectSiblingCode = btn => {
+    try {
+      const code = btn && btn.parentElement ? btn.parentElement.querySelector(".upload-path-code") : null;
+      const sel = typeof window !== "undefined" && typeof window.getSelection === "function" ? window.getSelection() : null;
+      if (!code || !sel || typeof document.createRange !== "function") return;
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_) {}
+  };
+  const copyPath = (pathText, btn) => {
+    if (!_copyText) { selectSiblingCode(btn); return; }
+    Promise.resolve(_copyText(pathText, btn, null, "Copied")).then(ok => {
+      if (!ok) selectSiblingCode(btn);
+    });
+  };
+  if (copyBtn) copyBtn.addEventListener("click", () => copyPath(WIN_FOLDER_PATH, copyBtn));
+  if (copyDeckBtn) copyDeckBtn.addEventListener("click", () => copyPath(DECK_FOLDER_PATH, copyDeckBtn));
 
   if (hasDirPicker && folderDrop) {
     folderDrop.addEventListener("click", async e => {
