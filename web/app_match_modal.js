@@ -55,7 +55,7 @@
       if (bx[4]) parts.push(`${bx[4]} kill${bx[4] === 1 ? "" : "s"}`);
       if (bx[6]) parts.push(`${bx[6]} err/stuffed`);
     } else if (catIdx === 2) {
-      if (r.length > 17 && (r[16] || 0) > 0 && (it.role === "set" || (bx && bx[5] > 0))) {
+      if (r.length > 17 && (r[16] || 0) > 0 && (it.role === "set" || (r[8] || 0) > 0 || (bx && bx[5] > 0))) {
         parts.push(`${r[16]} ast`);
       }
       if (bx && (bx[18] || 0) > 0) parts.push(`${bx[18]} err`);
@@ -150,13 +150,134 @@
     });
   }
 
-  function mrRoleOf(r) {
-    const spkN = r[6] || 0, setN = r[8] || 0, libN = r[10] || 0;
-    if (setN >= 4 && setN >= spkN && setN >= libN) return "set";
-    if (spkN >= 2 || (r[5] !== null && r[5] !== undefined)) return "spk";
-    if (libN > 0 || (r[9] !== null && r[9] !== undefined)) return "lib";
-    if (setN > 0 || (r[7] !== null && r[7] !== undefined)) return "set";
-    return "lib";
+  const MR_ROLE_KEYS = ["set", "spk", "lib"];
+  // Empirical per-rally touch rates for (sets, swings, blocks, receives, digs, other_def).
+  const MR_ROLE_RATES = [
+    [0.75, 0.010, 0.030, 0.010, 0.028, 0.140],
+    [0.080, 0.300, 0.026, 0.100, 0.065, 0.135],
+    [0.060, 0.085, 0.004, 0.100, 0.125, 0.145],
+  ];
+  const MR_ROLE_LOG_RATES = MR_ROLE_RATES.map(row => row.map(v => Math.log(v)));
+  const MR_ROLE_SUM_RATES = MR_ROLE_RATES.map(row => row.reduce((a, b) => a + b, 0));
+  const MR_ROLE_TIE_EPS = 1e-12;
+
+  function mrNumOrZero(val) {
+    if (val === null || val === undefined || val === 0) return 0;
+    const v = Number(val);
+    if (!Number.isFinite(v)) throw new Error(`Non-finite match grade value: ${String(val)}`);
+    return v;
+  }
+
+  function mrRoleFeats(r) {
+    const ctx = (r.length > 21 && r[21] && typeof r[21] === "object") ? r[21] : null;
+    const bx = (ctx && Array.isArray(ctx.bx)) ? ctx.bx : null;
+    const ep = (ctx && Array.isArray(ctx.ep) && ctx.ep.length >= 14) ? ctx.ep : null;
+    const setsEp = ep ? (mrNumOrZero(ep[9]) + mrNumOrZero(ep[8])) : 0;
+    const sets = Math.max(mrNumOrZero(r[8]), setsEp);
+    const sw = Math.max(mrNumOrZero(r[6]), (bx && bx.length > 1) ? mrNumOrZero(bx[1]) : 0);
+    const blk = Math.max(mrNumOrZero(r[12]), (bx && bx.length > 9) ? mrNumOrZero(bx[9]) : 0);
+    const df = (bx && bx.length > 15) ? mrNumOrZero(bx[15]) : mrNumOrZero(r[10]);
+    const rcv = (bx && bx.length > 13) ? mrNumOrZero(bx[13]) : 0;
+    const dig = (bx && bx.length > 14) ? mrNumOrZero(bx[14]) : 0;
+    const othDef = Math.max(0, df - rcv - dig);
+    const ral = Math.max(1, mrNumOrZero(r[3]));
+    const tot = sets + sw + blk + df;
+    return [sets, sw, blk, rcv, dig, othDef, ral, tot];
+  }
+
+  function mrPlayerRoleLL(f) {
+    const [sets, sw, blk, rcv, dig, othDef, ral] = f;
+    return MR_ROLE_LOG_RATES.map((lr, k) =>
+      sets * lr[0] + sw * lr[1] + blk * lr[2] + rcv * lr[3] + dig * lr[4] + othDef * lr[5] - ral * MR_ROLE_SUM_RATES[k]
+    );
+  }
+
+  function mrCoreFlags(grades, winSide, winTeam, loseTeam, mode) {
+    const winSet = new Set(winTeam.filter(i => i >= 0));
+    const loseSet = new Set(loseTeam.filter(i => i >= 0));
+    const teamSize = mode === "5v5" ? 5 : 4;
+    const maxRallies = grades.reduce((mx, r) => Math.max(mx, mrNumOrZero(r[3])), 0);
+    const hasRosterMatch = grades.some(r => r[1] >= 0 && ((r[2] === winSide ? winSet : loseSet).has(r[1])));
+    const totalPerSideCap = grades.length <= teamSize * 2;
+    const rallyThresh = Math.max(10, maxRallies * 0.6);
+    return grades.map(r => {
+      const sideSet = r[2] === winSide ? winSet : loseSet;
+      const inRoster = r[1] >= 0 && sideSet.has(r[1]);
+      return totalPerSideCap || inRoster || (!hasRosterMatch && mrNumOrZero(r[3]) >= rallyThresh);
+    });
+  }
+
+  function mrAssignSideRoles(sideRows, coreFlags, teamSize) {
+    const n = sideRows.length;
+    if (!n) return [];
+    const feats = sideRows.map(mrRoleFeats);
+    const lls = feats.map(mrPlayerRoleLL);
+    const out = new Array(n).fill(null);
+    let coreIdx = [];
+    for (let i = 0; i < n; i++) {
+      if (coreFlags[i]) coreIdx.push(i);
+    }
+    if (coreIdx.length > teamSize) {
+      coreIdx.sort((a, b) => (feats[b][6] - feats[a][6]) || (feats[b][7] - feats[a][7]) || (a - b));
+      coreIdx = coreIdx.slice(0, teamSize);
+    }
+    const mC = coreIdx.length;
+    if (mC > 0) {
+      const caps = [1, 2, Math.max(1, teamSize - 3)];
+      let bestScore = -Infinity;
+      let bestAssign = [];
+      const cur = new Array(mC).fill(0);
+      const dfs = (pos, c0, c1, c2, sc) => {
+        if (pos === mC) {
+          if (sc > bestScore + MR_ROLE_TIE_EPS) {
+            bestScore = sc;
+            bestAssign = cur.slice();
+          }
+          return;
+        }
+        const ll = lls[coreIdx[pos]];
+        if (c0 < caps[0]) { cur[pos] = 0; dfs(pos + 1, c0 + 1, c1, c2, sc + ll[0]); }
+        if (c1 < caps[1]) { cur[pos] = 1; dfs(pos + 1, c0, c1 + 1, c2, sc + ll[1]); }
+        if (c2 < caps[2]) { cur[pos] = 2; dfs(pos + 1, c0, c1, c2 + 1, sc + ll[2]); }
+      };
+      dfs(0, 0, 0, 0, 0);
+      for (let pos = 0; pos < mC; pos++) out[coreIdx[pos]] = MR_ROLE_KEYS[bestAssign[pos]];
+    }
+    for (let i = 0; i < n; i++) {
+      if (out[i] === null) {
+        const ll = lls[i];
+        let bestK = 0, bestV = ll[0];
+        for (let k = 1; k < 3; k++) {
+          if (ll[k] > bestV + MR_ROLE_TIE_EPS) { bestV = ll[k]; bestK = k; }
+        }
+        out[i] = MR_ROLE_KEYS[bestK];
+      }
+    }
+    return out;
+  }
+
+  function mrAssignMatchRoles(grades, winSide, winTeam, loseTeam, mode, preCoreFlags) {
+    if (!grades || !grades.length) return [];
+    const teamSize = mode === "5v5" ? 5 : 4;
+    const coreFlags = preCoreFlags || mrCoreFlags(grades, winSide, winTeam, loseTeam, mode);
+    const result = new Array(grades.length).fill(null);
+    for (const side of [0, 1]) {
+      const idxs = [];
+      for (let i = 0; i < grades.length; i++) {
+        if (grades[i][2] === side) idxs.push(i);
+      }
+      if (!idxs.length) continue;
+      const sideRoles = mrAssignSideRoles(
+        idxs.map(i => grades[i]),
+        idxs.map(i => coreFlags[i]),
+        teamSize
+      );
+      for (let j = 0; j < idxs.length; j++) result[idxs[j]] = sideRoles[j];
+    }
+    for (let i = 0; i < result.length; i++) {
+      if (result[i] === null) throw new Error(`Invalid match grade side value ${String(grades[i][2])} at row ${i}`);
+    }
+    return result;
   }
 
   function mrAvgMmr(team) {
@@ -205,18 +326,13 @@
   }
 
   function mrParseRows(grades, winSide, winTeam, loseTeam, mode) {
-    const winSet = new Set(winTeam.filter(i => i >= 0));
-    const loseSet = new Set(loseTeam.filter(i => i >= 0));
-    const teamSize = mode === "5v5" ? 5 : 4;
     const maxRallies = grades.reduce((mx, r) => Math.max(mx, r[3] || 0), 0);
-    const hasRosterMatch = grades.some(r => r[1] >= 0 && ((r[2] === winSide ? winSet : loseSet).has(r[1])));
-    const totalPerSideCap = grades.length <= teamSize * 2;
-    const items = grades.map(r => {
+    const coreFlags = mrCoreFlags(grades, winSide, winTeam, loseTeam, mode);
+    const roles = mrAssignMatchRoles(grades, winSide, winTeam, loseTeam, mode, coreFlags);
+    const items = grades.map((r, idx) => {
       const nm = safeName(r[0], "");
       const isWin = r[2] === winSide;
-      const sideSet = isWin ? winSet : loseSet;
-      const inRoster = r[1] >= 0 && sideSet.has(r[1]);
-      const isCore = totalPerSideCap || inRoster || (!hasRosterMatch && (r[3] || 0) >= Math.max(10, maxRallies * 0.6));
+      const isCore = coreFlags[idx];
       const pMatch = r[1] < 0 ? players.find(p => p.name === nm) : null;
       const mmrVal = (r[1] >= 0 && mmrPlayers[r[1]] && Number.isFinite(mmrPlayers[r[1]].bt_mmr))
         ? Math.round(mmrPlayers[r[1]].bt_mmr) : null;
@@ -227,7 +343,7 @@
         epIdx: 0,
         name: nm, mmrIdx: r[1], pbpIdx: pMatch ? pMatch.idx : -1,
         canClick: r[1] >= 0 || !!pMatch, mmr: mmrVal,
-        isWin, isSub: !isCore, role: mrRoleOf(r),
+        isWin, isSub: !isCore, role: roles[idx],
         rallies: r[3] || 0, epa: Number(r[4] || 0), mvp: false,
       };
     });
@@ -294,7 +410,7 @@
     if (bx[5] > 0) {
       const tip = `2nd-touch: ${bx[4]} kill${bx[4] === 1 ? "" : "s"} / ${bx[5]} plays · ${bx[6]} err/stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-btag">2T</span><span class="mr-bval">${bx[4]}</span><span class="mr-bden">/${bx[5]}</span></td>`;
-    } else if (bx[1] > 0 && (r[6] || 0) > 0) {
+    } else if (bx[1] > 0) {
       const tip = `${bx[0]} kill${bx[0] === 1 ? "" : "s"} / ${bx[1]} swings · ${bx[2]} err · ${bx[3]} stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${bx[0]}</span><span class="mr-bden">/${bx[1]}</span></td>`;
     }
@@ -308,7 +424,7 @@
 
     const hasSetSub = r.length > 17 && r[17] !== undefined;
     const pureN = hasSetSub ? Math.max(0, (r[8] || 0) - (r[15] || 0)) : 0;
-    const setCell = ((it.role === "set" || bx[5] > 0) && pureN > 0)
+    const setCell = pureN > 0
       ? `<td title="${esc(`${pureN} pure sets · ${r[16]}/${r[17]} assists`)}"><span class="mr-bval">${pureN}</span> <span class="mr-bden">· ${r[16]} ast</span></td>`
       : `<td class="mr-dash">-</td>`;
 

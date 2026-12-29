@@ -1,7 +1,8 @@
 # What's New
 
-## 2026-12-29 — Fairer Serve Aces, Setter Drops & Open-Receive Scoring
+## 2026-12-29 — Match Recap Roles, Serve Aces & Setter Drops
 
+- **Smarter team roles and fuller Spike stats in Match Recaps:** Match Recaps and player match histories now pick roles across each whole team instead of one player at a time, aiming for **2 spikers, 1 libero, and 1 setter in 4v4** (**2 spikers, 2 liberos, and 1 setter in 5v5**). Short or one-sided games will no longer stamp three liberos onto the same team, and the **Spike** column in the simple box score now shows kills and swings anytime a player actually attacks.
 - **Tough-lobby aces and steady pass disruption matter more for Servers:** Aces drop sharply against strong passers compared to casual lobbies, so `SP-RAPM` (overall serve rating) now grades aces on a tough-lobby scale where scoring an ace against strong receivers counts just as much as piling up aces in easier lobbies, and puts slightly more weight on knocking passes out of system (`Disr-RAPM`, pure serve disruption).
 - **Setters stop taking full blame for missed swings:** When a set goes untouched and drops in bounds or drifts past the sideline, a spiker missed or mistimed their jump more than half the time. **Setter Eff** (`S-Eff`, overall setting impact) and **Pure Set** now cut the penalty roughly in half on untouched dropped or wide sets, while keeping the full penalty on clear setter mistakes like hitting outside the antenna, line faults, or four-touch calls.
 - **Fairer Match EPA and Pass & Dig counts on open-net pops:** When a setter (or defender) pops up a high, playable free ball or first-touch set and teammates hesitate or forget to attack it, **Match EPA** (`Pass & dig`) now cuts the blame in half instead of charging the whole lost point like a shank. Match Recap **Def** and **Pass & dig** hover details now separate those **open drops** from actual **lost** shanks.

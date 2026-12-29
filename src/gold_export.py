@@ -14,6 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import match_box as mb
+
 ELO_START = 1500.0
 ELO_K = 32.0
 ELO_SCALE = 400.0
@@ -293,10 +295,11 @@ def _precompute_player_history(
         grade_rows = match_grades.get(str(mi))
         grade_by_pid: dict[int, list[Any]] = {}
         if grade_rows:
-            for row in grade_rows:
+            roles_m = mb.assign_match_roles(grade_rows, mode, bool(w_a), t_a, t_b)
+            for row, role_c in zip(grade_rows, roles_m):
                 pid = int(row[1])
                 if pid >= 0 and pid not in grade_by_pid:
-                    grade_by_pid[pid] = [row[4], row[3], row[6], row[8], row[10]]
+                    grade_by_pid[pid] = [row[4], row[3], row[6], row[8], row[10], role_c]
 
         def push_side(team: list[int], opp_team: list[int], won: bool, sets_str: str, delta: float) -> None:
             seen: set[int] = set()

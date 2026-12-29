@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import math
+from typing import Any
 
 import numpy as np
 
@@ -18,6 +19,19 @@ OPEN_DROP_GRAVITY = -11.13
 OPEN_DROP_FLOOR_Y = 0.30
 OPEN_DROP_MIN_APEX_M = 4.0
 OPEN_DROP_MIN_FLIGHT_S = 1.10
+
+ROLE_KEYS: tuple[str, ...] = ("set", "spk", "lib")
+# Empirical per-rally touch rates for (sets, swings, blocks, receives, digs, other_def).
+ROLE_POISSON_RATES: tuple[tuple[float, ...], ...] = (
+    (0.75, 0.010, 0.030, 0.010, 0.028, 0.140),
+    (0.080, 0.300, 0.026, 0.100, 0.065, 0.135),
+    (0.060, 0.085, 0.004, 0.100, 0.125, 0.145),
+)
+_ROLE_LOG_RATES: tuple[tuple[float, ...], ...] = tuple(
+    tuple(math.log(v) for v in row) for row in ROLE_POISSON_RATES
+)
+_ROLE_SUM_RATES: tuple[float, ...] = tuple(sum(row) for row in ROLE_POISSON_RATES)
+_ROLE_TIE_EPS = 1e-12
 
 
 def _is_open_def_drop_scalar(c: dict, rsn: str, hw: float, hl: float) -> bool:
@@ -635,3 +649,143 @@ def attach_match_box_counts_packed(
                     ctx["td"] = td
                     ctx["te"] = te
                 row[21] = ctx
+
+
+def _num_or_zero(val: Any) -> float:
+    if val is None or val == 0:
+        return 0.0
+    v = float(val)
+    if not math.isfinite(v):
+        raise ValueError(f"Non-finite match grade value: {val!r}")
+    return v
+
+
+def _role_feats(row: list[Any]) -> tuple[float, float, float, float, float, float, float, float]:
+    ctx = row[21] if len(row) > 21 and isinstance(row[21], dict) else None
+    bx = ctx.get("bx") if (ctx is not None and isinstance(ctx.get("bx"), list)) else None
+    ep = ctx.get("ep") if (ctx is not None and isinstance(ctx.get("ep"), list) and len(ctx.get("ep")) >= 14) else None
+    sets_ep = (_num_or_zero(ep[9]) + _num_or_zero(ep[8])) if ep is not None else 0.0
+    sets = max(_num_or_zero(row[8]), sets_ep)
+    sw = max(_num_or_zero(row[6]), _num_or_zero(bx[1]) if (bx is not None and len(bx) > 1) else 0.0)
+    blk = max(_num_or_zero(row[12]), _num_or_zero(bx[9]) if (bx is not None and len(bx) > 9) else 0.0)
+    df = _num_or_zero(bx[15]) if (bx is not None and len(bx) > 15) else _num_or_zero(row[10])
+    rcv = _num_or_zero(bx[13]) if (bx is not None and len(bx) > 13) else 0.0
+    dig = _num_or_zero(bx[14]) if (bx is not None and len(bx) > 14) else 0.0
+    oth_def = max(0.0, df - rcv - dig)
+    ral = max(1.0, _num_or_zero(row[3]))
+    tot = sets + sw + blk + df
+    return (sets, sw, blk, rcv, dig, oth_def, ral, tot)
+
+
+def _player_role_ll(feats: tuple[float, float, float, float, float, float, float, float]) -> tuple[float, float, float]:
+    sets, sw, blk, rcv, dig, oth_def, ral, _ = feats
+    return tuple(
+        sets * lr[0] + sw * lr[1] + blk * lr[2] + rcv * lr[3] + dig * lr[4] + oth_def * lr[5] - ral * sr
+        for lr, sr in zip(_ROLE_LOG_RATES, _ROLE_SUM_RATES)
+    )  # type: ignore[return-value]
+
+
+def _core_flags(
+    grade_rows: list[list[Any]],
+    win_side: int,
+    win_team: list[int],
+    lose_team: list[int],
+    mode: str,
+) -> list[bool]:
+    win_set = {int(i) for i in win_team if int(i) >= 0}
+    lose_set = {int(i) for i in lose_team if int(i) >= 0}
+    team_size = 5 if mode == "5v5" else 4
+    max_rallies = max((_num_or_zero(r[3]) for r in grade_rows), default=0.0)
+    has_roster_match = any(
+        int(r[1]) >= 0 and int(r[1]) in (win_set if int(r[2]) == win_side else lose_set)
+        for r in grade_rows
+    )
+    total_per_side_cap = len(grade_rows) <= team_size * 2
+    rally_thresh = max(10.0, max_rallies * 0.6)
+    return [
+        total_per_side_cap
+        or (int(r[1]) >= 0 and int(r[1]) in (win_set if int(r[2]) == win_side else lose_set))
+        or ((not has_roster_match) and _num_or_zero(r[3]) >= rally_thresh)
+        for r in grade_rows
+    ]
+
+
+def _assign_side_roles(side_rows: list[list[Any]], core_flags: list[bool], team_size: int) -> list[str]:
+    n = len(side_rows)
+    if n == 0:
+        return []
+    feats = [_role_feats(r) for r in side_rows]
+    lls = [_player_role_ll(f) for f in feats]
+    out: list[str | None] = [None] * n
+    core_idx = [i for i, flag in enumerate(core_flags) if flag]
+    if len(core_idx) > team_size:
+        core_idx.sort(key=lambda i: (-feats[i][6], -feats[i][7], i))
+        core_idx = core_idx[:team_size]
+    m_c = len(core_idx)
+    if m_c > 0:
+        caps = (1, 2, max(1, team_size - 3))
+        best_score = -math.inf
+        best_assign: list[int] = []
+        cur = [0] * m_c
+
+        def _dfs(pos: int, c0: int, c1: int, c2: int, sc: float) -> None:
+            nonlocal best_score, best_assign
+            if pos == m_c:
+                if sc > best_score + _ROLE_TIE_EPS:
+                    best_score = sc
+                    best_assign = cur[:]
+                return
+            ll = lls[core_idx[pos]]
+            if c0 < caps[0]:
+                cur[pos] = 0
+                _dfs(pos + 1, c0 + 1, c1, c2, sc + ll[0])
+            if c1 < caps[1]:
+                cur[pos] = 1
+                _dfs(pos + 1, c0, c1 + 1, c2, sc + ll[1])
+            if c2 < caps[2]:
+                cur[pos] = 2
+                _dfs(pos + 1, c0, c1, c2 + 1, sc + ll[2])
+
+        _dfs(0, 0, 0, 0, 0.0)
+        for pos, r_i in enumerate(best_assign):
+            out[core_idx[pos]] = ROLE_KEYS[r_i]
+    for i in range(n):
+        if out[i] is None:
+            ll = lls[i]
+            best_k = 0
+            best_v = ll[0]
+            for k in (1, 2):
+                if ll[k] > best_v + _ROLE_TIE_EPS:
+                    best_v = ll[k]
+                    best_k = k
+            out[i] = ROLE_KEYS[best_k]
+    return [r for r in out if r is not None]
+
+
+def assign_match_roles(
+    grade_rows: list[list[Any]],
+    mode: str,
+    winner_a: bool,
+    team_a: list[int],
+    team_b: list[int],
+) -> list[str]:
+    """Assign match roles aiming for (2 spk, 1 lib, 1 set) in 4v4 and (2 spk, 2 lib, 1 set) in 5v5."""
+    if not grade_rows:
+        return []
+    win_side = 0 if winner_a else 1
+    win_team = team_a if winner_a else team_b
+    lose_team = team_b if winner_a else team_a
+    team_size = 5 if mode == "5v5" else 4
+    core_flags = _core_flags(grade_rows, win_side, win_team, lose_team, mode)
+    result: list[str | None] = [None] * len(grade_rows)
+    for side in (0, 1):
+        idxs = [i for i, r in enumerate(grade_rows) if int(r[2]) == side]
+        if not idxs:
+            continue
+        side_roles = _assign_side_roles([grade_rows[i] for i in idxs], [core_flags[i] for i in idxs], team_size)
+        for i, rk in zip(idxs, side_roles):
+            result[i] = rk
+    for i, rk in enumerate(result):
+        if rk is None:
+            raise ValueError(f"Invalid match grade side value {grade_rows[i][2]!r} at row {i}")
+    return result  # type: ignore[return-value]

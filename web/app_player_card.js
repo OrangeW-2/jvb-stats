@@ -118,22 +118,33 @@
     return `<img class="pc-rank-badge" src="ranks/${esc(rankInfo.slug)}.svg" alt="${esc(rankInfo.name)}" width="${size}" height="${size}" decoding="async">`;
   }
 
+  const PC_ROLE_CODE_TO_KEY = { set: "setter", spk: "spiker", lib: "libero" };
+
   function getMatchPerfFor(pl, matchIdx) {
-    let epa, rallies, spkN, setN, libN;
+    let epa, rallies, spkN, setN, libN, roleCode = null;
     const cached = pl._perf && pl._perf.get(matchIdx);
     if (cached) {
-      [epa, rallies, spkN, setN, libN] = cached;
+      [epa, rallies, spkN, setN, libN, roleCode] = cached;
     } else {
       const rows = MATCH_GRADES[String(matchIdx)];
       if (!rows || !rows.length) return null;
-      const me = rows.find(r => r[1] === pl.idx);
-      if (!me) return null;
+      const meIdx = rows.findIndex(r => r[1] === pl.idx);
+      if (meIdx < 0) return null;
+      const me = rows[meIdx];
       epa = me[4]; rallies = me[3]; spkN = me[6]; setN = me[8]; libN = me[10];
+      const m = getMatchByIdx(matchIdx);
+      if (m && typeof mrAssignMatchRoles === "function") {
+        roleCode = mrAssignMatchRoles(
+          rows, m[5] ? 0 : 1, m[5] ? m[6] : m[7], m[5] ? m[7] : m[6], m[1]
+        )[meIdx] || null;
+      }
     }
-    let roleKey = null;
-    if (setN >= 4 && setN >= spkN) roleKey = "setter";
-    else if (spkN >= 3 && spkN >= libN * 0.55) roleKey = "spiker";
-    else if (libN >= 3) roleKey = "libero";
+    let roleKey = (roleCode && PC_ROLE_CODE_TO_KEY[roleCode]) || null;
+    if (!roleKey) {
+      if (setN >= 4 && setN >= spkN) roleKey = "setter";
+      else if (spkN >= 3 && spkN >= libN * 0.55) roleKey = "spiker";
+      else if (libN >= 3) roleKey = "libero";
+    }
     return { epa, rallies, spkN, setN, libN, roleKey };
   }
 
