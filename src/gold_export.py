@@ -70,6 +70,10 @@ CHANGELOG_ASSETS: tuple[str, ...] = (
     "changelog-2026-12-28-minimums.svg",
     "changelog-2026-12-28-trends.svg",
     "changelog-2026-12-28-epa-breakdown.svg",
+    "changelog-2026-12-29-roles.svg",
+    "changelog-2026-12-29-serve-aces.svg",
+    "changelog-2026-12-29-setter-drops.svg",
+    "changelog-2026-12-29-open-drops.svg",
 )
 
 STATIC_ROOT_ASSETS: tuple[str, ...] = (

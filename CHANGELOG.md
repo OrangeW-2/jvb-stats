@@ -2,12 +2,23 @@
 
 ## 2026-12-29 — Match Recap Roles, Serve Aces & Setter Drops
 
+![Team roles and complete simple box score in Match Recaps](changelog-2026-12-29-roles.svg)
+
 - **Smarter team roles and complete simple box score in Match Recaps:** Match Recaps and player match histories now pick roles across each whole team instead of one player at a time, aiming for **2 spikers, 1 libero, and 1 setter in 4v4** (**2 spikers, 2 liberos, and 1 setter in 5v5**). Short or one-sided games will no longer stamp three liberos onto the same team, and the simple box score and **Match EPA** breakdown now show all attacks, sets, and assists for every player on the court (including non-setter sets/assists and setters' regular swings).
+
+![Tough-lobby aces and steady pass disruption in SP-RAPM](changelog-2026-12-29-serve-aces.svg)
+
 - **Tough-lobby aces and steady pass disruption matter more for Servers:** Aces drop sharply against strong passers compared to casual lobbies, so `SP-RAPM` (overall serve rating) now grades aces on a tough-lobby scale where scoring an ace against strong receivers counts just as much as piling up aces in easier lobbies, and puts slightly more weight on knocking passes out of system (`Disr-RAPM`, pure serve disruption).
+
+![Fairer Setter grades on untouched drops and spiker whiffs](changelog-2026-12-29-setter-drops.svg)
+
 - **Setters stop taking full blame for missed swings:** When a set goes untouched and drops in bounds or drifts past the sideline, a spiker missed or mistimed their jump more than half the time. **Setter Eff** (`S-Eff`, overall setting impact) and **Pure Set** now cut the penalty roughly in half on untouched dropped or wide sets, while keeping the full penalty on clear setter mistakes like hitting outside the antenna, line faults, or four-touch calls.
-- **Fairer Match EPA and Pass & Dig counts on open-net pops:** When a setter (or defender) pops up a high, playable free ball or first-touch set and teammates hesitate or forget to attack it, **Match EPA** (`Pass & dig`) now cuts the blame in half instead of charging the whole lost point like a shank. Match Recap **Def** and **Pass & dig** hover details now separate those **open drops** from actual **lost** shanks.
 - **Spiker whiff breakdown on new replay uploads:** Replays uploaded through the browser now save a quick court snapshot right when an untouched second-touch set or high first-touch pop reaches hitting height. On those games, hovering a setter's **Set** score in the Advanced Match Recap splits dropped sets into **spiker whiffs** (a teammate jumped right on the ball and missed), **bad sets**, and **antenna/rule faults**.
 - **Steadier single-match Setter scores & clearer labels:** One or two missed swings by a teammate no longer tank a setter's Match Recap score as hard, and the **err** tooltip now labels these as **set drop/faults** instead of **bad sets**.
+
+![Open-net pops separated from shanks in Match EPA and Def](changelog-2026-12-29-open-drops.svg)
+
+- **Fairer Match EPA and Pass & Dig counts on open-net pops:** When a setter (or defender) pops up a high, playable free ball or first-touch set and teammates hesitate or forget to attack it, **Match EPA** (`Pass & dig`) now cuts the blame in half instead of charging the whole lost point like a shank. Match Recap **Def** and **Pass & dig** hover details now separate those **open drops** from actual **lost** shanks.
 
 ## 2026-12-28 — Fairer Serving, 14d Trends, Minimums & EPA Breakdown
 
