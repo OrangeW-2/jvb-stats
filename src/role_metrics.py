@@ -188,8 +188,8 @@ def pass_grade_dv(cs: list[dict[str, Any]], i: int, winner_side: int, z_pos_sgn:
     return ag._pass_grade_from_contacts(cs, i, winner_side, z_pos_sgn=z_pos_sgn)
 
 
-def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
-    """Setter action outcome grade splitting tight opponent-blocked sets out of S_overpass."""
+def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int, reason: str = "") -> str:
+    """Setter action outcome grade splitting tight opponent-blocked sets and clear set faults."""
     L = len(cs)
     c = cs[i]
     side = c["side"]
@@ -204,7 +204,9 @@ def setter_grade(cs: list[dict[str, Any]], i: int, winner_side: int) -> str:
                 return "D_err"
         return "D_alive"
     if i == L - 1:
-        return "S_win" if side == winner_side else "S_err"
+        if side == winner_side:
+            return "S_win"
+        return "S_err_fault" if reason in pa.SET_FAULT_REASONS else "S_err"
     n1 = cs[i + 1]
     if n1["side"] != side:
         if n1["kind"] == "block":
@@ -398,7 +400,7 @@ def _build_fold_stats(
                         pc = cs[i - 1]
                         lpf[(g, pc["kind"], bool(pc.get("is_float")))].append(float(pc.get("power", 0.0)))
                 if c["touch_no"] == 2 and (kind == "set" or kind in SETTER_OFFENSE_KINDS) and k in sess_set:
-                    sg = setter_grade(cs, i, w)
+                    sg = setter_grade(cs, i, w, r.get("reason", ""))
                     sgf[sg][0] += won; sgf[sg][1] += 1
                     pc = cs[i - 1] if i > 0 else None
                     same, pk_k, p_flt, p_pw = (pc["side"] == side, pc["kind"], bool(pc.get("is_float")), float(pc.get("power", 0.0))) if pc else (False, "none", False, 0.0)
@@ -452,7 +454,7 @@ def _fit_fold_from_stats(stats: dict[str, Any], fold: int, check_invariants: boo
         fw, fn = pg_f.get(g, (0, 0))
         v_pg_map[g] = ((tw - fw) + GRADE_PRIOR_M * 0.5) / ((tn - fn) + GRADE_PRIOR_M)
 
-    v_sg_map = {"S_err": 0.0, "D_err": 0.0, "S_blk_stuff": 0.0, "S_win": 1.0, "D_win": 1.0}
+    v_sg_map = dict(sm.FIXED_SG)
     for sg in ("S_att", "S_tip", "S_reset", "S_oos", "S_overpass", "S_blk_alive", "D_alive"):
         tw, tn = stats["tot_sg"].get(sg, (0, 0))
         fw, fn = sg_f.get(sg, (0, 0))
@@ -461,7 +463,7 @@ def _fit_fold_from_stats(stats: dict[str, Any], fold: int, check_invariants: boo
     if check_invariants:
         assert v_pg_map["G3_insys_att"] > v_pg_map["G2_insys_tip"] > v_pg_map["G1_oos"] > v_pg_map["G0_err"] == 0.0, f"Fold {fold} Libero grade failed: {v_pg_map}"
         assert v_pg_map["G3_insys_att"] > v_pg_map["G_overpass_nt"] > v_pg_map["G1_oos"], f"Fold {fold} Libero overpass grade failed: {v_pg_map}"
-        assert v_sg_map["D_win"] == 1.0 > v_sg_map["S_att"] > v_sg_map["S_tip"] > v_sg_map["S_oos"] > v_sg_map["S_err"] == 0.0, f"Fold {fold} Setter grade failed: {v_sg_map}"
+        assert v_sg_map["D_win"] == 1.0 > v_sg_map["S_att"] > v_sg_map["S_tip"] > v_sg_map["S_oos"] > v_sg_map["S_err"] > v_sg_map["S_err_fault"] == 0.0, f"Fold {fold} Setter grade failed: {v_sg_map}"
 
     lib_h_all, lib_h_k, lib_h_kp = [0.0, 0], defaultdict(lambda: [0.0, 0]), defaultdict(lambda: [0.0, 0])
     set_h_all, set_h_k, set_h_kp = [0.0, 0], defaultdict(lambda: [0.0, 0]), defaultdict(lambda: [0.0, 0])
@@ -741,13 +743,13 @@ def compute_role_metrics(
                     ls14 = (u_l14 if is_r14 else u_lp).setdefault(k, [0, 0, 0]); ls14[0] += 1; ls14[1] += int(g == "G3_insys_att"); ls14[2] += is_err
 
                 if is_desig_set and c["touch_no"] == 2 and (kind == "set" or kind in SETTER_OFFENSE_KINDS):
-                    sg = setter_grade(cs, i, w)
+                    sg = setter_grade(cs, i, w, r.get("reason", ""))
                     legacy_d = v_sg_map[sg] - e_set(cs, i)
                     is_dump = kind in SETTER_OFFENSE_KINDS
                     is_attable = int(sg in ("S_att", "S_win", "D_win", "D_alive"))
                     pc = cs[i - 1] if i > 0 else None
                     pc2 = cs[i - 2] if i > 1 else None
-                    sa = set_acc[k]; is_s_err = int(sg in ("S_err", "D_err")); tm_a = tm_k = tm_e = 0
+                    sa = set_acc[k]; is_s_err = int(sg in ("S_err", "S_err_fault", "D_err")); tm_a = tm_k = tm_e = 0
                     sa["act"] += 1; sa["attable"] += is_attable; sa["err"] += is_s_err
                     if is_dump:
                         sa["dumps"] += 1; sa["dump_win"] += int(sg == "D_win")
@@ -951,7 +953,7 @@ def compute_role_metrics(
     ]
     set_ladder = [
         [g, overall_sg_cnt[g][1], round(100.0 * overall_sg_cnt[g][0] / overall_sg_cnt[g][1], 1)]
-        for g in ("D_win", "S_win", "S_att", "S_overpass", "D_alive", "S_blk_alive", "S_reset", "S_tip", "S_oos", "S_err", "D_err", "S_blk_stuff")
+        for g in ("D_win", "S_win", "S_att", "S_overpass", "D_alive", "S_blk_alive", "S_reset", "S_tip", "S_oos", "S_err", "S_err_fault", "D_err", "S_blk_stuff")
         if overall_sg_cnt[g][1] > 0
     ]
 

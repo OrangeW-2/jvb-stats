@@ -275,7 +275,7 @@ def accumulate_main(
         kind_s = p.c_kind[idx_s]
         is_dump_s = dump_mask[kind_s]
         is_attable_s = np.isin(sg_s, [pa.SG_ID["S_att"], pa.SG_ID["S_win"], pa.SG_ID["D_win"], pa.SG_ID["D_alive"]])
-        is_sg_err_s = np.isin(sg_s, [pa.SG_ID["S_err"], pa.SG_ID["D_err"]])
+        is_sg_err_s = np.isin(sg_s, [pa.SG_ID["S_err"], pa.SG_ID["S_err_fault"], pa.SG_ID["D_err"]])
         rec_s = r_is_rec[p.c_rally[idx_s]]
         set_act = _bc(spid)
         set_sum_delta = _bc(spid, delta_s)

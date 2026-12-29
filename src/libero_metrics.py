@@ -221,7 +221,7 @@ def compute_libero_engine(
     check_invariants: bool,
     is_libero_contact: Callable[[list[dict[str, Any]], int], bool],
     pass_grade_dv: Callable[[list[dict[str, Any]], int, int], str],
-    setter_grade: Callable[[list[dict[str, Any]], int, int], str],
+    setter_grade: Callable[..., str],
     rally_role_deltas: dict[tuple[int, int], tuple[str, float]],
     packed=None,
     role_code=None,
@@ -364,7 +364,7 @@ def compute_libero_engine(
                     "kind": kind,
                     "prev_kind": cs[j - 1]["kind"],
                     "phase": _rally_phase(net_cross),
-                    "sg": setter_grade(cs, j, w),
+                    "sg": setter_grade(cs, j, w, r.get("reason", "")),
                 })
 
             if kind in THREAT_KINDS:

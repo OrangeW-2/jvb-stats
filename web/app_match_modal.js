@@ -283,7 +283,7 @@
       const eParts = [];
       if (eHit) eParts.push(`${eHit} hit${eHit === 1 ? "" : "s"} out/net`);
       if (eSrv) eParts.push(`${eSrv} bad srv${eSrv === 1 ? "" : "s"}`);
-      if (eSet) eParts.push(`${eSet} bad set${eSet === 1 ? "" : "s"}`);
+      if (eSet) eParts.push(`${eSet} set drop/fault${eSet === 1 ? "" : "s"}`);
       if (eOth) eParts.push(`${eOth} other fault${eOth === 1 ? "" : "s"}`);
       const errTip = totErr ? eParts.join(" · ") : "0 self-inflicted errors";
       errCell = `<td class="${totErr ? "mr-berr" : "mr-dash"}" title="${esc(errTip)}">${totErr}</td>`;
@@ -597,7 +597,7 @@
               <th class="left">player</th>
               <th>EPA</th>
               <th>pts</th>
-              <th title="Self-inflicted errors: bad serves, hit outs/nets, bad sets, and ball-handling faults">err</th>
+              <th title="Self-inflicted errors: bad serves, hit outs/nets, set drops/faults, and ball-handling faults">err</th>
               <th><span class="th-ic"><span style="color:var(--role-spiker);display:inline-flex;">${MR_IC.spkSm}</span>attack</span></th>
               <th><span class="th-ic"><span style="color:var(--role-blocker);display:inline-flex;">${MR_IC.blkSm}</span>blk</span></th>
               <th><span class="th-ic"><span style="color:var(--role-setter);display:inline-flex;">${MR_IC.setSm}</span>set · ast</span></th>

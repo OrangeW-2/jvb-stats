@@ -63,8 +63,12 @@ PG_NAMES = (
     "G2_insys_tip", "G3_insys_att", "G1_oos", "G_overpass_nt",
 )
 PG_ID = {g: i for i, g in enumerate(PG_NAMES)}
+SET_FAULT_REASONS = frozenset((
+    "outside the antenna", "line fault", "four touches",
+    "double hit", "double", "carried", "lift", "foot fault",
+))
 SG_NAMES = (
-    "D_win", "D_err", "D_alive", "S_win", "S_err", "S_overpass",
+    "D_win", "D_err", "D_alive", "S_win", "S_err", "S_err_fault", "S_overpass",
     "S_blk_alive", "S_blk_stuff", "S_att", "S_tip", "S_reset", "S_oos",
 )
 SG_ID = {g: i for i, g in enumerate(SG_NAMES)}
@@ -153,6 +157,7 @@ def _setter_grade_vec(
     c_next_side: np.ndarray,
     c_next_kind: np.ndarray,
     kind_to_id: dict[str, int],
+    c_is_set_fault: np.ndarray | None = None,
 ) -> np.ndarray:
     n = len(c_side)
     g = np.full(n, SG_ID["S_oos"], dtype=np.int16)
@@ -180,7 +185,12 @@ def _setter_grade_vec(
     g[ok & ~won & (c_next_kind == block_id)] = SG_ID["D_err"]
     set_ = ~off
     g[set_ & c_is_last & won] = SG_ID["S_win"]
-    g[set_ & c_is_last & ~won] = SG_ID["S_err"]
+    set_err_m = set_ & c_is_last & ~won
+    if c_is_set_fault is not None:
+        g[set_err_m & c_is_set_fault] = SG_ID["S_err_fault"]
+        g[set_err_m & ~c_is_set_fault] = SG_ID["S_err"]
+    else:
+        g[set_err_m] = SG_ID["S_err"]
     sl = set_ & ~c_is_last
     cross_set = sl & (c_next_side != c_side)
     opp_blk = cross_set & (c_next_kind == block_id)
@@ -580,9 +590,12 @@ def pack_rallies(
             p.c_next2_side, p.c_next2_kind, p.c_is_penult, kind_to_id,
             c_next_pz=p.c_next_pz, c_z_pos_sgn=p.r_z_pos_sgn[p.c_rally],
         )
+        r_set_fault = np.array([rn in SET_FAULT_REASONS for rn in p.r_reason_names], dtype=bool)
+        c_is_set_fault = r_set_fault[p.r_reason_id[p.c_rally]] if r_set_fault.size else np.zeros(n_c, dtype=bool)
         p.c_sg = _setter_grade_vec(
             p.c_is_last, p.c_is_penult, p.c_side, p.c_kind, p.c_won,
             p.c_next_side, p.c_next_kind, kind_to_id,
+            c_is_set_fault=c_is_set_fault,
         )
         p.r_is_serve = np.zeros(n_r, dtype=bool)
         serve_c = p.c_kind == kind_to_id.get("serve", -1)

@@ -25,8 +25,11 @@ SETTER_CTX_RIDGE_ALPHA = 50.0
 SETTER_GRADE_PRIOR_M = 15.0
 SETTER_PHASE_PRIOR_M = 40.0
 
+# Shared setter/spiker fault on untouched in-bounds or wide sets (~64% spiker whiffs).
+S_ERR_DROP_VALUE = 0.25
 FIXED_SG: dict[str, float] = {
-    "S_err": 0.0,
+    "S_err": S_ERR_DROP_VALUE,
+    "S_err_fault": 0.0,
     "D_err": 0.0,
     "S_blk_stuff": 0.0,
     "D_win": 1.0,

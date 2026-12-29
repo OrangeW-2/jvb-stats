@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-29 — Fairer Setter Scoring on Dropped Sets
+
+- **Setters stop taking full blame for missed swings:** When a set goes untouched and drops in bounds or drifts past the sideline, a spiker missed or mistimed their jump more than half the time. **Setter Eff** (`S-Eff`, overall setting impact) and **Pure Set** now cut the penalty roughly in half on untouched dropped or wide sets, while keeping the full penalty on clear setter mistakes like hitting outside the antenna, line faults, or four-touch calls.
+- **Steadier single-match Setter scores & clearer labels:** One or two missed swings by a teammate no longer tank a setter's Match Recap score as hard, and the **err** tooltip now labels these as **set drop/faults** instead of **bad sets**.
+
 ## 2026-12-28 — Fairer Serving, 14d Trends, Minimums & EPA Breakdown
 
 ![Serving now counts disruption alongside aces](changelog-2026-12-28-serve.svg)
