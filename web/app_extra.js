@@ -260,7 +260,7 @@
     const lblEff = isSrv ? "SP-Eff" : "Blk-Eff";
     const subSb = isSrv ? `Serve SB ${fmt(sm.srv_rapm_sess_sb ?? sm.srv_sb, 3)}${sm.disr_rapm_sess_sb !== undefined && sm.disr_rapm_sess_sb !== null ? ` · Disr SB ${fmt(sm.disr_rapm_sess_sb, 3)}` : ""}` : `Block SB ${fmt(sm.blk_sb, 3)}`;
     document.getElementById("spec-sub").textContent = isSrv
-      ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves balancing aces/faults and non-ace receive/set disruption (${fmt(sm.srv_disr_weight || 3, 1)}x disruption weight; ${subSb}).`
+      ? `5-fold OOF serve pressure across ${sm.srv_events_human.toLocaleString()} human serves balancing high-level log-odds aces/faults (~9% baseline) and non-ace receive/set disruption (${fmt(sm.srv_disr_weight || 4, 1)}x disruption weight; ${subSb}).`
       : `5-fold OOF net blocking across ${sm.blk_events_human.toLocaleString()} human touched blocks (${subSb}). Blk-Eff scores touched blocks only; no-touch space coverage / funnel blocking shows up in Serve RAPM.`;
     document.getElementById("r-spec-chart-title").textContent = isSrv ? "Serve pressure explorer (dot = serves)" : "Blocking explorer (dot = blocks)";
     document.getElementById("r-spec-tbl-title").textContent = isSrv ? "Serve pressure leaderboard" : "Front-row blocking leaderboard";
@@ -354,7 +354,7 @@
 
     const cols = isSrv ? [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
-      { k: "srv_rapm", lbl: "SP-RAPM", tip: "Opponent- and teammate-adjusted serve rating combining aces/faults + 3x non-ace disruption" },
+      { k: "srv_rapm", lbl: "SP-RAPM", tip: "Opponent- and teammate-adjusted serve rating combining high-level log-odds aces/faults + 4x non-ace disruption" },
       { k: "disr_rapm", lbl: "Disr-RAPM", tip: "Opponent- and teammate-adjusted pure disruption on received serves (excludes aces & faults)" },
       { k: "disrupt_pct", lbl: "Disrupt%", tip: "Share of received serves that prevent a clean in-system pass and set" },
       { k: "ace_pct", lbl: "Ace%", tip: "True ace percentage" },
