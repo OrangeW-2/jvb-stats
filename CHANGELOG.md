@@ -1,6 +1,6 @@
 # What's New
 
-## 2026-12-29 — Match Recap Roles, Serve Aces & Setter Drops
+## 2026-12-29 — Match Recap Roles, Serve Aces, Setter & Burnout Drops
 
 ![Team roles and complete simple box score in Match Recaps](changelog-2026-12-29-roles.svg)
 
@@ -19,6 +19,7 @@
 ![Open-net pops separated from shanks in Match EPA and Def](changelog-2026-12-29-open-drops.svg)
 
 - **Fairer Match EPA and Pass & Dig counts on open-net pops:** When a setter (or defender) pops up a high, playable free ball or first-touch set and teammates hesitate or forget to attack it, **Match EPA** (`Pass & dig`) now cuts the blame in half instead of charging the whole lost point like a shank. Match Recap **Def** and **Pass & dig** hover details now separate those **open drops** from actual **lost** shanks.
+- **Running out of stamina on the floor no longer excuses missed drops:** On Match Recaps with court snapshots, if a defender burns through all their stamina and gets stuck lying on the floor, they now take their full share of blame when an untouched spike or serve lands in their zone instead of shifting that drop onto teammates. New replay uploads also track being burnt out on the floor separately from normal dives and running on low stamina.
 
 ## 2026-12-28 — Fairer Serving, 14d Trends, Minimums & EPA Breakdown
 

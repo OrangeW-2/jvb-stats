@@ -88,7 +88,7 @@ const __jvbVbrFrames = (() => {
         const f11 = Math.trunc(fdv.getFloat32(bOff + 44, true));
         const p20 = fdv.getFloat32(bOff + 80, true);
         const f24 = Math.trunc(fdv.getFloat32(bOff + 96, true));
-        const flags = ((py > 0.05 || !(f11 & 4)) ? 1 : 0) | ((f11 & 32) ? 2 : 0) | (((f24 & 32) || (f24 & 4096) || p20 > 0.05) ? 4 : 0) | ((f24 & 32768) ? 8 : 0);
+        const flags = ((py > 0.05 || !(f11 & 4)) ? 1 : 0) | ((f11 & 32) ? 2 : 0) | (((f24 & 32) || p20 > 0.05) ? 4 : 0) | ((f24 & 32768) ? 8 : 0) | ((f24 & 32) ? 16 : 0);
         pls.push([s, r2(fdv.getFloat32(bOff, true)), r2(py), r2(fdv.getFloat32(bOff + 8, true)), flags, (f24 >> 6) & 63]);
       }
       const ball = bOk

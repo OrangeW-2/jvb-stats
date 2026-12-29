@@ -13,12 +13,14 @@ SNAP_FLAG_AIR = 1
 SNAP_FLAG_BLOCK_HIT = 2
 SNAP_FLAG_DIVE_LOCK = 4
 SNAP_FLAG_BLOCK_HIT_OT = 8
+SNAP_FLAG_BURNOUT = 16
 SNAP_HIDE_Y = -10.0
 BALL_HIDE_Y = -50.0
 MAX_SNAP_DT_S = 0.15
 FLOOR_DEDUP_S = 0.04
 OWN_BURST_WIN_S = 0.005
-SNAP_VER_CURRENT = 2
+SNAP_VER_SETTER = 2
+SNAP_VER_CURRENT = 3
 
 _HDR_FLOATS = 10
 _PLY_FLOATS = 26
@@ -169,10 +171,12 @@ def _encode_frame_snap(fr: tuple[float, ...], t_ev: float, kind: str, n_slots: i
             flags |= SNAP_FLAG_AIR
         if f11 & _F11_BLOCK_HIT:
             flags |= SNAP_FLAG_BLOCK_HIT
-        if (f24 & (_F24_DIVE_BURNOUT | _F24_EXHAUSTED_LOCK)) or fr[off + _PLY_GETUP_T] > 0.05:
+        if (f24 & _F24_DIVE_BURNOUT) or fr[off + _PLY_GETUP_T] > 0.05:
             flags |= SNAP_FLAG_DIVE_LOCK
         if f24 & _F24_BLOCK_HIT_OT:
             flags |= SNAP_FLAG_BLOCK_HIT_OT
+        if f24 & _F24_DIVE_BURNOUT:
+            flags |= SNAP_FLAG_BURNOUT
         stam = (f24 >> _F24_STAMINA_SHIFT) & _F24_STAMINA_MASK
         players.append([s, _r2(px), _r2(py), _r2(pz), flags, stam])
     return [_r3(t_ev), kind, *b_vals, players]
@@ -410,7 +414,7 @@ def attach_setter_err_tags(rallies: list[dict], db_path: pathlib.Path | None) ->
         snaps = r.get("_snaps")
         if snaps:
             if rsn in pa.SET_FAULT_REASONS:
-                if r.get("_snap_ver", 0) >= SNAP_VER_CURRENT or any(sn[1] == "s" for sn in snaps):
+                if r.get("_snap_ver", 0) >= SNAP_VER_SETTER or any(sn[1] == "s" for sn in snaps):
                     r["_serr_tag"] = "fault"
                     stats["from_inline"] += 1
             else:

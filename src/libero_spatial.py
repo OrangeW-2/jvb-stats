@@ -6,6 +6,7 @@ Uses strictly base-game `.vbr` snapshot features (`p`, `d`, `stam`, `flags`, `sp
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import hashlib
 import math
 from typing import Any
@@ -38,119 +39,88 @@ SETTER_MIN_SESS_SETS = 4
 SETTER_MIN_TEAM_SET_SHARE = 0.40
 AIR_PROXY_MIN_Y = 0.05
 
+# Dead-on-floor (dive_burnout) detection for counterfactual untouched-drop attribution.
+BURNOUT_SNAP_VER = 3
+BURNOUT_LEGACY_STAM_MAX = 22
+BURNOUT_ADJ_MIN_DT = 0.15
+BURNOUT_ADJ_MAX_DT = 3.20
+BURNOUT_STAT_DIST_M = 0.35
+BURNOUT_SLIDE_DT = 0.60
+BURNOUT_SLIDE_DIST_M = 0.60
+BURNOUT_CF_STAM = 63
+
 STAGE1_LAM_ID = 8.0
 STAGE2_LAM_TM = 15.0
 MIN_GROUP_TRAIN = 25
 TRAJ_DT = 0.015
 TRAJ_MAX_STEPS = 240
-_THREAT_KINDS = frozenset({"serve", "attack", "tip", "dump"})
+_SNAP_MATCH_MAX_DT = 0.08
 
 
 def _fold_of_session(sname: str) -> int:
     return int(hashlib.md5(sname.encode()).hexdigest(), 16) % 5
 
 
-def _dive_displacement(tau: float, weak: bool) -> float:
-    if tau <= 0.0:
-        return 0.0
-    scale = 0.83 if weak else 1.0
-    if tau <= 0.50:
-        return scale * (15.0 / 3.25) * (1.0 - math.exp(-3.25 * tau))
-    v_run = V_SPRINT_LOW_STAM if weak else V_SPRINT_RUN
-    return v_run * (tau - 0.35) + scale * (15.0 / 3.25) * (1.0 - math.exp(-3.25 * 0.35))
+def _find_snap_idx(
+    snaps: list[list[Any]],
+    snap_ts: list[float],
+    t_target: float,
+    kind: str = "c",
+) -> int:
+    pos = bisect_left(snap_ts, t_target)
+    best = -1
+    best_dt = _SNAP_MATCH_MAX_DT
+    n = len(snaps)
+    for idx in (pos - 1, pos, pos + 1):
+        if 0 <= idx < n and snaps[idx][1] == kind:
+            dt = abs(snap_ts[idx] - t_target)
+            if dt < best_dt:
+                best_dt = dt
+                best = idx
+    return best
 
 
-def max_reach_radius(
-    t_avail: float,
-    y_ball: float,
+def _is_dead_on_floor(
+    snaps: list[list[Any]],
+    snap_ts: list[float],
+    sn_idx: int,
+    s_idx: int,
+    sxf: float,
+    szf: float,
+    fl: int,
     stam: int,
-    dive_lock: bool,
-    is_bc_air: bool,
-    t_react: float,
-) -> float:
-    """Horizontal biomechanical reach radius at time `t_avail` and ball height `y_ball`."""
-    if dive_lock:
-        return R_LOCKED_HITBOX if y_ball <= 1.1 else 0.35
-    tau = max(0.0, t_avail - t_react)
-    if is_bc_air:
-        tau = max(0.0, tau - BC_AIR_LAND_PENALTY_S)
-    weak = stam < LOW_STAM_THRESH
-    v_run = V_SPRINT_LOW_STAM if weak else V_SPRINT_MAX
-    tau_run = max(0.0, tau - 0.10 * (1.0 - math.exp(-tau / 0.10)))
-    r_stand = (R_STAND_HITBOX + v_run * tau_run) if (0.50 <= y_ball <= 2.25) else 0.0
-    if 0.25 <= y_ball <= 1.40:
-        r_dive = R_DIVE_HITBOX + _dive_displacement(tau, weak)
-        if stam >= CHAIN_ROLL_STAM_MIN and tau > 0.70:
-            r_dive += 0.35 * min(tau - 0.70, 0.5)
-    else:
-        r_dive = 0.0
-    return max(r_stand, r_dive, R_LOCKED_HITBOX)
-
-
-def predict_serve_g_eff(py: float, vy: float, spd: float, power: float) -> float:
-    """Pre-outcome non-float jump serve effective gravity in [-28.6, -11.0] (no `floor_p`)."""
-    if power < 0.85 or py < 2.6:
-        return -11.0
-    z = 0.55 * vy - 0.14 * (spd - 27.0) + 1.8 * (power - 1.15) + 0.35 * (py - 4.5)
-    frac = 1.0 / (1.0 + math.exp(-max(-12.0, min(12.0, z))))
-    return -11.0 * (1.0 + 1.60 * frac)
-
-
-def simulate_ball_trajectory(
-    px: float,
-    py: float,
-    pz: float,
-    vx: float,
-    vy: float,
-    vz: float,
-    kind: str,
-    is_float: bool,
-    power: float,
-    def_side: int,
-    z_pos_sgn: float,
-) -> tuple[list[tuple[float, float, float, float]], tuple[float, float, float]]:
-    """Integrate causal 3D ball trajectory strictly from contact-time `.vbr` features."""
-    from vbr_spatial import (
-        BALL_FLOOR_Y,
-        FLOAT_DRAG_C,
-        GRAVITY,
-        TIP_GRAVITY_CAP,
-        TIP_GRAVITY_RAMP,
-        UNDERHAND_SERVE_MAX_PY,
-        UNDERHAND_SERVE_MAX_SPD,
-    )
-
-    spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-    true_float = is_float and not (py < UNDERHAND_SERVE_MAX_PY and spd < UNDERHAND_SERVE_MAX_SPD)
-    g_base = predict_serve_g_eff(py, vy, spd, power) if (kind == "serve" and not true_float) else GRAVITY
-    x, y, z = px, py, pz
-    cvx, cvy, cvz = vx, vy, vz
-    t_neg = 0.0
-    pts: list[tuple[float, float, float, float]] = []
-    for step in range(1, TRAJ_MAX_STEPS + 1):
-        t = step * TRAJ_DT
-        if kind in ("tip", "dump"):
-            if cvy < 0.0:
-                t_neg += TRAJ_DT
-                ay = max(TIP_GRAVITY_CAP, GRAVITY - TIP_GRAVITY_RAMP * t_neg)
-            else:
-                ay = GRAVITY
-        elif kind == "serve" and true_float:
-            vh = math.hypot(cvx, cvz)
-            cvx -= FLOAT_DRAG_C * vh * cvx * TRAJ_DT
-            cvz -= FLOAT_DRAG_C * vh * cvz * TRAJ_DT
-            ay = GRAVITY
-        else:
-            ay = g_base
-        cvy += ay * TRAJ_DT
-        x += cvx * TRAJ_DT
-        y += cvy * TRAJ_DT
-        z += cvz * TRAJ_DT
-        if (z * z_pos_sgn * def_side) > 0.0 and 0.25 <= y <= 2.25:
-            pts.append((t, x, y, z))
-        if y <= BALL_FLOOR_Y:
-            return pts, (x, z, t)
-    return pts, (x, z, TRAJ_MAX_STEPS * TRAJ_DT)
+    is_air: bool,
+    has_burnout_bit: bool,
+    flag_air: int,
+    flag_dlock: int,
+    flag_burnout: int,
+) -> bool:
+    """Return True when a defender is immobile dead-on-floor (`dive_burnout`)."""
+    if fl & flag_burnout:
+        return True
+    if has_burnout_bit:
+        return False
+    if is_air or not (fl & flag_dlock) or stam < 1 or stam > BURNOUT_LEGACY_STAM_MAX:
+        return False
+    t_cur = snap_ts[sn_idx]
+    lo = max(0, sn_idx - 4)
+    hi = min(len(snaps), sn_idx + 5)
+    for sj in range(lo, hi):
+        if sj == sn_idx:
+            continue
+        dt = abs(snap_ts[sj] - t_cur)
+        if dt < BURNOUT_ADJ_MIN_DT or dt > BURNOUT_ADJ_MAX_DT:
+            continue
+        for pl in snaps[sj][9]:
+            if pl[0] != s_idx:
+                continue
+            fl2 = int(pl[4])
+            if (fl2 & flag_dlock) and not (fl2 & flag_air) and float(pl[2]) <= AIR_PROXY_MIN_Y:
+                dist = math.hypot(float(pl[1]) - sxf, float(pl[3]) - szf)
+                if dist <= BURNOUT_STAT_DIST_M or (dt < BURNOUT_SLIDE_DT and dist <= BURNOUT_SLIDE_DIST_M):
+                    return True
+            break
+    return False
 
 
 def find_designated_setters(rallies: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -259,212 +229,6 @@ def _lbfgs_minimize(
     return x
 
 
-def _threat_group(kind: str) -> str:
-    if kind == "serve":
-        return "serve"
-    if kind == "attack":
-        return "attack"
-    return "tip_dump"
-
-
-def extract_threat_entry(
-    r: dict[str, Any],
-    c: dict[str, Any],
-    ri: int,
-    j: int,
-    touched: int,
-    t_key: str | None,
-    p_est: float,
-    v_tch: float,
-    snaps: list[list[Any]],
-    snap_ts: list[float],
-    desig_setters: set[tuple[str, str]],
-) -> dict[str, Any] | None:
-    """Build cached Tier A v2 biomechanical feature dict for one threat contact, or None."""
-    from vbr_spatial import DEFAULT_COURT_HL, DEFAULT_COURT_HW, SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK, find_snap_at
-
-    smap = r.get("_slot_map")
-    ct, cp, cd = c.get("t"), c.get("p"), c.get("d")
-    if not smap or ct is None or not isinstance(cp, (list, tuple)) or not isinstance(cd, (list, tuple)):
-        return None
-    if len(cp) != 3 or len(cd) != 3:
-        return None
-    sn = find_snap_at(snaps, snap_ts, float(ct), "c")
-    if sn is None:
-        return None
-
-    px, py, pz = float(cp[0]), float(cp[1]), float(cp[2])
-    vx, vy, vz = float(cd[0]), float(cd[1]), float(cd[2])
-    if not all(math.isfinite(v) for v in (px, py, pz, vx, vy, vz)):
-        return None
-    ck = str(c["kind"])
-    is_flt = bool(c.get("is_float"))
-    power = float(c.get("power") or 0.0)
-    tier = int(c.get("tier") or 0)
-    hv = bool(c.get("hv"))
-    spin = float(sn[8] or 0.0)
-    spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-    vh = math.hypot(vx, vz)
-    flat = vy / max(vh, 1e-4)
-    def_side = -int(c["side"])
-    z_pos_sgn = float(r.get("_z_pos_sgn") or 1.0)
-    sess = r["session"]
-    hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if r.get("mode") == "5v5" else 4, 7.0))
-    hl = float(r.get("half_l") or DEFAULT_COURT_HL.get(5 if r.get("mode") == "5v5" else 4, 12.8))
-
-    t_hs = HITSTOP_HARD if (ck in ("serve", "attack") and (tier >= 2 or hv)) else (HITSTOP_SOFT if ck in ("serve", "attack") else 0.0)
-    t_react = T_REACT_SERVE if ck == "serve" else (T_REACT_TIP if ck == "tip" else T_REACT_ATTACK)
-    pts_a, (lxa, lza, t_la) = simulate_ball_trajectory(px, py, pz, vx, vy, vz, ck, is_flt, power, def_side, z_pos_sgn)
-    p_c = min(0.98, max(0.02, float(p_est)))
-    z_base = math.log(p_c / (1.0 - p_c))
-    spin_flag = 1.0 if abs(spin) >= 1.0 else 0.0
-    is_flt_f = 1.0 if is_flt else 0.0
-
-    # Pass 1: collect all airborne net blockers first so defender shadows never depend on slot order.
-    net_blks: list[tuple[float, float]] = []
-    for s_idx, sx, sy, sz, fl, _stam in sn[9]:
-        si = smap.get(s_idx)
-        if si and si[1] == def_side and (fl & SNAP_FLAG_AIR) and float(sy) > AIR_PROXY_MIN_Y and abs(float(sz)) < NET_BLK_Z_MAX:
-            net_blks.append((float(sx), float(sz)))
-    n_blk = min(len(net_blks), 2)
-    n_blk_norm = n_blk / 2.0
-
-    # Pass 2: build per-defender biomechanical vectors including backcourt jumpers (`|sz| >= 2.8 m`).
-    def_keys: list[str] = []
-    def_phis: list[list[float]] = []
-    t_idx = -1
-    cos_sh_thresh = math.cos(math.radians(SHADOW_HALF_ANGLE_DEG))
-    lx_hw = min(abs(lxa) / hw, 1.5)
-    lz_hl = min(abs(lza) / hl, 1.5)
-    t_avail = min(t_la + t_hs, 2.5)
-
-    for s_idx, sx, sy, sz, fl, stam in sn[9]:
-        si = smap.get(s_idx)
-        if not si or si[1] != def_side:
-            continue
-        sxf, syf, szf = float(sx), float(sy), float(sz)
-        is_air = bool(fl & SNAP_FLAG_AIR) and syf > AIR_PROXY_MIN_Y
-        if is_air and abs(szf) < NET_BLK_Z_MAX:
-            continue
-        is_bc_air = is_air and abs(szf) >= NET_BLK_Z_MAX
-        is_dlock = bool(fl & SNAP_FLAG_DIVE_LOCK)
-        is_setter = (sess, si[0]) in desig_setters
-        stam_i = int(stam)
-
-        d_la = math.hypot(sxf - lxa, szf - lza)
-        m_a = d_la - max_reach_radius(t_la + t_hs, 0.30, stam_i, is_dlock, is_bc_air, t_react)
-        dr_a, tr_a, yr_a = d_la, t_la, 0.30
-        for bt, bx, by, bz in pts_a:
-            dxy = math.hypot(sxf - bx, szf - bz)
-            mb = dxy - max_reach_radius(bt + t_hs, by, stam_i, is_dlock, is_bc_air, t_react)
-            if mb < m_a:
-                m_a, dr_a, tr_a, yr_a = mb, dxy, bt, by
-        rq_a = max(0.0, dr_a - R_STAND_HITBOX) / max(tr_a + t_hs - t_react, 0.06)
-
-        in_sh = 0.0
-        if net_blks and ck == "attack":
-            vdx, vdz = sxf - px, szf - pz
-            nd = math.hypot(vdx, vdz)
-            for bx, bz in net_blks:
-                vbx, vbz = bx - px, bz - pz
-                nb = math.hypot(vbx, vbz)
-                if nb > SHADOW_MIN_BLK_DIST_M and nd > nb + SHADOW_BEHIND_MARGIN_M:
-                    if (vbx * vdx + vbz * vdz) / (nb * nd) >= cos_sh_thresh:
-                        in_sh = 1.0
-                        break
-
-        if touched and t_key and si[0] == t_key and t_idx < 0:
-            t_idx = len(def_keys)
-        def_keys.append(si[0])
-        def_phis.append([
-            m_a, max(0.0, m_a), min(0.0, m_a),
-            min(dr_a, 14.0), min(d_la, 14.0), min(rq_a, 25.0),
-            min(tr_a + t_hs, 2.5), yr_a,
-            1.0 if is_dlock else 0.0, stam_i / 63.0, 1.0 if stam_i < LOW_STAM_THRESH else 0.0,
-            1.0 if is_setter else 0.0, 1.0 if (is_setter and abs(szf) < SETTER_NET_Z_MAX) else 0.0,
-            1.0 if is_bc_air else 0.0, in_sh,
-            lx_hw, lz_hl, spd / 30.0, spin_flag,
-            n_blk_norm, is_flt_f, z_base,
-        ])
-
-    if not def_keys:
-        return None
-    return {
-        "ri": ri,
-        "j": j,
-        "sess": sess,
-        "fold": _fold_of_session(sess),
-        "grp": _threat_group(ck),
-        "touched": touched,
-        "t_idx": t_idx,
-        "t_key": t_key,
-        "p_base": float(p_est),
-        "v_tch": float(v_tch),
-        "t_avail": t_avail,
-        "spd": spd,
-        "flat": flat,
-        "py": py,
-        "lx_hw": lx_hw,
-        "lz_hl": lz_hl,
-        "spin_flag": spin_flag,
-        "n_blk_norm": n_blk_norm,
-        "is_flt_f": is_flt_f,
-        "z_base": z_base,
-        "def_keys": def_keys,
-        "def_phis": def_phis,
-    }
-
-
-def fit_predict_tier_a_v2(threats: list[dict[str, Any]]) -> tuple[np.ndarray, list[list[float]]]:
-    """Run kind-stratified 5-fold session-grouped OOF Tier A v2 reach & competing-risks attribution."""
-    n = len(threats)
-    if n == 0:
-        return np.empty(0, dtype=np.float64), []
-    grp_map = {"serve": 0, "attack": 1, "tip_dump": 2}
-    phis: list[list[float]] = []; gid_l: list[int] = []; nd_l: list[int] = []
-    tf_l: list[int] = []; m1_l: list[float] = []; m2_l: list[float] = []; dr1_l: list[float] = []; dr2_l: list[float] = []
-    off = 0
-    for ti, t in enumerate(threats):
-        dphis = t["def_phis"]; nd = len(dphis); nd_l.append(nd)
-        tf_l.append(off + t["t_idx"] if t["t_idx"] >= 0 else -1)
-        for phi in dphis:
-            phis.append(phi); gid_l.append(ti)
-        ms = sorted(p[0] for p in dphis) if nd else [0.0]
-        drays = sorted(p[3] for p in dphis) if nd else [0.0]
-        m1_l.append(ms[0]); m2_l.append(ms[1] if nd > 1 else ms[0] + 4.0)
-        dr1_l.append(drays[0]); dr2_l.append(drays[1] if nd > 1 else drays[0] + 4.0)
-        off += nd
-    nd_arr = np.asarray(nd_l, dtype=np.int32)
-    def_ends = np.cumsum(nd_arr, dtype=np.int32); def_starts = def_ends - nd_arr
-    m1_a = np.asarray(m1_l, dtype=np.float64)
-    th_s2_static = np.column_stack([
-        m1_a, np.maximum(0.0, m1_a), np.minimum(0.0, m1_a), np.asarray(m2_l, dtype=np.float64),
-        np.asarray(dr1_l, dtype=np.float64), np.asarray(dr2_l, dtype=np.float64),
-        np.array([t["t_avail"] for t in threats], dtype=np.float64),
-        np.array([t["spd"] / 30.0 for t in threats], dtype=np.float64),
-        np.array([t["flat"] for t in threats], dtype=np.float64),
-        np.array([t["py"] for t in threats], dtype=np.float64),
-        np.array([t["lx_hw"] for t in threats], dtype=np.float64),
-        np.array([t["lz_hl"] for t in threats], dtype=np.float64),
-        np.array([t["spin_flag"] for t in threats], dtype=np.float64),
-        np.array([t["n_blk_norm"] for t in threats], dtype=np.float64),
-        np.array([t["is_flt_f"] for t in threats], dtype=np.float64),
-        np.array([t["z_base"] for t in threats], dtype=np.float64),
-    ])
-    pt = {
-        "n_th": n, "X_all": np.asarray(phis, dtype=np.float64), "gid": np.asarray(gid_l, dtype=np.int32),
-        "def_starts": def_starts, "def_ends": def_ends, "nd_arr": nd_arr,
-        "th_s2_static": th_s2_static, "tf_global": np.asarray(tf_l, dtype=np.int32),
-        "fold": np.array([t["fold"] for t in threats], dtype=np.int8),
-        "grp": np.array([grp_map.get(t["grp"], 2) for t in threats], dtype=np.int8),
-        "touched": np.array([t["touched"] for t in threats], dtype=np.float64),
-        "p_base": np.array([t["p_base"] for t in threats], dtype=np.float64),
-    }
-    p_out, w_def_out = fit_predict_tier_a_v2_packed(pt)
-    w_out = [w_def_out[int(def_starts[i]) : int(def_ends[i])].tolist() for i in range(n)]
-    return p_out, w_out
-
-
 def _vec_reach_radius(
     t_avail: np.ndarray,
     y_ball: np.ndarray,
@@ -512,8 +276,8 @@ def extract_all_threats_batch(
     """Vectorized batch Tier A v2 biomechanical feature extraction across all snapped threats."""
     from vbr_spatial import (
         BALL_FLOOR_Y, DEFAULT_COURT_HL, DEFAULT_COURT_HW, FLOAT_DRAG_C, GRAVITY,
-        SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK, TIP_GRAVITY_CAP, TIP_GRAVITY_RAMP,
-        UNDERHAND_SERVE_MAX_PY, UNDERHAND_SERVE_MAX_SPD, find_snap_at,
+        SNAP_FLAG_AIR, SNAP_FLAG_BURNOUT, SNAP_FLAG_DIVE_LOCK, TIP_GRAVITY_CAP, TIP_GRAVITY_RAMP,
+        UNDERHAND_SERVE_MAX_PY, UNDERHAND_SERVE_MAX_SPD,
     )
 
     cos_sh_thresh = math.cos(math.radians(SHADOW_HALF_ANGLE_DEG))
@@ -537,7 +301,7 @@ def extract_all_threats_batch(
     sess_th_idx: dict[str, list[int]] = {}
 
     def_gid: list[int] = []; def_keys: list[str] = []; def_sx: list[float] = []; def_sz: list[float] = []
-    def_stam: list[int] = []; def_dlock: list[bool] = []; def_bc_air: list[bool] = []
+    def_stam: list[int] = []; def_dlock: list[bool] = []; def_dead: list[bool] = []; def_bc_air: list[bool] = []
     def_is_set: list[bool] = []; def_set_net: list[bool] = []; def_in_sh: list[float] = []
 
     for sname, sr_list in sess_to_rallies.items():
@@ -548,6 +312,7 @@ def extract_all_threats_batch(
             cs = r["contacts"]; w = r["winner_side"]; L = len(cs)
             snaps = r["_snaps"]; smap = r["_slot_map"]
             snap_ts = [float(sn[0]) for sn in snaps]
+            has_burnout_bit = int(r.get("_snap_ver") or 0) >= BURNOUT_SNAP_VER
             z_pos_sgn = float(r.get("_z_pos_sgn") or 1.0)
             is_5v5 = r.get("mode") == "5v5"
             hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if is_5v5 else 4, 7.0))
@@ -573,9 +338,10 @@ def extract_all_threats_batch(
                 ct, cp, cd = c.get("t"), c.get("p"), c.get("d")
                 if ct is None or not isinstance(cp, (list, tuple)) or not isinstance(cd, (list, tuple)) or len(cp) != 3 or len(cd) != 3:
                     continue
-                sn = find_snap_at(snaps, snap_ts, float(ct), "c")
-                if sn is None:
+                sn_idx = _find_snap_idx(snaps, snap_ts, float(ct), "c")
+                if sn_idx < 0:
                     continue
+                sn = snaps[sn_idx]
                 px, py, pz = float(cp[0]), float(cp[1]), float(cp[2])
                 vx, vy, vz = float(cd[0]), float(cd[1]), float(cd[2])
                 if not (isfinite(px) and isfinite(py) and isfinite(pz) and isfinite(vx) and isfinite(vy) and isfinite(vz)):
@@ -614,8 +380,14 @@ def extract_all_threats_batch(
                     if touched and t_key and dk == t_key and t_idx < 0:
                         t_idx = len(def_gid) - d_start
                     is_set_d = dk in s_set
+                    stam_i = int(stam)
+                    fl_i = int(fl)
+                    is_dead = _is_dead_on_floor(
+                        snaps, snap_ts, sn_idx, int(s_idx), sxf, szf, fl_i, stam_i,
+                        is_air, has_burnout_bit, SNAP_FLAG_AIR, SNAP_FLAG_DIVE_LOCK, SNAP_FLAG_BURNOUT,
+                    )
                     def_gid.append(th_idx); def_keys.append(dk); def_sx.append(sxf); def_sz.append(szf)
-                    def_stam.append(int(stam)); def_dlock.append(bool(fl & SNAP_FLAG_DIVE_LOCK))
+                    def_stam.append(stam_i); def_dlock.append(bool(fl_i & SNAP_FLAG_DIVE_LOCK)); def_dead.append(is_dead)
                     def_bc_air.append(is_air and abs(szf) >= NET_BLK_Z_MAX)
                     def_is_set.append(is_set_d); def_set_net.append(is_set_d and abs(szf) < SETTER_NET_Z_MAX)
                     def_in_sh.append(in_sh)
@@ -671,6 +443,7 @@ def extract_all_threats_batch(
     gid = np.asarray(def_gid, dtype=np.int32)
     sx = np.asarray(def_sx, dtype=np.float64); sz = np.asarray(def_sz, dtype=np.float64)
     stam = np.asarray(def_stam, dtype=np.int32); is_dlock = np.asarray(def_dlock, dtype=bool)
+    is_dead_arr = np.asarray(def_dead, dtype=bool); has_any_dead = bool(np.any(is_dead_arr))
     is_bc_air = np.asarray(def_bc_air, dtype=bool)
     weak = stam < LOW_STAM_THRESH
     v_run_stand = np.where(weak, V_SPRINT_LOW_STAM, V_SPRINT_MAX)
@@ -690,6 +463,13 @@ def extract_all_threats_batch(
     t_la = np.full(n_th, TRAJ_MAX_STEPS * dt, dtype=np.float64)
     best_m = np.full(n_def, np.inf, dtype=np.float64)
     best_dr = np.empty(n_def, dtype=np.float64); best_tr = np.empty(n_def, dtype=np.float64); best_yr = np.empty(n_def, dtype=np.float64)
+    if has_any_dead:
+        best_m_cf = np.full(n_def, np.inf, dtype=np.float64)
+        best_dr_cf = np.empty(n_def, dtype=np.float64); best_tr_cf = np.empty(n_def, dtype=np.float64); best_yr_cf = np.empty(n_def, dtype=np.float64)
+        cf_false = np.zeros(n_def, dtype=bool); cf_true = np.ones(n_def, dtype=bool)
+        cf_vstand = np.full(n_def, V_SPRINT_MAX, dtype=np.float64)
+        cf_vdive = np.full(n_def, V_SPRINT_RUN, dtype=np.float64)
+        cf_dscale = np.ones(n_def, dtype=np.float64)
 
     act_th = np.arange(n_th, dtype=np.int32)
     act_def = np.arange(n_def, dtype=np.int32)
@@ -733,6 +513,20 @@ def extract_all_threats_batch(
                 if np.any(imp):
                     di = d_sel[imp]
                     best_m[di] = mb[imp]; best_dr[di] = dxy[imp]; best_tr[di] = t; best_yr[di] = by_d[imp]
+                if has_any_dead:
+                    dm = is_dead_arr[d_sel]
+                    if np.any(dm):
+                        dd = d_sel[dm]
+                        rad_c = _vec_reach_radius(
+                            t + d_hs[dd], by_d[dm], cf_false[dd], is_bc_air[dd],
+                            d_treact[dd], cf_vstand[dd], cf_vdive[dd], cf_dscale[dd], cf_true[dd],
+                        )
+                        mb_c = dxy[dm] - rad_c
+                        imp_c = mb_c < best_m_cf[dd]
+                        if np.any(imp_c):
+                            dic = dd[imp_c]
+                            best_m_cf[dic] = mb_c[imp_c]; best_dr_cf[dic] = dxy[dm][imp_c]
+                            best_tr_cf[dic] = t; best_yr_cf[dic] = by_d[dm][imp_c]
 
         hit_fl = alive & (y <= BALL_FLOOR_Y)
         if np.any(hit_fl):
@@ -795,10 +589,44 @@ def extract_all_threats_batch(
         m1, np.maximum(0.0, m1), np.minimum(0.0, m1), m2, dr1, dr2,
         t_avail, spd * (1.0 / 30.0), flat, py, lx_hw, lz_hl, spin_flag, n_blk_norm, is_flt_f, z_base,
     ])
+    th_has_dead = None
+    X_cf = None
+    th_s2_cf = None
+    if has_any_dead:
+        th_has_dead = np.bincount(gid, weights=is_dead_arr.astype(np.int32), minlength=n_th) > 0
+        di_dead = np.flatnonzero(is_dead_arr)
+        r_la_c = _vec_reach_radius(
+            t_la[gid[di_dead]] + d_hs[di_dead], np.full(di_dead.size, 0.30, dtype=np.float64),
+            cf_false[di_dead], is_bc_air[di_dead], d_treact[di_dead],
+            cf_vstand[di_dead], cf_vdive[di_dead], cf_dscale[di_dead], cf_true[di_dead],
+        )
+        m_la_c = d_la[di_dead] - r_la_c
+        lw_c = m_la_c <= best_m_cf[di_dead]
+        ma_c = np.where(lw_c, m_la_c, best_m_cf[di_dead])
+        dra_c = np.where(lw_c, d_la[di_dead], best_dr_cf[di_dead])
+        tra_c = np.where(lw_c, t_la[gid[di_dead]], best_tr_cf[di_dead])
+        yra_c = np.where(lw_c, 0.30, best_yr_cf[di_dead])
+        rqa_c = np.maximum(0.0, dra_c - R_STAND_HITBOX) / np.maximum(tra_c + d_hs[di_dead] - d_treact[di_dead], 0.06)
+        X_cf = X_all.copy()
+        X_cf[di_dead, 0] = ma_c; X_cf[di_dead, 1] = np.maximum(0.0, ma_c); X_cf[di_dead, 2] = np.minimum(0.0, ma_c)
+        X_cf[di_dead, 3] = np.minimum(dra_c, 14.0); X_cf[di_dead, 5] = np.minimum(rqa_c, 25.0)
+        X_cf[di_dead, 6] = np.minimum(tra_c + d_hs[di_dead], 2.5); X_cf[di_dead, 7] = yra_c
+        X_cf[di_dead, 8] = 0.0; X_cf[di_dead, 9] = BURNOUT_CF_STAM / 63.0; X_cf[di_dead, 10] = 0.0
+        m_mat_c = np.full((n_th, max_nd), np.inf, dtype=np.float64)
+        dr_mat_c = np.full((n_th, max_nd), np.inf, dtype=np.float64)
+        m_mat_c[gid, d_off] = X_cf[:, 0]; dr_mat_c[gid, d_off] = X_cf[:, 3]
+        m_mat_c.sort(axis=1); dr_mat_c.sort(axis=1)
+        m1_c = m_mat_c[:, 0]; m2_c = np.where(nd_arr > 1, m_mat_c[:, 1], m1_c + 4.0) if max_nd > 1 else (m1_c + 4.0)
+        dr1_c = dr_mat_c[:, 0]; dr2_c = np.where(nd_arr > 1, dr_mat_c[:, 1], dr1_c + 4.0) if max_nd > 1 else (dr1_c + 4.0)
+        th_s2_cf = th_s2_static.copy()
+        th_s2_cf[:, 0] = m1_c; th_s2_cf[:, 1] = np.maximum(0.0, m1_c); th_s2_cf[:, 2] = np.minimum(0.0, m1_c)
+        th_s2_cf[:, 3] = m2_c; th_s2_cf[:, 4] = dr1_c; th_s2_cf[:, 5] = dr2_c
+
     t_idx_arr = np.asarray(th_t_idx, dtype=np.int32)
     tf_global = np.where(t_idx_arr >= 0, def_starts + t_idx_arr, -1).astype(np.int32)
     return {
-        "n_th": n_th, "X_all": X_all, "gid": gid, "def_starts": def_starts, "def_ends": def_ends,
+        "n_th": n_th, "X_all": X_all, "X_cf": X_cf, "th_has_dead": th_has_dead, "th_s2_cf": th_s2_cf,
+        "gid": gid, "def_starts": def_starts, "def_ends": def_ends,
         "nd_arr": nd_arr, "th_s2_static": th_s2_static, "tf_global": tf_global,
         "ri": np.asarray(th_ri, dtype=np.int32), "j": np.asarray(th_j, dtype=np.int32),
         "fold": np.asarray(th_fold, dtype=np.int8), "grp": np.asarray(th_grp, dtype=np.int8),
@@ -837,16 +665,25 @@ def _stage2_features_packed(
     return F, ws
 
 
-def fit_predict_tier_a_v2_packed(pt: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized 5-fold OOF Tier A v2 fit over packed threat batch; returns `(p_oof[n_th], w_oof[n_def])`."""
+def fit_predict_tier_a_v2_packed(
+    pt: dict[str, Any], *, cf_dead_drops: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized 5-fold OOF Tier A v2 fit over packed threat batch; returns `(p_oof[n_th], w_oof[n_def])`.
+
+    When `cf_dead_drops=True`, untouched drops involving an immobile dead-on-floor defender
+    are attributed using counterfactual healthy reach/stamina so burnout does not excuse drops,
+    while saves remain calibrated on actual court state.
+    """
     X_all = pt["X_all"]; gid_all = pt["gid"]; def_starts = pt["def_starts"]; nd_arr = pt["nd_arr"]
     s2_stat_all = pt["th_s2_static"]; tf_global = pt["tf_global"]; y_all = pt["touched"]
     grp_all = pt["grp"]; fold_all = pt["fold"]
+    X_cf_all = pt.get("X_cf"); s2_cf_all = pt.get("th_s2_cf"); th_has_dead = pt.get("th_has_dead")
+    use_cf = cf_dead_drops and (th_has_dead is not None) and (X_cf_all is not None) and (s2_cf_all is not None)
     p_out = pt["p_base"].copy()
     w_def_out = 1.0 / nd_arr[gid_all]
     nf = X_all.shape[1]
 
-    def _slice_subset(th_idx: np.ndarray):
+    def _slice_subset(th_idx: np.ndarray, X_src: np.ndarray = X_all, s2_src: np.ndarray = s2_stat_all):
         nds = nd_arr[th_idx]; n_sub = th_idx.size; n_d = int(nds.sum())
         d_gid = np.repeat(np.arange(n_sub, dtype=np.int32), nds)
         d_starts_loc = np.cumsum(nds, dtype=np.int32) - nds
@@ -854,7 +691,7 @@ def fit_predict_tier_a_v2_packed(pt: dict[str, Any]) -> tuple[np.ndarray, np.nda
         d_orig = np.repeat(def_starts[th_idx], nds) + d_offs
         t_orig = tf_global[th_idx]
         tf_loc = np.where(t_orig >= 0, d_starts_loc + (t_orig - def_starts[th_idx]), -1).astype(np.int32)
-        return X_all[d_orig], d_gid, y_all[th_idx], tf_loc, s2_stat_all[th_idx], nds, d_orig
+        return X_src[d_orig], d_gid, y_all[th_idx], tf_loc, s2_src[th_idx], nds, d_orig
 
     for g_id in (0, 1, 2):
         g_idx = np.flatnonzero(grp_all == g_id)
@@ -917,4 +754,17 @@ def fit_predict_tier_a_v2_packed(pt: dict[str, Any]) -> tuple[np.ndarray, np.nda
             z_va = Fs_va @ w2 + b2
             p_out[va_i] = np.clip(1.0 / (1.0 + np.exp(-np.clip(z_va, -35.0, 35.0))), 0.015, 0.985)
             w_def_out[d_orig_va] = w_va
+            if use_cf:
+                cf_m = th_has_dead[va_i] & (y_all[va_i] == 0.0)
+                if np.any(cf_m):
+                    va_cf = va_i[cf_m]
+                    X_vc, gid_vc, _, _, s2_vc, nd_vc, d_orig_vc = _slice_subset(va_cf, X_cf_all, s2_cf_all)
+                    Xs_vc = (X_vc - mu) / sd
+                    F_vc, w_vc = _stage2_features_packed(
+                        Xs_vc, gid_vc, X_vc[:, 0], X_vc[:, 8], X_vc[:, 9], s2_vc, nd_vc, w1, b1,
+                    )
+                    z_vc = ((F_vc - fmu) / fsd) @ w2 + b2
+                    p_vc = np.clip(1.0 / (1.0 + np.exp(-np.clip(z_vc, -35.0, 35.0))), 0.015, 0.985)
+                    p_out[va_cf] = np.maximum(p_out[va_cf], p_vc)
+                    w_def_out[d_orig_vc] = w_vc
     return p_out, w_def_out
