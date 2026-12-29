@@ -529,9 +529,14 @@ def build_site(
         if rallies:
             import corpus_db
             import serve_snaps
-            ss_stats = serve_snaps.attach_serve_snap_features(rallies, corpus_db.find_corpus_db(submissions_dir))
+            import vbr_snaps
+            db_path = corpus_db.find_corpus_db(submissions_dir)
+            ss_stats = serve_snaps.attach_serve_snap_features(rallies, db_path)
             if ss_stats["from_inline"] or ss_stats["from_db"]:
                 print(f"Attached serve snapshots: {ss_stats['from_inline'] + ss_stats['from_db']} serves ({ss_stats['from_db']} from DB across {ss_stats['seeds']} seeds)")
+            st_stats = vbr_snaps.attach_setter_err_tags(rallies, db_path)
+            if st_stats["from_inline"] or st_stats["from_db"]:
+                print(f"Attached setter error tags: {st_stats['from_inline'] + st_stats['from_db']} set errors ({st_stats['from_db']} from DB across {st_stats['seeds']} seeds)")
         t_sidecar = time.perf_counter()
         has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
         packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None

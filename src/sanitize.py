@@ -45,7 +45,7 @@ VBR_COORD_EVENT_KEYS: dict[str, frozenset[str]] = {
     "fsquash": frozenset({"s"}),
     "crack": frozenset({"p"}),
 }
-VBR_SNAP_KINDS: frozenset[str] = frozenset({"c", "b", "f"})
+VBR_SNAP_KINDS: frozenset[str] = frozenset({"c", "b", "f", "s"})
 VBR_SNAP_MAX_COUNT: int = 5000
 VBR_SNAP_MAX_PLAYERS: int = 16
 VBR_SNAP_MAX_SLOT: int = 15
@@ -68,7 +68,7 @@ _KNOWN_SAFE_KEYS: frozenset[str] = (
         "file", "mtime_utc", "meta", "slots", "events", "snaps",
         "t", "k", "d", "p", "s", "a", "n", "f", "h", "w", "vy", "vz", "hv", "db", "slot", "bot", "is_bot",
         "practice", "team_size", "match_seed", "recorded_at", "duration", "set_points", "sets_to_win",
-        "blk_attr", "half_w", "half_l", "court_tape", "has_tape",
+        "blk_attr", "snap_ver", "half_w", "half_l", "court_tape", "has_tape",
         "rally_id", "session", "seed", "team_pos", "team_neg", "winner_side", "reason", "src",
         "contacts", "block_ok", "key", "touch_no", "power", "is_float", "pos", "vel", "dir",
         "collector_version", "collected_at_utc", "submitted_at_utc", "player_name", "player_sid", "sid4", "at",
@@ -203,7 +203,10 @@ def vbr_richness_tuple(
 ) -> tuple[int, int, int, int]:
     """Return replay richness tuple (ev_count, coord_count, has_spatial, has_blk_attr)."""
     has_blk = int(meta.get("blk_attr") or 0) if isinstance(meta, dict) else 0
-    return (len(events), vbr_event_coord_count(events), int(bool(snaps)), has_blk)
+    snap_ver = int(meta.get("snap_ver") or 0) if isinstance(meta, dict) else 0
+    has_s = snap_ver >= 2 or (bool(snaps) and any(len(x) > 1 and x[1] == "s" for x in snaps))
+    has_sp = (2 if has_s else 1) if snaps else 0
+    return (len(events), vbr_event_coord_count(events), has_sp, has_blk)
 
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (
     "novice", "rookie", "amateur", "semi-pro", "pro", "all-star",

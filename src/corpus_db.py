@@ -45,7 +45,7 @@ VBR_RAW_KEEP_EVENTS = frozenset(
 VBR_KEEP_META = frozenset({
     "online", "practice", "home_sets", "away_sets", "team_size", "stage", "match_seed",
     "recorded_at", "duration", "set_points", "sets_to_win", "home_score", "away_score",
-    "blk_attr", "half_w", "half_l", "court_tape", "has_tape",
+    "blk_attr", "snap_ver", "half_w", "half_l", "court_tape", "has_tape",
 })
 VBR_PBP_SFX_ALLOW = frozenset({
     "spike", "swing", "hit_soft", "hit_medium", "hit_hard", "block_hard", "block_soft", "block_break",

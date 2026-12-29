@@ -934,10 +934,13 @@ def _read_vbr_stream(
             ):
                 meta["blk_attr"] = 2
                 if extract_snaps:
-                    import vbr_spatial
-                    meta["_snaps"] = vbr_spatial.extract_snaps_from_frames(
+                    import vbr_snaps
+                    snaps_out = vbr_snaps.extract_snaps_from_frames(
                         _read_frame, n_frames, len(slots), events, _safe_float(meta.get("duration"))
                     )
+                    meta["_snaps"] = snaps_out
+                    if snaps_out:
+                        meta["snap_ver"] = vbr_snaps.SNAP_VER_CURRENT
     return meta, slots, events
 
 

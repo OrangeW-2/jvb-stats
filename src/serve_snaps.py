@@ -163,7 +163,7 @@ def attach_serve_snap_features(
         if "snaps_json" not in cols or "has_spatial" not in cols:
             return stats
         for meta_j, snaps_j in conn.execute(
-            "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial = 1 AND snaps_json IS NOT NULL"
+            "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial >= 1 AND snaps_json IS NOT NULL"
         ):
             meta = json.loads(meta_j)
             if int(meta.get("team_size") or 0) not in (4, 5):

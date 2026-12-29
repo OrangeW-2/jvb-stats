@@ -336,7 +336,16 @@
     const t2Small = t2N > 0 && t2N < MR_SMALL_2T_N && r[14] !== null;
     const t2Pts = t2N > 0 && r[14] !== null ? (r[14] * t2N) / 100 : null;
     const stC = sctx && sctx.st ? sctx.st : null;
-    const stExtra = (stC && stC[0] !== null) ? `Tempo ${fmt(stC[0], 2)}s` : "";
+    const stExtraParts = [];
+    if (stC && stC[0] !== null && stC[0] !== undefined) stExtraParts.push(`Tempo ${fmt(stC[0], 2)}s`);
+    if (stC && stC.length >= 4) {
+      const seParts = [];
+      if (stC[1] > 0) seParts.push(`${stC[1]} spiker whiff${stC[1] === 1 ? "" : "s"}`);
+      if (stC[2] > 0) seParts.push(`${stC[2]} bad set${stC[2] === 1 ? "" : "s"}`);
+      if (stC[3] > 0) seParts.push(`${stC[3]} fault${stC[3] === 1 ? "" : "s"}`);
+      if (seParts.length) stExtraParts.push(`Set errs: ${seParts.join(", ")}`);
+    }
+    const stExtra = stExtraParts.join(" · ");
     const t2TipPart = t2N > 0 && r[14] !== null
       ? `2T ${fmt(r[14], 1, true)} (${t2N}, ${fmt(t2Pts, 2, true)} pts total${t2Small ? ", small sample" : ""})`
       : `2T - (${t2N})`;

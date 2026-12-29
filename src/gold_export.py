@@ -27,6 +27,7 @@ CSS_FILES: tuple[str, ...] = (
 
 UPLOAD_JS_FILES: tuple[str, ...] = (
     "app_vbr_inflate.js",
+    "app_vbr_frames.js",
     "app_vbr_parser.js",
     "app_upload.js",
 )

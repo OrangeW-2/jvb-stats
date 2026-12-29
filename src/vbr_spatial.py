@@ -18,27 +18,20 @@ NET_LOW_Y = 2.48
 DEFAULT_COURT_HW = {3: 5.6, 4: 7.0, 5: 7.3}
 DEFAULT_COURT_HL = {3: 11.0, 4: 12.8, 5: 13.2}
 
-SNAP_FLAG_AIR = 1
-SNAP_FLAG_BLOCK_HIT = 2
-SNAP_FLAG_DIVE_LOCK = 4
-SNAP_FLAG_BLOCK_HIT_OT = 8
-SNAP_HIDE_Y = -10.0
-BALL_HIDE_Y = -50.0
-MAX_SNAP_DT_S = 0.15
-FLOOR_DEDUP_S = 0.04
-OWN_BURST_WIN_S = 0.005
-
-_HDR_FLOATS = 10
-_PLY_FLOATS = 26
-_F11_ON_GROUND = 1 << 2
-_F11_BLOCK_HIT = 1 << 5
-_F24_DIVE_BURNOUT = 1 << 5
-_F24_EXHAUSTED_LOCK = 1 << 12
-_F24_BLOCK_HIT_OT = 1 << 15
-_F24_STAMINA_SHIFT = 6
-_F24_STAMINA_MASK = 0x3F
-_PLY_GETUP_T = 20
-_HDR_SPIN = 9
+from vbr_snaps import (
+    BALL_HIDE_Y,
+    FLOOR_DEDUP_S,
+    MAX_SNAP_DT_S,
+    OWN_BURST_WIN_S,
+    SNAP_FLAG_AIR,
+    SNAP_FLAG_BLOCK_HIT,
+    SNAP_FLAG_BLOCK_HIT_OT,
+    SNAP_FLAG_DIVE_LOCK,
+    SNAP_HIDE_Y,
+    SNAP_VER_CURRENT,
+    collect_snap_triggers,
+    extract_snaps_from_frames,
+)
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -119,110 +112,6 @@ def predict_landing_xz(px: float, py: float, pz: float, vx: float, vy: float, vz
         return None
     t = (-vy - math.sqrt(disc)) / (2.0 * a)
     return (px + vx * t, pz + vz * t, t) if (t > 0.0 and math.isfinite(t)) else None
-
-
-def collect_snap_triggers(events: list[dict]) -> list[tuple[float, str]]:
-    """Return sorted `(t, kind)` snapshot triggers: 'c' combo, 'b' standalone burst, 'f' floor hit."""
-    raw: list[tuple[float, str]] = []
-    combo_ts: list[float] = []
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        k = ev.get("k")
-        if k == "combo":
-            t = _safe_float(ev.get("t"))
-            combo_ts.append(t)
-            raw.append((t, "c"))
-    combo_ts.sort()
-    ci = 0
-    nc = len(combo_ts)
-    last_floor_t = -1e9
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        k = ev.get("k")
-        if k == "burst":
-            t = _safe_float(ev.get("t"))
-            while ci < nc and combo_ts[ci] < t - OWN_BURST_WIN_S:
-                ci += 1
-            paired = (ci < nc and abs(combo_ts[ci] - t) <= OWN_BURST_WIN_S) or (
-                ci > 0 and abs(combo_ts[ci - 1] - t) <= OWN_BURST_WIN_S
-            )
-            if not paired:
-                raw.append((t, "b"))
-        elif k in ("gust", "fsquash"):
-            t = _safe_float(ev.get("t"))
-            if t - last_floor_t > FLOOR_DEDUP_S:
-                raw.append((t, "f"))
-                last_floor_t = t
-    raw.sort(key=lambda x: x[0])
-    return raw
-
-
-def _encode_frame_snap(fr: tuple[float, ...], t_ev: float, kind: str, n_slots: int) -> list[Any]:
-    bx, by, bz = fr[2], fr[3], fr[4]
-    if by < BALL_HIDE_Y or not all(math.isfinite(fr[j]) for j in range(2, 8)):
-        b_vals: list[float | None] = [None, None, None, None, None, None, None]
-    else:
-        spin = fr[_HDR_SPIN] if len(fr) > _HDR_SPIN and math.isfinite(fr[_HDR_SPIN]) else 0.0
-        b_vals = [_r2(bx), _r2(by), _r2(bz), _r2(fr[5]), _r2(fr[6]), _r2(fr[7]), _r2(spin)]
-    players: list[list[Any]] = []
-    for s in range(n_slots):
-        off = _HDR_FLOATS + _PLY_FLOATS * s
-        px, py, pz = fr[off], fr[off + 1], fr[off + 2]
-        if py <= SNAP_HIDE_Y or not (math.isfinite(px) and math.isfinite(py) and math.isfinite(pz)):
-            continue
-        f11 = int(fr[off + 11])
-        f24 = int(fr[off + 24])
-        flags = 0
-        if py > 0.05 or not (f11 & _F11_ON_GROUND):
-            flags |= SNAP_FLAG_AIR
-        if f11 & _F11_BLOCK_HIT:
-            flags |= SNAP_FLAG_BLOCK_HIT
-        if (f24 & (_F24_DIVE_BURNOUT | _F24_EXHAUSTED_LOCK)) or fr[off + _PLY_GETUP_T] > 0.05:
-            flags |= SNAP_FLAG_DIVE_LOCK
-        if f24 & _F24_BLOCK_HIT_OT:
-            flags |= SNAP_FLAG_BLOCK_HIT_OT
-        stam = (f24 >> _F24_STAMINA_SHIFT) & _F24_STAMINA_MASK
-        players.append([s, _r2(px), _r2(py), _r2(pz), flags, stam])
-    return [_r3(t_ev), kind, *b_vals, players]
-
-
-def extract_snaps_from_frames(
-    read_frame: Any,
-    n_frames: int,
-    n_slots: int,
-    events: list[dict],
-    duration: float,
-) -> list[list[Any]]:
-    """Extract compact key-moment snapshots `[t, kind, bx..spin, players]` via random access."""
-    if n_frames <= 0 or n_slots <= 0:
-        return []
-    triggers = collect_snap_triggers(events)
-    if not triggers:
-        return []
-    t0 = read_frame(0)[0]
-    t_end = read_frame(n_frames - 1)[0] if n_frames > 1 else t0
-    span = t_end - t0
-    fps = ((n_frames - 1) / span) if span > 1.0 else ((n_frames / duration) if duration > 1.0 else 30.0)
-    snaps: list[list[Any]] = []
-    for t_ev, kind in triggers:
-        est = max(0, min(n_frames - 1, int(round((t_ev - t0) * fps))))
-        ft = read_frame(est)[0]
-        if abs(ft - t_ev) > 0.05:
-            est = max(0, min(n_frames - 1, est + int(round((t_ev - ft) * fps))))
-        best_fi = est
-        best_dt = abs(read_frame(est)[0] - t_ev)
-        for fi in (est - 2, est - 1, est + 1, est + 2):
-            if 0 <= fi < n_frames:
-                d = abs(read_frame(fi)[0] - t_ev)
-                if d < best_dt:
-                    best_dt = d
-                    best_fi = fi
-        if best_dt > MAX_SNAP_DT_S:
-            continue
-        snaps.append(_encode_frame_snap(read_frame(best_fi), t_ev, kind, n_slots))
-    return snaps
 
 
 def compact_replay_rallies(
@@ -358,6 +247,7 @@ def compact_replay_rallies(
         "hl": hl,
         "st": int(set0),
         "blk": 1 if meta.get("blk_attr") else 0,
+        "sv": int(meta.get("snap_ver") or 0),
         "sl": init_slots,
         "se": seats,
         "rs": rallies,
@@ -577,9 +467,11 @@ def _attach_sidecar_inner(
                 r["_slot_map"] = smap
             if snap_ts and t_max >= t_min:
                 lo = bisect_left(snap_ts, t_min - 0.5)
-                hi = bisect_right(snap_ts, t_max + 1.5)
+                hi = bisect_right(snap_ts, t_max + 2.3)
                 if hi > lo:
                     r["_snaps"] = snaps[lo:hi]
+                    if entry.get("sv"):
+                        r["_snap_ver"] = int(entry["sv"])
                     stats["with_snaps"] += 1
             stats["matched_rallies"] += 1
             stats["matched_contacts"] += len(cmap)

@@ -7,14 +7,16 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const vbrInflateSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_inflate.js"), "utf8");
+const vbrFramesSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_frames.js"), "utf8");
 const vbrParserSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_parser.js"), "utf8");
 const uploadSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_upload.js"), "utf8");
 
 function loadUploadApi() {
   delete globalThis.__jvbVbrInflate;
+  delete globalThis.__jvbVbrFrames;
   delete globalThis.__jvbVbrParser;
   delete globalThis.__jvbUploadApi;
-  const loader = new Function("document", `"use strict";\n${vbrInflateSrc}\n${vbrParserSrc}\n${uploadSrc}`);
+  const loader = new Function("document", `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadSrc}`);
   loader(undefined);
   assert.ok(globalThis.__jvbUploadApi, "Expected __jvbUploadApi to be populated when document is undefined");
   return globalThis.__jvbUploadApi;
@@ -496,6 +498,7 @@ test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hid
   for (let i = 0; i < blocks.length; i++) tbl.writeUInt32LE(blocks[i].length, i * 4);
   const parsed = await api.parseVbrFile(makeMockFile("v10.vbr", Buffer.concat([hdr, tbl, ...blocks])));
   assert.equal(parsed.meta.blk_attr, 1);
+  assert.equal(parsed.meta.snap_ver, 2);
   assert.equal(parsed.snaps.length, 2); // gust + fsquash deduped at t=1.5
   assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 15, 42]]]);
   assert.deepEqual(parsed.snaps[1], [1.5, "f", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 0, [[0, 0.5, 1.2, 2.5, 15, 42]]]);

@@ -1,8 +1,10 @@
 const __jvbVbrParser = (() => {
   const { createVbrInflateCore } =
     typeof __jvbVbrInflate !== "undefined" ? __jvbVbrInflate : globalThis.__jvbVbrInflate;
+  const { createVbrFramesCore } =
+    typeof __jvbVbrFrames !== "undefined" ? __jvbVbrFrames : globalThis.__jvbVbrFrames;
 
-  function createVbrParserCore(inf) {
+  function createVbrParserCore(inf, frm) {
     const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
     const INITIAL_SLICE_BYTES = 131072;
     const FALLBACK_WIN_BYTES = 262144;
@@ -650,195 +652,24 @@ const __jvbVbrParser = (() => {
         const snaps = [];
         if (
           formatVer === 10 && slots.length > 0 && targetLen + 4 <= total &&
-          await resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, targetLen, slot.buf, have, slots, events, Number(cleanMeta.duration || 0), snaps)
+          await frm.resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, targetLen, slot.buf, have, slots, events, Number(cleanMeta.duration || 0), snaps)
         ) {
           cleanMeta.blk_attr = 1;
         }
         const summary = { file: file.name, mtime_utc: mtimeUtc, format_version: formatVer, meta: cleanMeta, slots, events };
-        if (snaps.length) summary.snaps = snaps;
+        if (snaps.length) { cleanMeta.snap_ver = 2; summary.snaps = snaps; }
         return opts && opts.asJson ? JSON.stringify(summary) : summary;
       } finally {
         outBufPool.push(slot);
       }
     }
 
-    function findStandaloneBurstTargets(events, nSlots, slotSides) {
-      const targets = [];
-      let lastSide = 0, cur = [];
-      const flush = raw => {
-        let segIdx = 0, buf = [];
-        const scanBuf = (b, ownT) => {
-          let ownBi = -1;
-          if (ownT !== null) {
-            for (let bi = 0; bi < b.length; bi++) {
-              if (b[bi].k === "burst" && Math.abs(numVal(b[bi].t) - ownT) <= 0.005) { ownBi = bi; break; }
-            }
-          }
-          const seenBbSfx = new Set();
-          for (let bi = 0; bi < b.length; bi++) {
-            const ev = b[bi];
-            if (ev.k !== "burst" || bi === ownBi || !ev.d || typeof ev.d !== "object") continue;
-            if (typeof ev.d.slot === "number" && ev.d.slot >= 0) continue;
-            const bt = numVal(ev.t), sfxs = new Set(), bbIdxs = [];
-            let hasBbFloat = false;
-            for (let j = 0; j < b.length; j++) {
-              const x = b[j];
-              if (Math.abs(numVal(x.t) - bt) > 0.01 || !x.d || typeof x.d !== "object") continue;
-              if (x.k === "sfx" && typeof x.d.n === "string") {
-                sfxs.add(x.d.n);
-                if (x.d.n === "block_break") bbIdxs.push(j);
-              } else if (x.k === "float" && x.d.t === "block broken!" && numVal(x.d.s, -1) >= 0) hasBbFloat = true;
-            }
-            const oppSide = lastSide === 1 || lastSide === -1 ? -lastSide : 0;
-            if (sfxs.has("block_break")) {
-              if (bbIdxs.length && bbIdxs.every(idx => seenBbSfx.has(idx))) continue;
-              bbIdxs.forEach(idx => seenBbSfx.add(idx));
-              if (!hasBbFloat) targets.push([ev, "block", oppSide]);
-            } else if (sfxs.has("block_hard")) {
-              targets.push([ev, "block", oppSide]);
-            } else if (sfxs.has("hit_soft") && Math.abs(numVal(ev.d.s) - 0.8) <= 0.01 && !sfxs.has("block_soft")) {
-              targets.push([ev, "carom", oppSide]);
-            }
-          }
-        };
-        let hasCombo = false;
-        for (let i = 0; i < raw.length; i++) {
-          const ev = raw[i];
-          if (ev.k === "combo") {
-            hasCombo = true;
-            if (segIdx > 0) scanBuf(buf, numVal(ev.t));
-            buf = []; segIdx++;
-            const sIdx = ev.d && typeof ev.d === "object" ? Math.trunc(numVal(ev.d.s, -1)) : -1;
-            if (sIdx >= 0 && sIdx < nSlots) lastSide = slotSides[sIdx];
-          } else {
-            buf.push(ev);
-          }
-        }
-        if (hasCombo) scanBuf(buf, null);
-      };
-      for (let i = 0; i < events.length; i++) {
-        const ev = events[i];
-        if (!ev || ev.k === "seat") continue;
-        if (ev.k === "point") { if (cur.length) flush(cur); cur = []; lastSide = 0; }
-        else cur.push(ev);
-      }
-      if (cur.length) flush(cur);
-      return targets;
-    }
-
-    async function resolveStandaloneBurstSlots(file, inf, csizes, bsize, dataStart, total, eventsEnd, headBuf, headLen, slots, events, duration, snapsOut) {
-      const nSlots = slots.length, stride = 10 + 26 * nSlots, strideBytes = stride * 4;
-      const bc = csizes.length, blockFileOffs = new Float64Array(bc);
-      let accOff = dataStart;
-      for (let i = 0; i < bc; i++) { blockFileOffs[i] = accOff; accOff += csizes[i]; }
-      const blkCache = new Map();
-      const scratch = new Uint8Array(Math.max(bsize * 2, 16384));
-      const scratchU32 = new Uint32Array(scratch.buffer), scratchDv = new DataView(scratch.buffer);
-      async function getBlk(bi) {
-        if (blkCache.has(bi)) return blkCache.get(bi);
-        const cs = csizes[bi], fOff = blockFileOffs[bi];
-        if (bi < 0 || bi >= bc || fOff + cs > file.size || cs > MAX_VBR_UNCOMP_BYTES) return null;
-        const comp = new Uint8Array(await file.slice(fOff, fOff + cs).arrayBuffer());
-        let outLen;
-        try { outLen = inf.inflateGzipBlock(comp, 0, cs, scratch, scratchU32, scratchDv, 0, scratch.length); }
-        catch (_) { return null; }
-        const copy = scratch.slice(0, outLen);
-        if (blkCache.size >= 32) blkCache.delete(blkCache.keys().next().value);
-        blkCache.set(bi, copy);
-        return copy;
-      }
-      const tmp = new Uint8Array(strideBytes);
-      const tmpDv = new DataView(tmp.buffer);
-      async function readBytes(pos, len) {
-        if (pos + len <= headLen) return headBuf.subarray(pos, pos + len);
-        const dst = len === strideBytes ? tmp : new Uint8Array(len);
-        let cur = pos, written = 0;
-        while (written < len) {
-          const bi = Math.floor(cur / bsize);
-          const blk = await getBlk(bi);
-          if (!blk) return null;
-          const inner = cur - bi * bsize, take = Math.min(len - written, blk.length - inner);
-          if (take <= 0) return null;
-          dst.set(blk.subarray(inner, inner + take), written);
-          cur += take; written += take;
-        }
-        return dst;
-      }
-      const cntBytes = await readBytes(eventsEnd, 4);
-      if (!cntBytes) return false;
-      const cnt = new DataView(cntBytes.buffer, cntBytes.byteOffset, 4).getUint32(0, true);
-      if (cnt === 0 || cnt % stride !== 0 || eventsEnd + 4 + cnt * 4 !== total) return false;
-      const slotSides = slots.map(s => Math.trunc(numVal(s.side, 0)));
-      const targets = findStandaloneBurstTargets(events, nSlots, slotSides);
-      const nFrames = cnt / stride, fStart = eventsEnd + 4;
-      const readFrame = async fi => {
-        const b = await readBytes(fStart + fi * strideBytes, strideBytes);
-        return b ? (b === tmp ? tmpDv : new DataView(b.buffer, b.byteOffset, strideBytes)) : null;
-      };
-      const f0 = await readFrame(0);
-      if (!f0) return false;
-      const fEnd = nFrames > 1 ? await readFrame(nFrames - 1) : f0;
-      if (!fEnd) return false;
-      const t0 = f0.getFloat32(0, true), tEnd = fEnd.getFloat32(0, true), span = tEnd - t0;
-      const fps = span > 1 ? (nFrames - 1) / span : (duration > 1 ? nFrames / duration : 30);
-      const estIdx = async tEv => {
-        let est = Math.max(0, Math.min(nFrames - 1, Math.round((tEv - t0) * fps)));
-        let dv = await readFrame(est); if (!dv) return -1;
-        const ft = dv.getFloat32(0, true);
-        if (Math.abs(ft - tEv) > 0.05) { est = Math.max(0, Math.min(nFrames - 1, est + Math.round((tEv - ft) * fps))); dv = await readFrame(est); if (!dv) return -1; }
-        return est;
-      };
-      for (let ti = 0; ti < targets.length; ti++) {
-        const [ev, kind, oppSide] = targets[ti], tEv = numVal(ev.t);
-        let est = await estIdx(tEv); if (est < 0) return false;
-        const dv0 = await readFrame(est); if (!dv0) return false;
-        if (est < nFrames - 1 && dv0.getFloat32(0, true) < tEv) est++;
-        let bestSlot = -1, bestScore = Infinity;
-        for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est); fi <= hi; fi++) {
-          const fdv = await readFrame(fi); if (!fdv) return false;
-          const bx = fdv.getFloat32(8, true), by = fdv.getFloat32(12, true), bz = fdv.getFloat32(16, true);
-          for (let s = 0; s < nSlots; s++) {
-            if (oppSide && slotSides[s] !== oppSide) continue;
-            const bOff = (10 + 26 * s) * 4, px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
-            const dx = px - bx, dz = pz - bz;
-            const score = kind === "carom" ? dx * dx + dz * dz : Math.sqrt(dx * dx + (py + 1.8 - by) ** 2 + dz * dz) - (fdv.getFloat32(bOff + 88, true) > 0 && py > 0.25 ? 1.0 : 0.0);
-            if (score < bestScore) { bestScore = score; bestSlot = s; }
-          }
-        }
-        if (bestSlot >= 0) ev.d.slot = bestSlot;
-      }
-      if (snapsOut) {
-        const seen = new Set(), sReqs = [];
-        const addReq = (t, k) => { const tk = Math.round(numVal(t) * 1000), key = `${tk}:${k}`; if (!seen.has(key)) { seen.add(key); sReqs.push([tk / 1000, k]); } };
-        for (let i = 0; i < events.length; i++) { const e = events[i]; if (e.k === "combo") addReq(e.t, "c"); else if (e.k === "gust" || e.k === "fsquash") addReq(e.t, "f"); }
-        for (let i = 0; i < targets.length; i++) addReq(targets[i][0].t, "b");
-        sReqs.sort((a, b) => a[0] - b[0]);
-        for (let i = 0; i < sReqs.length && snapsOut.length < 5000; i++) {
-          const [tEv, sk] = sReqs[i], est = await estIdx(tEv); if (est < 0) break;
-          let bestFi = est, bestDt = Infinity;
-          for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est + 1); fi <= hi; fi++) {
-            const ndv = await readFrame(fi); if (!ndv) continue;
-            const dt = Math.abs(ndv.getFloat32(0, true) - tEv); if (dt < bestDt) { bestDt = dt; bestFi = fi; }
-          }
-          const fdv = await readFrame(bestFi); if (!fdv) break;
-          const pls = [];
-          for (let s = 0; s < nSlots && pls.length < 16; s++) {
-            const bOff = (10 + 26 * s) * 4, py = fdv.getFloat32(bOff + 4, true); if (py <= -10.0) continue;
-            const f11 = Math.trunc(fdv.getFloat32(bOff + 44, true)), p20 = fdv.getFloat32(bOff + 80, true), f24 = Math.trunc(fdv.getFloat32(bOff + 96, true));
-            const flags = ((py > 0.05 || !(f11 & 4)) ? 1 : 0) | ((f11 & 32) ? 2 : 0) | (((f24 & 32) || (f24 & 4096) || p20 > 0.05) ? 4 : 0) | ((f24 & 32768) ? 8 : 0);
-            pls.push([s, r2(fdv.getFloat32(bOff, true)), r2(py), r2(fdv.getFloat32(bOff + 8, true)), flags, (f24 >> 6) & 63]);
-          }
-          snapsOut.push([tEv, sk, r2(fdv.getFloat32(8, true)), r2(fdv.getFloat32(12, true)), r2(fdv.getFloat32(16, true)), r2(fdv.getFloat32(20, true)), r2(fdv.getFloat32(24, true)), r2(fdv.getFloat32(28, true)), r2(fdv.getFloat32(36, true)), pls]);
-        }
-      }
-      return true;
-    }
-
     return { GodotVarReader, parseVbrFile };
   }
 
   const infCore = createVbrInflateCore();
-  const core = createVbrParserCore(infCore);
+  const frmCore = createVbrFramesCore();
+  const core = createVbrParserCore(infCore, frmCore);
 
   async function runSequential(vbrItems, completed, results, fileErrors, onProgress, total, initialDone) {
     let done = initialDone;
@@ -867,7 +698,8 @@ const __jvbVbrParser = (() => {
     const workerSrc = [
       '"use strict";',
       `const __inf = (${createVbrInflateCore.toString()})();`,
-      `const __core = (${createVbrParserCore.toString()})(__inf);`,
+      `const __frm = (${createVbrFramesCore.toString()})();`,
+      `const __core = (${createVbrParserCore.toString()})(__inf, __frm);`,
       'self.onmessage = async (ev) => {',
       '  const msg = ev.data;',
       '  try {',
