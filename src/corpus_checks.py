@@ -490,7 +490,11 @@ def cache_vbr_pbp_rallies(
                     continue
                 best_rank: tuple[int, int, int, int] | None = None
                 best_rs: list[dict[str, Any]] = []
+                had_stripped = False
                 for _, _, _, (fn, mt, ev_n, cc, meta_obj, slots_obj, evs_obj) in cl:
+                    if not evs_obj and ev_n > 0:
+                        had_stripped = True
+                        continue
                     rs, _ = vbr_pbp.reconstruct_with_stats(
                         fn, mt, meta_obj, slots_obj, evs_obj,
                         sid_latest, name_to_sid, prof_recs=prof_recs, prof_idx=prof_idx,
@@ -500,6 +504,12 @@ def cache_vbr_pbp_rallies(
                         best_rank, best_rs = rank, rs
                 if best_rs:
                     valid_clusters.append((cmin, [sanitize.strip_forbidden_keys(r) for r in best_rs]))
+                elif had_stripped and vbr_keys_by_seed.get(s):
+                    valid_clusters = []
+                    reconstructed[s] = None  # type: ignore[assignment]
+                    break
+            if s in reconstructed and reconstructed[s] is None:
+                continue
             use_multi = len(valid_clusters) > 1 or f"seed:{s}" in non_vbr_keys_by_seed.get(s, ())
             assigned: list[tuple[str, list[dict[str, Any]]]] = []
             used_sks: set[str] = set()
@@ -512,11 +522,13 @@ def cache_vbr_pbp_rallies(
                 used_sks.add(sk)
                 assigned.append((sk, rs))
             reconstructed[s] = assigned
-        sanitize.assert_no_forbidden_keys([rs for pair_list in reconstructed.values() for _, rs in pair_list])
+        sanitize.assert_no_forbidden_keys([rs for pair_list in reconstructed.values() if pair_list for _, rs in pair_list])
 
     now_iso = cdb._utc_now_iso()
     with conn:
         for s, assigned in reconstructed.items():
+            if assigned is None:
+                continue
             s_str, m_ev = str(s), max_ev[s]
             existing_vbr = vbr_keys_by_seed.get(s, {})
             rich_changed = cached_rich.get(s_str) != seed_fp[s]
@@ -569,6 +581,10 @@ def cache_vbr_pbp_rallies(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
             (cdb.VBR_PBP_CACHE_META_KEY, cdb._dumps_compact(meta_payload)),
         )
+    if pending_seeds:
+        import pbp_packed_io
+        with conn:
+            pbp_packed_io.backfill_vbr_derived(conn)
         if sessions_updated:
             conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('updated_at_utc', ?)", (now_iso,))
             invalidate_verify_counts(conn)
@@ -619,6 +635,9 @@ def count_allowed_pbp_rallies_conn(conn: sqlite3.Connection, cpu_key: str) -> in
             "COALESCE(SUM(rally_count), 0), COALESCE(SUM(allowed_count), 0) FROM pbp_sessions"
         ).fetchone()
         if row is not None and int(row[0]) == 0:
+            tier_row = conn.execute("SELECT value FROM meta WHERE key = 'corpus_tier'").fetchone()
+            if tier_row is not None and str(tier_row[0]) == "hot":
+                return int(row[2])
             total_rallies = int(conn.execute("SELECT COUNT(*) FROM pbp_rallies").fetchone()[0])
             if int(row[1]) == total_rallies:
                 return int(row[2])

@@ -187,7 +187,14 @@ def compute_elo(matches: list[ing.MatchRecord], k_factor: float = 32.0) -> dict[
     return dict(elo)
 
 
-def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], lam: float = 0.5) -> tuple[dict[str, float], dict[str, float]]:
+def compute_bradley_terry(
+    matches: list[ing.MatchRecord],
+    players: list[str],
+    lam: float = 0.5,
+    warm_weights: dict | None = None,
+    weights_out: dict | None = None,
+    warm_key: str = "bt_mmr",
+) -> tuple[dict[str, float], dict[str, float]]:
     idx = {p: i for i, p in enumerate(players)}
     n = len(players)
     m_rows, m_cols, m_vals = [], [], []
@@ -207,7 +214,20 @@ def compute_bradley_terry(matches: list[ing.MatchRecord], players: list[str], la
         y[mi] = 1.0 if m.winner == "A" else 0.0
 
     X = fast_ml.SparseMat(len(matches), n, m_rows, m_cols, m_vals)
-    theta, cov_diag = fast_ml.bradley_terry_fit(X, y, lam=lam)
+    w_init = None
+    wm_bt = (warm_weights or {}).get(warm_key)
+    if isinstance(wm_bt, dict):
+        w_cand = np.zeros(n, dtype=np.float64)
+        hit = False
+        for i, p in enumerate(players):
+            if p in wm_bt:
+                w_cand[i] = float(wm_bt[p])
+                hit = True
+        if hit:
+            w_init = w_cand
+    theta, cov_diag = fast_ml.bradley_terry_fit(X, y, lam=lam, w_init=w_init)
+    if weights_out is not None:
+        weights_out[warm_key] = {p: float(theta[i]) for i, p in enumerate(players)}
     scale = 400.0 / math.log(10.0)
     raw = {p: 1500.0 + scale * float(theta[idx[p]]) for p in players}
     se_map = {p: scale * math.sqrt(max(0.0, float(cov_diag[idx[p]]))) for p in players}
@@ -335,12 +355,20 @@ _ROLE_BUCKETS = ("serve", "block", "first_contact", "set", "attack", "other")
 _ROLE_B_IDX = {b: i for i, b in enumerate(_ROLE_BUCKETS)}
 
 
-def compute_pbp_and_rapm(rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict], presorted: bool = False, packed=None, keep_lists: bool = True, diagnostics: bool = True) -> dict:
-    if not presorted:
-        rallies = sorted(rallies, key=_rally_sort_key)
-    if packed is None or packed.n_r != len(rallies):
+def compute_pbp_and_rapm(
+    rallies: list[dict], box_res: dict, display_names: dict[str, str], mmr_rows: dict[str, dict],
+    presorted: bool = False, packed=None, keep_lists: bool = True, diagnostics: bool = True,
+    cached_diag: dict | None = None, warm_weights: dict | None = None, weights_out: dict | None = None,
+) -> dict:
+    if packed is None:
+        if not presorted:
+            rallies = sorted(rallies, key=_rally_sort_key)
         packed = pbp_arrays.pack_rallies(rallies)
-    return pbp_model.compute_pbp_and_rapm(rallies, box_res, display_names, mmr_rows, packed, keep_lists=keep_lists, diagnostics=diagnostics)
+    return pbp_model.compute_pbp_and_rapm(
+        rallies, box_res, display_names, mmr_rows, packed,
+        keep_lists=keep_lists, diagnostics=diagnostics,
+        cached_diag=cached_diag, warm_weights=warm_weights, weights_out=weights_out,
+    )
 
 
 def _stable_match_id_seed(m: ing.MatchRecord) -> str:
@@ -379,13 +407,22 @@ def build_site(
     history_in: pathlib.Path | None = None,
     history_out: pathlib.Path | None = None,
     timings_out: pathlib.Path | None = None,
+    diagnostics_mode: str = "auto",
+    write_caches: bool = False,
 ) -> None:
+    import corpus_db
+    import pbp_packed_io
+
     t0 = time.perf_counter()
     gc_was_enabled = gc.isenabled()
     gc.disable()
     sidecar_path = ROOT_DIR / "data" / "coord_sidecar.json.gz"
     has_arch = pbp_archive_path is not None and pbp_archive_path.exists()
     has_sidecar = sidecar_path.exists()
+    db_path = corpus_db.find_corpus_db(submissions_dir)
+    diag_cache = pbp_packed_io.load_diag_cache(db_path) if db_path is not None else None
+    warm_weights = pbp_packed_io.load_warm_weights(db_path) if db_path is not None else None
+    weights_out: dict | None = {} if (write_caches and db_path is not None) else None
     arch_fut = None
     sc_fut = None
     bg_ex = ThreadPoolExecutor(max_workers=2)
@@ -421,7 +458,9 @@ def build_site(
         human_keys = [p for p in all_keys if p != CPU_KEY]
 
         elo_map = compute_elo(matches, k_factor=32.0) if matches else {}
-        bt_map, bt_se_map = compute_bradley_terry(matches, all_keys, lam=0.5) if matches else ({}, {})
+        bt_map, bt_se_map = compute_bradley_terry(
+            matches, all_keys, lam=0.5, warm_weights=warm_weights, weights_out=weights_out, warm_key="bt_mmr",
+        ) if matches else ({}, {})
 
         gp, wins, losses = Counter(), Counter(), Counter()
         for m in matches:
@@ -457,7 +496,9 @@ def build_site(
         if ranked_matches:
             rk_keys = sorted({p for m in ranked_matches for p in (m.team_a + m.team_b)})
             rk_elo = compute_elo(ranked_matches, k_factor=32.0)
-            rk_bt, rk_se = compute_bradley_terry(ranked_matches, rk_keys, lam=0.5)
+            rk_bt, rk_se = compute_bradley_terry(
+                ranked_matches, rk_keys, lam=0.5, warm_weights=warm_weights, weights_out=weights_out, warm_key="bt_rk",
+            )
             rk_gp, rk_w, rk_l = Counter(), Counter(), Counter()
             for m in ranked_matches:
                 wt = set(m.team_a if m.winner == "A" else m.team_b)
@@ -501,48 +542,89 @@ def build_site(
         box_res = compute_box_metrics(box_matches)
         t_box = time.perf_counter()
         pre_arch = arch_fut.result() if arch_fut is not None else None
-
-        pbp_data = ing.extract_pbp_rallies(
-            local_root, include_local, sid_latest, name_to_sid,
-            archive_path=pbp_archive_path, submissions_dir=submissions_dir,
-            preloaded_archive_bytes=pre_arch,
-            preparsed_vbr=preparsed_vbr,
-            prof_recs=prof_recs,
-            empty_cache_path=ROOT_DIR / ".cache" / "vbr_pbp_empty.json",
+        has_extra_sub = bool(
+            submissions_dir is not None and submissions_dir.exists()
+            and (any(submissions_dir.glob("*.zip")) or any(submissions_dir.glob("*.json.gz")))
         )
-        t_pbp_ext = time.perf_counter()
-        rallies = [
-            r for r in pbp_data["rallies"]
-            if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
-        ]
-        rallies.sort(key=_rally_sort_key)
-        t_pbp_sort = time.perf_counter()
-        if has_sidecar:
-            import vbr_spatial
-            sc_raw = sc_fut.result() if sc_fut is not None else None
-            sc_doc = json.loads(sc_raw) if sc_raw is not None else vbr_spatial.load_sidecar(sidecar_path)
-            if not isinstance(sc_doc, dict):
-                sc_doc = {}
-            sc_stats = vbr_spatial.attach_sidecar(rallies, sc_doc, sid_latest, name_to_sid)
-            if sc_stats["matched_rallies"]:
-                print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
-        if rallies:
-            import corpus_db
-            import serve_snaps
-            import vbr_snaps
-            db_path = corpus_db.find_corpus_db(submissions_dir)
-            ss_stats = serve_snaps.attach_serve_snap_features(rallies, db_path)
-            if ss_stats["from_inline"] or ss_stats["from_db"]:
-                print(f"Attached serve snapshots: {ss_stats['from_inline'] + ss_stats['from_db']} serves ({ss_stats['from_db']} from DB across {ss_stats['seeds']} seeds)")
-            st_stats = vbr_snaps.attach_setter_err_tags(rallies, db_path)
-            if st_stats["from_inline"] or st_stats["from_db"]:
-                print(f"Attached setter error tags: {st_stats['from_inline'] + st_stats['from_db']} set errors ({st_stats['from_db']} from DB across {st_stats['seeds']} seeds)")
-        t_sidecar = time.perf_counter()
-        has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
-        packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
+        can_fast_pbp = (
+            db_path is not None and not include_local and not has_arch and not has_extra_sub
+            and corpus_db.get_cached_vbr_pbp_seeds(db_path) is not None
+        )
+        rallies: list[dict] = []
+        packed = None
+        if can_fast_pbp:
+            sc_doc = None
+            if has_sidecar:
+                import vbr_spatial
+                sc_raw = sc_fut.result() if sc_fut is not None else None
+                sc_doc = json.loads(sc_raw) if sc_raw is not None else vbr_spatial.load_sidecar(sidecar_path)
+                if not isinstance(sc_doc, dict):
+                    sc_doc = {}
+            packed, pinfo = pbp_packed_io.load_or_update_packed_pbp(
+                db_path, sid_latest, name_to_sid, sidecar_doc=sc_doc, write_cache=write_caches,
+            )
+            t_pbp_ext = t_pbp_sort = t_sidecar = time.perf_counter()
+            if packed is not None:
+                sc_st = pinfo.get("sidecar_stats") or {}
+                if sc_st.get("matched_rallies"):
+                    print(f"Attached spatial sidecar: {sc_st['matched_rallies']} rallies ({sc_st['with_snaps']} w/ snapshots, {sc_st['matched_contacts']} contacts)")
+                if pinfo.get("cache_hit"):
+                    print(f"Loaded columnar PBP cache ({packed.n_r} rallies, {pinfo.get('incr_sess', 0)} incremental sessions) in {pinfo.get('load_s', 0):.2f}s")
+        if packed is None:
+            pbp_data = ing.extract_pbp_rallies(
+                local_root, include_local, sid_latest, name_to_sid,
+                archive_path=pbp_archive_path, submissions_dir=submissions_dir,
+                preloaded_archive_bytes=pre_arch,
+                preparsed_vbr=preparsed_vbr,
+                prof_recs=prof_recs,
+                empty_cache_path=ROOT_DIR / ".cache" / "vbr_pbp_empty.json",
+            )
+            t_pbp_ext = time.perf_counter()
+            rallies = [
+                r for r in pbp_data["rallies"]
+                if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
+            ]
+            rallies.sort(key=_rally_sort_key)
+            t_pbp_sort = time.perf_counter()
+            if has_sidecar:
+                import vbr_spatial
+                sc_raw = sc_fut.result() if sc_fut is not None else None
+                sc_doc = json.loads(sc_raw) if sc_raw is not None else vbr_spatial.load_sidecar(sidecar_path)
+                if not isinstance(sc_doc, dict):
+                    sc_doc = {}
+                sc_stats = vbr_spatial.attach_sidecar(rallies, sc_doc, sid_latest, name_to_sid)
+                if sc_stats["matched_rallies"]:
+                    print(f"Attached spatial sidecar: {sc_stats['matched_rallies']} rallies ({sc_stats['with_snaps']} w/ snapshots, {sc_stats['matched_contacts']} contacts)")
+            if rallies:
+                import serve_snaps
+                import vbr_snaps
+                ss_stats = serve_snaps.attach_serve_snap_features(rallies, db_path)
+                if ss_stats["from_inline"] or ss_stats["from_db"]:
+                    print(f"Attached serve snapshots: {ss_stats['from_inline'] + ss_stats['from_db']} serves ({ss_stats['from_db']} from DB across {ss_stats['seeds']} seeds)")
+                st_stats = vbr_snaps.attach_setter_err_tags(rallies, db_path)
+                if st_stats["from_inline"] or st_stats["from_db"]:
+                    print(f"Attached setter error tags: {st_stats['from_inline'] + st_stats['from_db']} set errors ({st_stats['from_db']} from DB across {st_stats['seeds']} seeds)")
+            t_sidecar = time.perf_counter()
+            has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
+            packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
+        else:
+            has_pbp = packed.n_r >= 200 and len(packed.sess_names) >= 5
+            if not has_pbp:
+                packed = None
+        n_rallies_total = packed.n_r if packed is not None else len(rallies)
+        run_diag = pbp_packed_io.should_run_diagnostics(diagnostics_mode, diag_cache, n_rallies_total)
         t_load = time.perf_counter()
         resolved_names = {k for k, v in display_names.items() if v != _safe_display_name(k)}
-        if packed is not None and packed.n_c:
+        if packed is not None and getattr(packed, "pid_names", None):
+            for pid, ck in enumerate(packed.pid_keys):
+                if ck in resolved_names:
+                    continue
+                cn = str(packed.pid_names[pid] or "").strip()
+                if cn and not _STEAMID_RE.fullmatch(cn):
+                    display_names[ck] = cn
+                    if cn != _safe_display_name(ck):
+                        resolved_names.add(ck)
+        elif packed is not None and packed.n_c and packed.flat_contacts:
             unres = np.ones(packed.n_pid, dtype=bool)
             for k, pid in packed.key_to_pid.items():
                 if k in resolved_names:
@@ -574,7 +656,11 @@ def build_site(
 
         t_names = time.perf_counter()
         _desig_fut = bg_ex.submit(role_fast.find_designated_sets, packed) if packed is not None else None
-        pbp_res = compute_pbp_and_rapm(rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed, keep_lists=False) if has_pbp else {
+        pbp_res = compute_pbp_and_rapm(
+            rallies, box_res, display_names, mmr_lookup, presorted=True, packed=packed,
+            keep_lists=False, diagnostics=run_diag, cached_diag=diag_cache,
+            warm_weights=warm_weights, weights_out=weights_out,
+        ) if has_pbp else {
             "k_epa": 10.0, "w_epa": 0.25, "repl_vpm": 0.0, "n_qual": 0, "pbp_rows": [], "raw_epas": [], "adj_epas": [], "markov_kinds": [], "markov_states": [], "cv_bench": [], "reliability": [],
         }
         t_pbp_core = time.perf_counter()
@@ -598,22 +684,26 @@ def build_site(
             "ranked_k_epa": None, "ranked_w_epa": None,
         }
 
+        match_to_sess = em.match_sessions_to_matches(matches, packed) if (has_pbp and packed is not None) else {}
+
         def _compute_ranked_pbp() -> tuple[list[list], dict]:
-            match_to_sess = em.match_sessions_to_matches(matches, packed)
-            rk_sess_names = {packed.sess_names[si] for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
-            rk_rallies = [r for r in rallies if r["session"] in rk_sess_names]
-            if len(rk_rallies) >= 200 and len(rk_sess_names) >= 5:
-                rk_packed = pbp_arrays.pack_rallies(rk_rallies, include_spatial=False)
+            rk_sess_ids = {si for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
+            if len(rk_sess_ids) < 5:
+                return [], ranked_pbp_meta
+            rk_mask = np.isin(packed.r_sess, list(rk_sess_ids))
+            if int(rk_mask.sum()) >= 200:
+                rk_packed = pbp_arrays.slice_packed_rallies(packed, rk_mask)
                 rk_empty_box = {"player_box": {}, "weights": [], "bpm_r2": 0.0}
                 rk_res = compute_pbp_and_rapm(
-                    rk_rallies, rk_empty_box, display_names, ranked_mmr_lookup,
+                    [], rk_empty_box, display_names, ranked_mmr_lookup,
                     presorted=True, packed=rk_packed, keep_lists=False, diagnostics=False,
+                    warm_weights=(warm_weights.get("rk_pbp") if isinstance(warm_weights, dict) else None),
                 )
                 return (
                     _pack_pbp_rows([r for r in rk_res["pbp_rows"] if r["is_qual"]]),
                     {
-                        "ranked_pbp_rallies": len(rk_rallies),
-                        "ranked_pbp_sessions": len(rk_sess_names),
+                        "ranked_pbp_rallies": int(rk_packed.n_r),
+                        "ranked_pbp_sessions": len(rk_sess_ids),
                         "ranked_pbp_qualified": rk_res["n_qual"],
                         "ranked_k_epa": rk_res["k_epa"],
                         "ranked_w_epa": rk_res["w_epa"],
@@ -630,7 +720,7 @@ def build_site(
             bg_ex.submit(
                 player_history.update_and_export,
                 mmr_objs, pbp_res["pbp_rows"],
-                mmr_matches_n=len(matches), pbp_rallies_n=len(rallies),
+                mmr_matches_n=len(matches), pbp_rallies_n=n_rallies_total,
                 history_in=history_in, history_out=history_out,
             )
             if (history_in is not None or history_out is not None)
@@ -642,6 +732,7 @@ def build_site(
         roles_res, role_ctx = rm.compute_role_metrics(
             rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names,
             oof_std_epas=pbp_res["raw_epas"], packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
+            diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights, weights_out=weights_out,
         ) if has_pbp else (None, None)
         t_roles_main = time.perf_counter()
         if _rk_fut is not None:
@@ -659,6 +750,7 @@ def build_site(
                     role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
                     {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
                     packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"), trends_out=spec_trends,
+                    diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights, weights_out=weights_out,
                 )
                 bg_cpu["spec"] = time.perf_counter() - ts0
                 return out
@@ -668,11 +760,38 @@ def build_site(
                 role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
                 packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
                 role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
-                lib_threat_p=role_ctx.get("lib_threat_p"),
+                lib_threat_p=role_ctx.get("lib_threat_p"), match_to_sess=match_to_sess,
             )
             t_grades_done = time.perf_counter()
             spec_res = _f_spec.result()
         t_spec_done = time.perf_counter()
+
+        if write_caches and db_path is not None and has_pbp:
+            import sqlite3 as _sq
+            cconn = _sq.connect(str(db_path))
+            try:
+                with cconn:
+                    if run_diag and roles_res and spec_res:
+                        sm_d = spec_res.get("meta") or {}
+                        pbp_packed_io.save_diag_cache(cconn, {
+                            "updated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "n_rallies": n_rallies_total,
+                            "w_epa": pbp_res["w_epa"],
+                            "cv_bench": pbp_res["cv_bench"],
+                            "reliability": pbp_res["reliability"],
+                            "role_rel": roles_res["rel"],
+                            "srv_diag": {
+                                k: sm_d.get(k) for k in (
+                                    "srv_rapm_sb", "srv_rapm_sess_sb", "disr_rapm_sess_sb",
+                                    "srv_oof_r_won", "srv_oof_res_coord", "srv_oof_res_nocoord",
+                                    "srv_oof_res_snap", "srv_oof_res_nosnap",
+                                )
+                            },
+                        })
+                    if weights_out:
+                        pbp_packed_io.save_warm_weights(cconn, weights_out)
+            finally:
+                cconn.close()
 
         pbp_players = _pack_pbp_rows(pbp_res["pbp_rows"])
         supporter_hashes = _load_supporter_hashes()
@@ -729,7 +848,7 @@ def build_site(
                 "mmr_matches": len(matches), "mmr_players": len(mmr_players),
                 "ranked_matches": len(ranked_matches), "ranked_date_min": ranked_date_min,
                 **ranked_pbp_meta,
-                "pbp_rallies": len(rallies),
+                "pbp_rallies": n_rallies_total,
                 "pbp_sessions": len(packed.sess_names) if packed is not None else len({r["session"] for r in rallies}),
                 "pbp_contacts": packed.n_c if packed is not None else sum(len(r["contacts"]) for r in rallies),
                 "pbp_qualified": pbp_res["n_qual"],
@@ -758,7 +877,7 @@ def build_site(
         rmeta = roles_res["meta"] if roles_res else None
         role_summary = (f"; roles qualified: {rmeta['spiker_qualified_n']} spikers, {rmeta['setter_qualified_n']} setters, {rmeta['libero_qualified_n']} liberos") if rmeta else ""
         split_note = f", summary={exp['summary_bytes']:,}B ({exp['player_bucket_count']}p/{exp['match_bucket_count']}m buckets)" if split else ""
-        print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {len(rallies)} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
+        print(f"Built {out_path} ({exp['html_bytes']:,} bytes{split_note}): {len(matches)} matches, {len(mmr_players)} MMR players, {n_rallies_total} PBP rallies ({pbp_res['n_qual']} qualified){role_summary}")
         pbp_t = pbp_res.get("_timings") or {}
         role_t = (role_ctx or {}).get("_timings") or {}
         ge_t = exp.get("timings") or {}
@@ -822,6 +941,8 @@ def main() -> None:
     parser.add_argument("--history-file", type=pathlib.Path, default=None, help="Existing player_history.json.gz to read")
     parser.add_argument("--history-out", type=pathlib.Path, default=None, help="Updated player_history.json.gz to write")
     parser.add_argument("--timings-out", type=pathlib.Path, default=None, help="Optional JSON path for detailed phase timings")
+    parser.add_argument("--diagnostics-mode", choices=("auto", "always", "cached"), default="auto", help="Diagnostic cadence (auto=24h/2%% growth, always, cached)")
+    parser.add_argument("--write-caches", action="store_true", help="Persist columnar PBP, diagnostics, and warm-start weights into Silver DB")
     args = parser.parse_args()
     pbp_arch = None if args.no_pbp_archive else args.pbp_archive
     # Skip redundant cyclic GC sweeps right before short-lived CLI process exit.
@@ -831,6 +952,8 @@ def main() -> None:
         pbp_archive_path=pbp_arch, split=args.split,
         history_in=args.history_file, history_out=args.history_out,
         timings_out=args.timings_out,
+        diagnostics_mode=args.diagnostics_mode,
+        write_caches=args.write_caches,
     )
 
 

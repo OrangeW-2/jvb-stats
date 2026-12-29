@@ -157,31 +157,59 @@ def attach_serve_snap_features(
         return stats
 
     seed_snaps: dict[int, tuple[list[list[Any]], list[float]]] = {}
+    rem_pending: list[int] = pending_idx
+    rem_seeds: set[int] = need_seeds
     conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(vbr_replays)")}
-        if "snaps_json" not in cols or "has_spatial" not in cols:
-            return stats
-        for meta_j, snaps_j in conn.execute(
-            "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial >= 1 AND snaps_json IS NOT NULL"
-        ):
-            meta = json.loads(meta_j)
-            if int(meta.get("team_size") or 0) not in (4, 5):
-                continue
-            ms = int(meta.get("match_seed") or 0)
-            if ms not in need_seeds:
-                continue
-            snaps = json.loads(snaps_j)
-            if not snaps:
-                continue
-            prev = seed_snaps.get(ms)
-            if prev is None or len(snaps) > len(prev[0]):
-                seed_snaps[ms] = (snaps, [float(sn[0]) for sn in snaps])
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "vbr_derived" in tables:
+            derived_srv: dict[int, dict[str, list[Any]]] = {}
+            for sd_i, sj in conn.execute("SELECT seed, srv_snaps_json FROM vbr_derived"):
+                sdi = int(sd_i)
+                if sdi in need_seeds:
+                    derived_srv[sdi] = json.loads(sj) if sj else {}
+            if derived_srv:
+                stats["seeds"] += len(derived_srv)
+                rem_pending = []
+                rem_seeds = set()
+                for ri in pending_idx:
+                    r = rallies[ri]
+                    sdi = int(r["seed"])
+                    smap = derived_srv.get(sdi)
+                    if smap is None:
+                        rem_pending.append(ri)
+                        rem_seeds.add(sdi)
+                        continue
+                    t0_raw = r["contacts"][0].get("t")
+                    if t0_raw is None:
+                        continue
+                    val = smap.get(f"{float(t0_raw):.3f}")
+                    if val is not None:
+                        r["_srv_snap"] = (bool(val[0]), bool(val[1]), float("nan") if val[2] is None else float(val[2]))
+                        stats["from_db"] += 1
+        if rem_seeds:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(vbr_replays)")}
+            if "snaps_json" in cols and "has_spatial" in cols:
+                for meta_j, snaps_j in conn.execute(
+                    "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial >= 1 AND snaps_json IS NOT NULL"
+                ):
+                    meta = json.loads(meta_j)
+                    if int(meta.get("team_size") or 0) not in (4, 5):
+                        continue
+                    ms = int(meta.get("match_seed") or 0)
+                    if ms not in rem_seeds:
+                        continue
+                    snaps = json.loads(snaps_j)
+                    if not snaps:
+                        continue
+                    prev = seed_snaps.get(ms)
+                    if prev is None or len(snaps) > len(prev[0]):
+                        seed_snaps[ms] = (snaps, [float(sn[0]) for sn in snaps])
     finally:
         conn.close()
 
-    stats["seeds"] = len(seed_snaps)
-    for ri in pending_idx:
+    stats["seeds"] += len(seed_snaps)
+    for ri in rem_pending:
         r = rallies[ri]
         ent = seed_snaps.get(int(r["seed"]))
         if ent is None:

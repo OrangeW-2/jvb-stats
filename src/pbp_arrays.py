@@ -229,6 +229,8 @@ class PackedRallies:
         "c_next_pz", "r_z_pos_sgn",
         "r_z_flip", "r_hw", "r_hl", "r_has_floor", "r_fx", "r_fz",
         "c_sp_feats", "c_has_sp",
+        "r_has_snap", "r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move",
+        "r_serr_tag", "r_seed", "r_orig_idx", "snapped_rallies", "pid_names",
     )
 
 
@@ -610,10 +612,248 @@ def pack_rallies(
     p.r_z_flip, p.r_hw, p.r_hl = r_zf, r_hw, r_hl
     p.r_fx, p.r_fz = r_fx, r_fz
     p.r_has_floor = np.isfinite(r_fx) & np.isfinite(r_fz)
-    if include_spatial and n_c and any(r.get("_snaps") and r.get("_slot_map") for r in rallies):
+    r_has_snap = np.fromiter((bool(r.get("_snaps") and r.get("_slot_map")) for r in rallies), dtype=bool, count=n_r) if n_r else np.zeros(0, dtype=bool)
+    p.r_has_snap = r_has_snap
+    p.r_srv_snap_ok = None
+    p.r_srv_dive = None
+    p.r_srv_2dive = None
+    p.r_srv_move = None
+    p.r_serr_tag = None
+    p.snapped_rallies = None
+    p.pid_names = None
+    if include_spatial and n_c and bool(r_has_snap.any()):
         import vbr_spatial
         p.c_sp_feats, p.c_has_sp = vbr_spatial.pack_threat_spatial_arrays(rallies, r_starts, n_c)
     else:
         p.c_sp_feats = np.full((n_c, 8), np.nan, dtype=np.float64)
         p.c_has_sp = np.zeros(n_c, dtype=bool)
+    return p
+
+
+def finalize_packed_arrays(p: PackedRallies, *, recent_days: float = RECENT_WINDOW_DAYS) -> PackedRallies:
+    """Recompute all derived rally/contact arrays in pure NumPy from core columnar fields."""
+    n_r = int(p.r_lens.size)
+    p.n_r = n_r
+    p.r_ends = np.cumsum(p.r_lens, dtype=np.int32)
+    p.r_starts = p.r_ends - p.r_lens
+    n_c = int(p.r_lens.sum()) if n_r else 0
+    p.n_c = n_c
+    cutoff = (float(p.r_ts.max()) - recent_days * 86400.0) if n_r else 0.0
+    p.r_is_rec = p.r_ts >= cutoff
+    kind_to_id = p.kind_to_id
+    block_id = kind_to_id.get("block", -1)
+    serve_id = kind_to_id.get("serve", -1)
+
+    if n_c:
+        p.c_rally = np.repeat(np.arange(n_r, dtype=np.int32), p.r_lens)
+        p.c_win = p.r_win[p.c_rally]
+        p.c_won = (p.c_side == p.c_win).astype(np.float64)
+        p.c_cap = _cap_touch_vec(p.c_kind, p.c_touch, block_id, serve_id)
+        p.c_pos = np.arange(n_c, dtype=np.int32) - p.r_starts[p.c_rally]
+        p.c_rlen = p.r_lens[p.c_rally]
+    else:
+        p.c_rally = np.empty(0, dtype=np.int32)
+        p.c_win = np.empty(0, dtype=np.int8)
+        p.c_won = np.empty(0, dtype=np.float64)
+        p.c_cap = np.empty(0, dtype=np.int32)
+        p.c_pos = np.empty(0, dtype=np.int32)
+        p.c_rlen = np.empty(0, dtype=np.int32)
+
+    p.c_is_first = p.c_pos == 0
+    p.c_is_last = p.c_pos == p.c_rlen - 1
+    p.c_is_penult = p.c_pos == p.c_rlen - 2
+
+    def _prev(arr, fill):
+        out = np.full(n_c, fill, dtype=arr.dtype)
+        if n_c > 1:
+            out[1:] = arr[:-1]
+        out[p.c_is_first] = fill
+        return out
+
+    def _next(arr, fill):
+        out = np.full(n_c, fill, dtype=arr.dtype)
+        if n_c > 1:
+            out[:-1] = arr[1:]
+        out[p.c_is_last] = fill
+        return out
+
+    p.c_prev_side = _prev(p.c_side, 0)
+    p.c_prev_kind = _prev(p.c_kind, -1)
+    p.c_prev_pow = _prev(p.c_pow, 0.0)
+    p.c_prev_flt = _prev(p.c_is_flt, False)
+    p.c_prev_cap = _prev(p.c_cap, 0)
+    p.c_next_side = _next(p.c_side, 0)
+    p.c_next_kind = _next(p.c_kind, -1)
+    p.c_next2_kind = _next(p.c_next_kind, -1)
+    p.c_next2_side = _next(p.c_next_side, 0)
+    p.c_same_prev = p.c_is_first | (p.c_side == p.c_prev_side)
+
+    if n_c:
+        change = (~p.c_is_first) & (p.c_side != p.c_prev_side)
+        cc = np.cumsum(change.astype(np.int32))
+        c_rstarts = p.r_starts[p.c_rally]
+        p.c_net_cross = cc - cc[c_rstarts]
+        ones = (p.c_side == 1).astype(np.int32)
+        cum1 = np.cumsum(ones, dtype=np.int32)
+        before1 = cum1 - ones - (cum1[c_rstarts] - ones[c_rstarts])
+        p.c_prior_same = np.where(p.c_side == 1, before1, p.c_pos - before1).astype(np.int32)
+        p.c_prior_opp = (p.c_pos - p.c_prior_same).astype(np.int32)
+        r_tot_pos = np.bincount(p.c_rally, weights=ones, minlength=n_r).astype(np.int32)
+        p.r_tot_pos = r_tot_pos
+        tot_pos_c = r_tot_pos[p.c_rally]
+        side1 = p.c_side == 1
+        p.c_pos_after = np.where(side1, tot_pos_c - before1 - 1, tot_pos_c - before1).astype(np.int32)
+        rem_after = p.c_rlen - 1 - p.c_pos
+        p.c_opp_after = np.where(side1, rem_after - p.c_pos_after, p.c_pos_after).astype(np.int32)
+    else:
+        p.c_net_cross = np.empty(0, dtype=np.int32)
+        p.c_prior_same = np.empty(0, dtype=np.int32)
+        p.c_prior_opp = np.empty(0, dtype=np.int32)
+        p.r_tot_pos = np.zeros(n_r, dtype=np.int32)
+        p.c_pos_after = np.empty(0, dtype=np.int32)
+        p.c_opp_after = np.empty(0, dtype=np.int32)
+
+    p.c_is_hum = (p.c_pid >= 0) & (p.c_pid != p.cpu_pid)
+    p.c_has_coord = (
+        np.isfinite(p.c_px) & np.isfinite(p.c_py) & np.isfinite(p.c_pz)
+        & np.isfinite(p.c_vx) & np.isfinite(p.c_vy) & np.isfinite(p.c_vz)
+    )
+    p.c_next_pz = _next(p.c_pz, np.nan)
+    p.r_has_floor = np.isfinite(p.r_fx) & np.isfinite(p.r_fz)
+    if n_c:
+        p.c_is_lib = (~p.c_is_first) & (p.c_side != p.c_prev_side) & (p.c_kind != block_id)
+        p.c_pg = _pass_grade_vec(
+            p.c_is_last, p.c_side, p.c_kind, p.c_won, p.c_next_side, p.c_next_kind,
+            p.c_next2_side, p.c_next2_kind, p.c_is_penult, kind_to_id,
+            c_next_pz=p.c_next_pz, c_z_pos_sgn=p.r_z_pos_sgn[p.c_rally],
+        )
+        r_set_fault = np.array([rn in SET_FAULT_REASONS for rn in p.r_reason_names], dtype=bool)
+        c_is_set_fault = r_set_fault[p.r_reason_id[p.c_rally]] if r_set_fault.size else np.zeros(n_c, dtype=bool)
+        p.c_sg = _setter_grade_vec(
+            p.c_is_last, p.c_is_penult, p.c_side, p.c_kind, p.c_won,
+            p.c_next_side, p.c_next_kind, kind_to_id,
+            c_is_set_fault=c_is_set_fault,
+        )
+        p.r_is_serve = np.zeros(n_r, dtype=bool)
+        serve_c = p.c_kind == serve_id
+        has = p.r_lens > 0
+        p.r_is_serve[has] = serve_c[p.r_starts[has]]
+    else:
+        p.c_is_lib = np.empty(0, dtype=bool)
+        p.c_pg = np.empty(0, dtype=np.int16)
+        p.c_sg = np.empty(0, dtype=np.int16)
+        p.r_is_serve = np.zeros(n_r, dtype=bool)
+    p.pid_hum = None
+    p.pos_pair = None
+    p.neg_pair = None
+    p.desig_sets = None
+    p.c_names = []
+    return p
+
+
+def slice_packed_rallies(
+    src: PackedRallies,
+    r_mask: np.ndarray,
+    *,
+    recent_days: float = RECENT_WINDOW_DAYS,
+) -> PackedRallies:
+    """Slice a PackedRallies object by boolean rally mask in O(n_c) without touching Python dicts."""
+    mask = np.asarray(r_mask, dtype=bool)
+    r_sel = np.flatnonzero(mask)
+    n_r = int(r_sel.size)
+    p = PackedRallies()
+    p.rallies = [src.rallies[int(i)] for i in r_sel.tolist()] if src.rallies else []
+    p.n_r = n_r
+    p.r_lens = src.r_lens[r_sel].copy()
+    p.r_ends = np.cumsum(p.r_lens, dtype=np.int32)
+    p.r_starts = p.r_ends - p.r_lens
+    n_c = int(p.r_lens.sum()) if n_r else 0
+    p.n_c = n_c
+
+    p.r_win = src.r_win[r_sel]
+    p.r_ts = src.r_ts[r_sel]
+    p.r_is_5v5 = src.r_is_5v5[r_sel]
+    p.r_is_vbr = src.r_is_vbr[r_sel]
+    p.r_block_ok = src.r_block_ok[r_sel]
+    p.r_reason_id = src.r_reason_id[r_sel]
+    p.r_reason_names = src.r_reason_names
+    cutoff = (float(p.r_ts.max()) - recent_days * 86400.0) if n_r else 0.0
+    p.r_is_rec = p.r_ts >= cutoff
+
+    if n_r:
+        old_sess = src.r_sess[r_sel]
+        u_sess = unique_sorted(old_sess)
+        p.sess_names = [src.sess_names[int(si)] for si in u_sess.tolist()]
+        s_lut = np.full(len(src.sess_names), -1, dtype=np.int32)
+        s_lut[u_sess] = np.arange(u_sess.size, dtype=np.int32)
+        p.r_sess = s_lut[old_sess]
+    else:
+        p.sess_names = []
+        p.r_sess = np.empty(0, dtype=np.int32)
+
+    p.n_m = src.n_m[r_sel]
+    p.tp_pad = src.tp_pad[r_sel]
+    p.tn_pad = src.tn_pad[r_sel]
+    p.tp_len_pad = src.tp_len_pad[r_sel]
+    p.tn_len_pad = src.tn_len_pad[r_sel]
+    p.pid_keys = src.pid_keys
+    p.key_to_pid = src.key_to_pid
+    p.cpu_pid = src.cpu_pid
+    p.n_pid = src.n_pid
+    p.pid_hum = src.pid_hum
+    p.pos_pair = None
+    p.neg_pair = None
+    p.desig_sets = None
+
+    p.kinds = src.kinds
+    p.kind_to_id = src.kind_to_id
+    p.c_names = []
+    p.r_tot_pos = src.r_tot_pos[r_sel]
+    p.r_is_serve = src.r_is_serve[r_sel]
+    p.r_z_pos_sgn = src.r_z_pos_sgn[r_sel]
+    p.r_z_flip = src.r_z_flip[r_sel]
+    p.r_hw = src.r_hw[r_sel]
+    p.r_hl = src.r_hl[r_sel]
+    p.r_fx = src.r_fx[r_sel]
+    p.r_fz = src.r_fz[r_sel]
+    p.r_has_floor = src.r_has_floor[r_sel]
+    p.r_has_snap = src.r_has_snap[r_sel] if getattr(src, "r_has_snap", None) is not None else np.zeros(n_r, dtype=bool)
+    for opt_a in ("r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move", "r_serr_tag"):
+        ov = getattr(src, opt_a, None)
+        setattr(p, opt_a, ov[r_sel] if ov is not None else None)
+    p.snapped_rallies = None
+    p.pid_names = getattr(src, "pid_names", None)
+
+    if n_c:
+        c_mask = mask[src.c_rally]
+        c_idx = np.flatnonzero(c_mask)
+        p.flat_contacts = [src.flat_contacts[int(i)] for i in c_idx.tolist()] if src.flat_contacts else []
+        p.c_rally = np.repeat(np.arange(n_r, dtype=np.int32), p.r_lens)
+        for attr in (
+            "c_pos", "c_rlen", "c_side", "c_win", "c_won", "c_kind", "c_touch", "c_cap",
+            "c_pow", "c_is_flt", "c_pid", "c_is_hum", "c_is_first", "c_is_last", "c_is_penult",
+            "c_same_prev", "c_prev_side", "c_prev_kind", "c_prev_pow", "c_prev_flt", "c_prev_cap",
+            "c_next_side", "c_next_kind", "c_next2_side", "c_next2_kind",
+            "c_net_cross", "c_prior_same", "c_prior_opp", "c_pos_after", "c_opp_after",
+            "c_is_lib", "c_pg", "c_sg",
+            "c_t", "c_px", "c_py", "c_pz", "c_vx", "c_vy", "c_vz", "c_has_coord", "c_next_pz",
+        ):
+            setattr(p, attr, getattr(src, attr)[c_idx])
+        p.c_sp_feats = src.c_sp_feats[c_idx]
+        p.c_has_sp = src.c_has_sp[c_idx]
+    else:
+        p.flat_contacts = []
+        p.c_rally = np.empty(0, dtype=np.int32)
+        for attr in (
+            "c_pos", "c_rlen", "c_side", "c_win", "c_won", "c_kind", "c_touch", "c_cap",
+            "c_pow", "c_is_flt", "c_pid", "c_is_hum", "c_is_first", "c_is_last", "c_is_penult",
+            "c_same_prev", "c_prev_side", "c_prev_kind", "c_prev_pow", "c_prev_flt", "c_prev_cap",
+            "c_next_side", "c_next_kind", "c_next2_side", "c_next2_kind",
+            "c_net_cross", "c_prior_same", "c_prior_opp", "c_pos_after", "c_opp_after",
+            "c_is_lib", "c_pg", "c_sg",
+            "c_t", "c_px", "c_py", "c_pz", "c_vx", "c_vy", "c_vz", "c_has_coord", "c_next_pz",
+        ):
+            setattr(p, attr, getattr(src, attr)[:0])
+        p.c_sp_feats = np.full((0, 8), np.nan, dtype=np.float64)
+        p.c_has_sp = np.zeros(0, dtype=bool)
     return p

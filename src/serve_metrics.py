@@ -40,9 +40,6 @@ ACE_ALPHA_RCV = 25.0
 ACE_ALPHA_MATE = 100.0
 ACE_FISHER_MIN = 0.03
 ACE_FISHER_MAX = 0.25
-ACE_LOG_TOL = 1e-3
-ACE_LOG_MAX_ITER = 80
-ACE_LOG_M_HIST = 10
 
 DT12_MIN_S = 0.05
 DT12_MAX_S = 4.0
@@ -65,108 +62,110 @@ def _sigmoid(z: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(z, -35.0, 35.0)))
 
 
-def _logistic_l2_sparse_intercept(
-    x_mat: fast_ml.SparseMat,
-    y: np.ndarray,
+def _x_mv(x_sp: fast_ml.SparseMat, c_d: np.ndarray, w: np.ndarray, n_sp: int) -> np.ndarray:
+    return x_sp.matvec(w[:n_sp]) + (c_d @ w[n_sp:] if c_d.shape[1] else 0.0)
+
+
+def _x_rmv(x_sp: fast_ml.SparseMat, c_d: np.ndarray, v: np.ndarray) -> np.ndarray:
+    if c_d.shape[1]:
+        return np.concatenate([x_sp.rmatvec(v), c_d.T @ v])
+    return x_sp.rmatvec(v)
+
+
+def _fit_ace_irls_gram(
+    x_sp: fast_ml.SparseMat,
+    c_d: np.ndarray,
+    gram: fast_ml.SparseGram,
+    y_arr: np.ndarray,
     pen: np.ndarray,
     w_init: np.ndarray | None = None,
     b_init: float | None = None,
-    tol: float = ACE_LOG_TOL,
-    max_iter: int = ACE_LOG_MAX_ITER,
-    m_hist: int = ACE_LOG_M_HIST,
+    max_steps: int = 8,
+    step_tol: float = 2e-3,
+    cg_tol: float = 1e-4,
+    g_sub: fast_ml.SparseGram | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Solve L2 sparse logistic regression with unpenalized intercept via Jacobi-LBFGS."""
-    n_rows, n_cols = x_mat.shape
-    y_arr = np.asarray(y, dtype=np.float64)
+    """Solve L2 sparse logistic regression via Fisher-Bohning IRLS reusing a SparseGram."""
+    n_rows, n_sp = x_sp.shape
+    n_cols = n_sp + c_d.shape[1]
     if n_rows == 0 or n_cols == 0:
         return np.zeros(n_cols, dtype=np.float64), ACE_LOGIT_REF
     y_mean = float(y_arr.mean())
     if y_mean <= 1e-9 or y_mean >= 1.0 - 1e-9:
         p_c = float(np.clip(y_mean, 1e-5, 1.0 - 1e-5))
         return np.zeros(n_cols, dtype=np.float64), float(np.log(p_c / (1.0 - p_c)))
-
     p_bar = float(np.clip(y_mean, 1e-5, 1.0 - 1e-5))
-    b0 = float(np.log(p_bar / (1.0 - p_bar))) if b_init is None else float(b_init)
-    var_p = p_bar * (1.0 - p_bar)
-    hdiag = np.empty(n_cols + 1, dtype=np.float64)
-    hdiag[:n_cols] = var_p * x_mat.col_sq_sums() + pen
-    hdiag[n_cols] = var_p * n_rows
-    sc = 1.0 / np.sqrt(np.maximum(hdiag, 1e-12))
-
-    u = np.zeros(n_cols + 1, dtype=np.float64)
-    if w_init is not None:
-        u[:n_cols] = w_init / sc[:n_cols]
-    u[n_cols] = b0 / sc[n_cols]
-
-    def _fg(uv: np.ndarray) -> tuple[float, np.ndarray]:
-        w = uv[:n_cols] * sc[:n_cols]
-        b = float(uv[n_cols] * sc[n_cols])
-        z = x_mat.matvec(w) + b
-        loss = float(np.sum(np.logaddexp(0.0, z) - y_arr * z)) + 0.5 * float(np.dot(pen * w, w))
-        diff = _sigmoid(z) - y_arr
-        g = np.empty(n_cols + 1, dtype=np.float64)
-        g[:n_cols] = (x_mat.rmatvec(diff) + pen * w) * sc[:n_cols]
-        g[n_cols] = float(diff.sum()) * sc[n_cols]
-        return loss, g
-
-    f, g = _fg(u)
-    s_list: list[np.ndarray] = []
-    y_list: list[np.ndarray] = []
-    rho_list: list[float] = []
-    for _ in range(max_iter):
-        if float(np.max(np.abs(g))) < tol:
-            break
-        q = g.copy()
-        alphas: list[float] = []
-        for sv, yv, rho in zip(reversed(s_list), reversed(y_list), reversed(rho_list)):
-            a = rho * float(np.dot(sv, q))
-            alphas.append(a)
-            q -= a * yv
-        if s_list:
-            sy = float(np.dot(s_list[-1], y_list[-1]))
-            yy = float(np.dot(y_list[-1], y_list[-1]))
-            r = q * (sy / yy) if yy > 0.0 else q
+    c_bar = max(0.18, 1.5 * p_bar * (1.0 - p_bar))
+    pen_scaled = pen / c_bar
+    w = np.zeros(n_cols, dtype=np.float64) if w_init is None else np.asarray(w_init, dtype=np.float64).copy()
+    b = float(np.log(p_bar / (1.0 - p_bar))) if b_init is None else float(b_init)
+    z = _x_mv(x_sp, c_d, w, n_sp) + b
+    loss = float(np.sum(np.logaddexp(0.0, z) - y_arr * z)) + 0.5 * float(np.dot(pen * w, w))
+    z_zero = np.zeros(n_cols, dtype=np.float64) if g_sub is not None else None
+    for _ in range(max_steps):
+        p = _sigmoid(z)
+        y_w = z + (y_arr - p) / c_bar
+        xty_w = _x_rmv(x_sp, c_d, y_w)
+        ys_w = float(y_w.sum())
+        if g_sub is not None:
+            w_new, b_new = fast_ml.ridge_solve_sparse_gram(
+                gram, xty_w, ys_w, pen_scaled, True, w, cg_tol, 80, g_sub, z_zero, 0.0,
+            )
         else:
-            r = q
-        for sv, yv, rho, a in zip(s_list, y_list, rho_list, reversed(alphas)):
-            r += sv * (a - rho * float(np.dot(yv, r)))
-        d = -r
-        dg = float(np.dot(d, g))
-        if dg >= 0.0:
-            d = -g
-            dg = float(np.dot(d, g))
-        step = 1.0
-        u_new = u + d
-        f_new, g_new = _fg(u_new)
-        for _ls in range(12):
-            if f_new <= f + 1e-4 * step * dg:
-                break
-            step *= 0.5
-            u_new = u + step * d
-            f_new, g_new = _fg(u_new)
-        sk = u_new - u
-        yk = g_new - g
-        sy = float(np.dot(sk, yk))
-        if sy > 1e-14:
-            if len(s_list) == m_hist:
-                s_list.pop(0); y_list.pop(0); rho_list.pop(0)
-            s_list.append(sk); y_list.append(yk); rho_list.append(1.0 / sy)
-        u, f, g = u_new, f_new, g_new
-
-    w_out = u[:n_cols] * sc[:n_cols]
-    b_out = float(u[n_cols] * sc[n_cols])
-    if not (np.all(np.isfinite(w_out)) and np.isfinite(b_out)):
-        raise ValueError("Non-finite weights in _logistic_l2_sparse_intercept")
-    return w_out, b_out
+            w_new, b_new = fast_ml.ridge_solve_sparse_gram(
+                gram, xty_w, ys_w, pen_scaled, True, w, cg_tol, 80,
+            )
+        z_new = _x_mv(x_sp, c_d, w_new, n_sp) + b_new
+        loss_new = float(np.sum(np.logaddexp(0.0, z_new) - y_arr * z_new)) + 0.5 * float(np.dot(pen * w_new, w_new))
+        if loss_new > loss + 1e-9 and c_bar < 0.25:
+            c_bar = 0.25
+            pen_scaled = pen / c_bar
+            continue
+        dw = max(float(np.max(np.abs(w_new - w))), abs(b_new - b))
+        w, b, z, loss = w_new, b_new, z_new, loss_new
+        if dw < step_tol:
+            break
+    if not (np.all(np.isfinite(w)) and np.isfinite(b)):
+        raise ValueError("Non-finite weights in _fit_ace_irls_gram")
+    return w, float(b)
 
 
-def _compute_opp_exp_z(
-    opp_cols: np.ndarray,
-    opp_vals: np.ndarray,
-    rcv_off: int,
-    mat_off: int,
-    n_rcv: int,
-) -> np.ndarray:
+def _load_srv_warm(
+    wm: dict[str, Any] | None, all_servers: list[str], all_rcvs: list[str], all_mates: list[str],
+    n_cols: int, rcv_off: int, mat_off: int, m5_col: int,
+) -> tuple[np.ndarray | None, float | None]:
+    if not isinstance(wm, dict):
+        return None, None
+    w = np.zeros(n_cols, dtype=np.float64)
+    hit = False
+    for sub_k, keys, off in (("srv", all_servers, 0), ("rcv", all_rcvs, rcv_off), ("mat", all_mates, mat_off)):
+        d = wm.get(sub_k)
+        if isinstance(d, dict):
+            for i, k in enumerate(keys):
+                if k in d:
+                    w[off + i] = float(d[k]); hit = True
+    cov = wm.get("cov")
+    if isinstance(cov, (list, tuple)) and len(cov) == n_cols - m5_col:
+        w[m5_col:] = [float(x) for x in cov]
+    return (w, (float(wm["b"]) if wm.get("b") is not None else None)) if hit else (None, None)
+
+
+def _save_srv_warm(
+    w: np.ndarray, b: float | None, all_servers: list[str], all_rcvs: list[str], all_mates: list[str],
+    rcv_off: int, mat_off: int, m5_col: int,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "srv": {k: float(w[i]) for i, k in enumerate(all_servers)},
+        "rcv": {k: float(w[rcv_off + i]) for i, k in enumerate(all_rcvs)},
+        "mat": {k: float(w[mat_off + i]) for i, k in enumerate(all_mates)},
+        "cov": [float(x) for x in w[m5_col:].tolist()],
+    }
+    if b is not None:
+        out["b"] = float(b)
+    return out
+
+
+def _compute_opp_exp_z(opp_cols: np.ndarray, opp_vals: np.ndarray, rcv_off: int, mat_off: int, n_rcv: int) -> np.ndarray:
     """Standardized mean log1p(serves_faced) of opposing receivers (pre-outcome experience prior)."""
     n_ev = int(opp_cols.shape[0])
     if n_ev == 0 or n_rcv == 0:
@@ -210,34 +209,26 @@ def _split_half_raw(
     return round(res[1], 4) if res is not None else None
 
 
-def _extract_contact_tyz(flat_cs: list[dict[str, Any]], c_idx: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract (t, py, |pz|) with NaN for missing values (never zero-fill)."""
-    n = int(c_idx.size)
-    t_arr = np.full(n, np.nan, dtype=np.float64)
-    py_arr = np.full(n, np.nan, dtype=np.float64)
-    az_arr = np.full(n, np.nan, dtype=np.float64)
-    for i in np.flatnonzero(mask).tolist():
-        c = flat_cs[int(c_idx[i])]
-        tv = c.get("t")
-        if tv is not None:
-            t_arr[i] = float(tv)
-        pv = c.get("p")
-        if isinstance(pv, (list, tuple)) and len(pv) == 3:
-            py_arr[i] = float(pv[1])
-            az_arr[i] = abs(float(pv[2]))
-    return t_arr, py_arr, az_arr
-
-
 def _extract_srv_snaps(
     rallies: list[dict[str, Any]],
     ri_arr: np.ndarray,
+    packed=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Read compact `_srv_snap = (c1_dive, c1_2dive, rcv_move_m)` with NaN for missing distance."""
+    if packed is not None and getattr(packed, "r_srv_snap_ok", None) is not None:
+        return (
+            packed.r_srv_snap_ok[ri_arr].astype(bool, copy=False),
+            packed.r_srv_dive[ri_arr].astype(bool, copy=False),
+            packed.r_srv_2dive[ri_arr].astype(bool, copy=False),
+            packed.r_srv_move[ri_arr].astype(np.float64, copy=False),
+        )
     n = int(ri_arr.size)
     has_snap = np.zeros(n, dtype=bool)
     c1_dive = np.zeros(n, dtype=bool)
     c1_2dive = np.zeros(n, dtype=bool)
     rcv_move = np.full(n, np.nan, dtype=np.float64)
+    if not rallies:
+        return has_snap, c1_dive, c1_2dive, rcv_move
     for i in range(n):
         tup = rallies[int(ri_arr[i])].get("_srv_snap")
         if tup is None:
@@ -361,8 +352,7 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
     is_5v5_arr = p.r_is_5v5[srv_r]
     has_coord_arr = p.c_has_coord[c0]
     is_flt_arr = p.c_is_flt[c0]
-    flat_cs = p.flat_contacts
-    is_vbr_arr = np.fromiter((bool(flat_cs[int(ci)].get("t") is not None) for ci in c0), dtype=bool, count=n_ev)
+    is_vbr_arr = np.isfinite(p.c_t[c0])
 
     set_mat, _ = rf._designation_matrices(p, desig_setters, desig_spikers)
     k2i = p.kind_to_id
@@ -409,9 +399,12 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
     is_nonset_t2_arr = has_t2_set_arr & (~t2_desig)
     m_c1_shk_vbr = m_alive & (c1_k != car_id) & is_vbr_arr & (c1_k == shk_id)
 
-    has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr = _extract_srv_snaps(rallies, srv_r)
-    t1, c1_py, c1_az = _extract_contact_tyz(flat_cs, c1_ci, has_c1)
-    t2, _, c2_az = _extract_contact_tyz(flat_cs, c2_ci, has_c2)
+    has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr = _extract_srv_snaps(rallies, srv_r, packed=p)
+    t1 = np.where(has_c1, p.c_t[c1_ci], np.nan)
+    c1_py = np.where(has_c1, p.c_py[c1_ci], np.nan)
+    c1_az = np.where(has_c1, np.abs(p.c_pz[c1_ci]), np.nan)
+    t2 = np.where(has_c2, p.c_t[c2_ci], np.nan)
+    c2_az = np.where(has_c2, np.abs(p.c_pz[c2_ci]), np.nan)
     dt12 = t2 - t1
     x_disr = _build_disruption_features(
         is_vbr_arr, has_coord_arr, has_snap_arr, c1_dive_arr, c1_2dive_arr, rcv_move_arr,
@@ -457,7 +450,7 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
     rcv_off = n_srv; mat_off = n_srv + n_rcv; m5_col = mat_off + n_mat
     hc_col = m5_col + 1; vbr_col = hc_col + 1; exp_col = vbr_col + 1; n_cols = exp_col + 1
 
-    width = 1 + 2 * max_m + 4
+    width = 1 + 2 * max_m
     cols_mat = np.full((n_ev, width), -1, dtype=np.int32)
     vals_mat = np.zeros((n_ev, width), dtype=np.float64)
     sk_arr = s_lut[c0_pid]
@@ -472,25 +465,28 @@ def _extract_serves_packed(p, sess_fold, desig_setters, desig_spikers, n_folds: 
         mat_cols[mat_v] = mat_off + m_lut[own_pad[mat_v]]
         mat_vals[mat_v] = np.broadcast_to((1.0 / mat_cnt)[:, None], mat_v.shape)[mat_v]
     opp_exp_z = _compute_opp_exp_z(opp_cols, opp_vals, rcv_off, mat_off, n_rcv)
-    cols_mat[is_5v5_arr, -4] = m5_col; vals_mat[is_5v5_arr, -4] = 1.0
-    cols_mat[has_coord_arr, -3] = hc_col; vals_mat[has_coord_arr, -3] = 1.0
-    cols_mat[is_vbr_arr, -2] = vbr_col; vals_mat[is_vbr_arr, -2] = 1.0
-    cols_mat[:, -1] = exp_col; vals_mat[:, -1] = opp_exp_z
+    c_dense = np.column_stack([
+        is_5v5_arr.astype(np.float64),
+        has_coord_arr.astype(np.float64),
+        is_vbr_arr.astype(np.float64),
+        opp_exp_z,
+    ])
     valid_m = cols_mat >= 0
     rows_arr = np.repeat(np.arange(n_ev, dtype=np.int32), valid_m.sum(axis=1))
-    x_full = fast_ml.SparseMat(n_ev, n_cols, rows_arr, cols_mat[valid_m], vals_mat[valid_m])
+    x_sp = fast_ml.SparseMat(n_ev, m5_col, rows_arr, cols_mat[valid_m], vals_mat[valid_m])
     return (
         n_ev, srv_r.astype(np.int32), r_sess.astype(np.int32), folds, is_vbr_arr, has_coord_arr, has_snap_arr, y_won,
         m_alive, x_disr, is_clean_att_arr,
-        all_servers, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, exp_col, n_cols,
-        sk_arr, x_full, opp_cols, opp_vals, opp_exp_z,
+        all_servers, all_rcvs, all_mates, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, exp_col, n_cols,
+        sk_arr, x_sp, c_dense, opp_cols, opp_vals, opp_exp_z,
         is_flt_arr, is_rec_arr, has_c1, is_ace_arr, is_err_arr,
         is_set_rcv_arr, has_t2_set_arr, is_nonset_t2_arr,
     )
 
 
 def _fit_disruption_oof(
-    x_full: fast_ml.SparseMat,
+    x_sp: fast_ml.SparseMat,
+    c_dense: np.ndarray,
     x_disr: np.ndarray,
     y_won: np.ndarray,
     m_alive: np.ndarray,
@@ -504,23 +500,28 @@ def _fit_disruption_oof(
     opp_exp_z: np.ndarray,
     pen: np.ndarray,
     n_workers: int,
-) -> np.ndarray:
-    """Fit 5-fold session-grouped OOF c1+c2+spatial disruption oracle controlling for opp_sos."""
+) -> tuple[np.ndarray, fast_ml.SparseGram | None, dict[int, fast_ml.SparseGram]]:
+    """Fit 5-fold session-grouped OOF c1+c2+spatial disruption oracle and return shared SparseGrams."""
     n_ev = int(y_won.size)
+    n_cols = x_sp.shape[1] + c_dense.shape[1]
     v_dis = np.full(n_ev, float(y_won[m_alive].mean()) if m_alive.any() else 0.5, dtype=np.float64)
     opp_valid = (opp_cols >= rcv_off) & (opp_cols < mat_off)
     opp_idx_cl = np.where(opp_valid, opp_cols - rcv_off, 0)
     fold_va = {f: np.flatnonzero(folds == f) for f in range(n_folds) if (folds == f).any()}
     if not fold_va:
-        return v_dis
+        return v_dis, None, {}
 
     with ThreadPoolExecutor(max_workers=n_workers) as ex:
-        gfuts = {f: ex.submit(fast_ml.build_sparse_gram, x_full.subset_rows(va), y_won[va]) for f, va in fold_va.items()}
+        gfuts = {
+            f: ex.submit(fast_ml.build_sparse_gram, x_sp.subset_rows(va), y_won[va], dense_cols=c_dense[va])
+            for f, va in fold_va.items()
+        }
         gstats = {f: fut.result() for f, fut in gfuts.items()}
         f_keys = sorted(gstats)
         g_full_y = fast_ml.merge_sparse_grams([gstats[f][0] for f in f_keys])
-        xty_full_y = sum((gstats[f][1] for f in f_keys), np.zeros(x_full.shape[1], dtype=np.float64))
+        xty_full_y = sum((gstats[f][1] for f in f_keys), np.zeros(n_cols, dtype=np.float64))
         ysum_full_y = float(sum(gstats[f][2] for f in f_keys))
+        w_full_y, _ = fast_ml.ridge_solve_sparse_gram(g_full_y, xty_full_y, ysum_full_y, pen, True, None, 1e-5, 120)
         wfuts = {}
         for f, va in fold_va.items():
             if va.size >= n_ev:
@@ -528,7 +529,7 @@ def _fit_disruption_oof(
             gvf, xvf, yvf = gstats[f]
             wfuts[f] = ex.submit(
                 fast_ml.ridge_solve_sparse_gram, g_full_y, xty_full_y, ysum_full_y,
-                pen, True, None, 1e-7, 150, gvf, xvf, yvf,
+                pen, True, w_full_y, 1e-5, 100, gvf, xvf, yvf,
             )
         w_by_fold = {f: fut.result()[0] for f, fut in wfuts.items()}
 
@@ -556,7 +557,7 @@ def _fit_disruption_oof(
         b[-1] = 0.0
         b[0] += float(y_tr.mean()) - float((x_tr @ b).mean())
         v_dis[va_m] = np.clip(b[0] + x_disr[va_m] @ b[1:-1], 0.0, 1.0)
-    return v_dis
+    return v_dis, g_full_y, {f: gstats[f][0] for f in f_keys}
 
 
 def compute_serve_metrics(
@@ -569,9 +570,14 @@ def compute_serve_metrics(
     p_names: dict[str, str],
     packed=None,
     trends_out: dict[str, list[int | float]] | None = None,
+    diagnostics: bool = True,
+    cached_diag: dict[str, Any] | None = None,
+    warm_weights: dict[str, Any] | None = None,
+    weights_out: dict[str, Any] | None = None,
+    full_oof_diag: bool = False,
 ) -> tuple[list[list[Any]], dict[str, Any]]:
     """Compute equalized serve pressure (SP-Eff, SP-RAPM, Disr-RAPM, AceErr-RAPM)."""
-    if not rallies:
+    if not rallies and (packed is None or packed.n_r == 0):
         return [], {}
 
     n_folds = rm.N_FOLDS
@@ -584,8 +590,8 @@ def compute_serve_metrics(
     (
         n_ev, ri_arr, sess_i_arr, folds, is_vbr_arr, has_coord_arr, has_snap_arr, y_won,
         m_alive, x_disr, is_clean_att_arr,
-        all_servers, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, exp_col, n_cols,
-        sk_arr, x_full, opp_cols, opp_vals, opp_exp_z,
+        all_servers, all_rcvs, all_mates, n_srv, n_rcv, n_mat, rcv_off, mat_off, m5_col, exp_col, n_cols,
+        sk_arr, x_sp, c_dense, opp_cols, opp_vals, opp_exp_z,
         is_flt_arr, is_rec_arr, has_rcv_arr, is_ace_arr, is_err_arr,
         is_set_rcv_arr, has_t2_set_arr, is_nonset_t2_arr,
     ) = ext
@@ -601,10 +607,12 @@ def compute_serve_metrics(
     n_workers = max(1, min(4, os.cpu_count() or 4))
 
     # 1. Independent c1+c2+spatial+snapshot disruption oracle (FWL opp_sos controlled, OOF).
-    v_dis = _fit_disruption_oof(
-        x_full, x_disr, y_won, m_alive, folds, n_folds,
+    v_dis, g_all_full, fold_grams = _fit_disruption_oof(
+        x_sp, c_dense, x_disr, y_won, m_alive, folds, n_folds,
         opp_cols, opp_vals, rcv_off, mat_off, exp_col, opp_exp_z, pen, n_workers,
     )
+    if g_all_full is None:
+        g_all_full, _, _ = fast_ml.build_sparse_gram(x_sp, y_won, dense_cols=c_dense)
     d_res = np.zeros(n_ev, dtype=np.float64)
     _cohort_center_inplace(d_res, v_dis, m_alive, is_vbr_arr, has_coord_arr, has_snap_arr)
 
@@ -634,45 +642,29 @@ def compute_serve_metrics(
         (np.bincount(sk_arr[even_sess & m_alive], minlength=n_srv) >= 15)
         & (np.bincount(sk_arr[(~even_sess) & m_alive], minlength=n_srv) >= 15)
     )
-    fold_va_idx: dict[int, np.ndarray] = {}
-    err_gram_jobs: dict[str, np.ndarray] = {}
-    dis_gram_jobs: dict[str, np.ndarray] = {}
-    for f in range(n_folds):
-        va_i = np.flatnonzero(folds == f)
-        if va_i.size:
-            err_gram_jobs[f"f{f}"] = va_i
-            va_a = va_i[m_alive[va_i]]
-            if va_a.size:
-                dis_gram_jobs[f"f{f}"] = va_a
-            if va_i.size < n_ev:
-                fold_va_idx[f] = va_i
-    if ks_r.size >= 5:
-        err_gram_jobs["re"] = np.flatnonzero(even_ral)
-        dis_gram_jobs["re"] = np.flatnonzero(even_ral & m_alive)
-    if ks_s.size >= 5:
-        err_gram_jobs["se"] = np.flatnonzero(even_sess)
-    if ks_s.size >= 5 or ks_ds.size >= 5:
-        dis_gram_jobs["se"] = np.flatnonzero(even_sess & m_alive)
+    srv_diag_cache = cached_diag.get("srv_diag") if isinstance(cached_diag, dict) else None
+    run_sess_sh = diagnostics or not isinstance(srv_diag_cache, dict)
+    run_full_oof = bool(diagnostics and full_oof_diag)
 
-    # 2. Pre-server lobby ace rate for Fisher-equalized server penalties (removes high-Elo shrinkage bias).
+    # 2. Pre-server lobby ace rate for Fisher-equalized server penalties (1-step ridge reusing g_all_full).
     y_ace_f = is_ace_arr.astype(np.float64)
     p_ace_bar = float(np.clip(y_ace_f.mean(), 1e-5, 1.0 - 1e-5)) if n_ev else ACE_REF_RATE
     fisher_bar = p_ace_bar * (1.0 - p_ace_bar)
-    keep_ns = x_full.cols >= rcv_off
-    if keep_ns.any() and n_cols > n_srv:
-        x_ns = fast_ml.SparseMat(
-            n_ev, n_cols - n_srv, x_full.rows[keep_ns], x_full.cols[keep_ns] - n_srv, x_full.vals[keep_ns],
+    if n_cols > n_srv:
+        pen_ns = pen_ace_base.copy()
+        pen_ns[:n_srv] = 1e9
+        xty_ace_all = _x_rmv(x_sp, c_dense, y_ace_f)
+        w_ns_lin, b_ns_lin = fast_ml.ridge_solve_sparse_gram(
+            g_all_full, xty_ace_all, float(y_ace_f.sum()), pen_ns, True, None, 1e-5, 80,
         )
-        w_ns, b_ns = _logistic_l2_sparse_intercept(x_ns, y_ace_f, pen_ace_base[rcv_off:] * fisher_bar)
-        p_lobby = _sigmoid(x_ns.matvec(w_ns) + b_ns)
+        p_lobby = np.clip(_x_mv(x_sp, c_dense, w_ns_lin, m5_col) + b_ns_lin, 0.02, 0.50)
         ev_fisher = np.clip(p_lobby * (1.0 - p_lobby), ACE_FISHER_MIN, ACE_FISHER_MAX)
     else:
         ev_fisher = np.full(n_ev, fisher_bar, dtype=np.float64)
 
     def _ace_pen_for(mask: np.ndarray | None = None) -> np.ndarray:
         if mask is None:
-            p_b = p_ace_bar
-            cm = cnt_all
+            p_b = p_ace_bar; cm = cnt_all
             sf = np.bincount(sk_arr, weights=ev_fisher, minlength=n_srv) / np.maximum(1, cm)
         else:
             p_b = float(np.clip(y_ace_f[mask].mean(), 1e-5, 1.0 - 1e-5)) if mask.any() else p_ace_bar
@@ -683,74 +675,129 @@ def compute_serve_metrics(
         pl[:n_srv] = RAPM_ALPHA_SRV * np.where(cm > 0, sf, fs)
         return pl
 
-    # Full logistic Ace RAPM first so split-half and OOF folds warm-start cleanly.
-    w_ace_full, b_ace_full = _logistic_l2_sparse_intercept(x_full, y_ace_f, _ace_pen_for(None))
+    # Warm-start vectors from previous build when available.
+    wm_ace, bm_ace = _load_srv_warm((warm_weights or {}).get("srv_ace"), all_servers, all_rcvs, all_mates, n_cols, rcv_off, mat_off, m5_col)
+    wm_err, _ = _load_srv_warm((warm_weights or {}).get("srv_err"), all_servers, all_rcvs, all_mates, n_cols, rcv_off, mat_off, m5_col)
+    wm_dis, _ = _load_srv_warm((warm_weights or {}).get("srv_dis"), all_servers, all_rcvs, all_mates, n_cols, rcv_off, mat_off, m5_col)
 
-    def _build_g(idx: np.ndarray, target: np.ndarray):
-        return fast_ml.build_sparse_gram(x_full.subset_rows(idx), target[idx])
+    xty_err_full = _x_rmv(x_sp, c_dense, err_res)
+    ys_err_full = float(err_res.sum())
+    alive_idx = np.flatnonzero(m_alive)
+    has_dis = bool(alive_idx.size > 0)
 
-    def _fit_ace_mask(mask: np.ndarray):
-        idx = np.flatnonzero(mask)
-        return _logistic_l2_sparse_intercept(x_full.subset_rows(idx), y_ace_f[idx], _ace_pen_for(mask), w_ace_full, b_ace_full)
+    def _build_g_idx(idx: np.ndarray, target: np.ndarray):
+        return fast_ml.build_sparse_gram(x_sp.subset_rows(idx), target[idx], dense_cols=c_dense[idx])
 
     with ThreadPoolExecutor(max_workers=n_workers) as ex:
-        ace_futs: dict[str, Any] = {}
-        if ks_r.size >= 5:
-            ace_futs["re"] = ex.submit(_fit_ace_mask, even_ral)
-            ace_futs["ro"] = ex.submit(_fit_ace_mask, ~even_ral)
-        if ks_s.size >= 5:
-            ace_futs["se"] = ex.submit(_fit_ace_mask, even_sess)
-            ace_futs["so"] = ex.submit(_fit_ace_mask, ~even_sess)
-        for f in fold_va_idx:
-            ace_futs[f"f{f}"] = ex.submit(_fit_ace_mask, folds != f)
+        # Full Ace IRLS + Full Err Ridge + Alive Disr Gram (in parallel chunks if no OOF)
+        f_ace_full = ex.submit(
+            _fit_ace_irls_gram, x_sp, c_dense, g_all_full, y_ace_f, _ace_pen_for(None),
+            wm_ace, bm_ace, 6 if wm_ace is not None else 12, 5e-4, 1e-4,
+        )
+        f_err_full = ex.submit(
+            fast_ml.ridge_solve_sparse_gram, g_all_full, xty_err_full, ys_err_full, pen, True, wm_err, 1e-6, 150,
+        )
+        dg_futs: dict[str, Any] = {}
+        eg_futs: dict[str, Any] = {}
+        if has_dis:
+            if run_full_oof:
+                for f in range(n_folds):
+                    va_a = np.flatnonzero((folds == f) & m_alive)
+                    if va_a.size:
+                        dg_futs[f"f{f}"] = ex.submit(_build_g_idx, va_a, d_res)
+            else:
+                chunks = np.array_split(alive_idx, min(n_workers, max(1, alive_idx.size // 4000)))
+                for ci, ch in enumerate(chunks):
+                    if ch.size:
+                        dg_futs[f"c{ci}"] = ex.submit(_build_g_idx, ch, d_res)
+        if run_sess_sh and ks_s.size >= 5:
+            eg_futs["se"] = ex.submit(_build_g_idx, np.flatnonzero(even_sess), err_res)
+        if run_sess_sh and (ks_s.size >= 5 or ks_ds.size >= 5) and has_dis:
+            dg_futs["se"] = ex.submit(_build_g_idx, np.flatnonzero(even_sess & m_alive), d_res)
+        if run_full_oof and ks_r.size >= 5:
+            eg_futs["re"] = ex.submit(_build_g_idx, np.flatnonzero(even_ral), err_res)
+            if has_dis:
+                dg_futs["re"] = ex.submit(_build_g_idx, np.flatnonzero(even_ral & m_alive), d_res)
 
-        eg_futs = {k: ex.submit(_build_g, idx, err_res) for k, idx in err_gram_jobs.items()}
-        dg_futs = {k: ex.submit(_build_g, idx, d_res) for k, idx in dis_gram_jobs.items()}
-
-        ace_sol = {k: fut.result() for k, fut in ace_futs.items()}
+        w_ace_full, b_ace_full = f_ace_full.result()
+        w_err_full = f_err_full.result()[0]
         eg_stats = {k: fut.result() for k, fut in eg_futs.items()}
         dg_stats = {k: fut.result() for k, fut in dg_futs.items()}
 
-        ef_keys = [f"f{f}" for f in range(n_folds) if f"f{f}" in eg_stats]
-        g_err_full = fast_ml.merge_sparse_grams([eg_stats[k][0] for k in ef_keys])
-        xty_err_full = sum((eg_stats[k][1] for k in ef_keys), np.zeros(n_cols, dtype=np.float64))
-        ys_err_full = float(sum(eg_stats[k][2] for k in ef_keys))
-
-        df_keys = [f"f{f}" for f in range(n_folds) if f"f{f}" in dg_stats]
-        has_dis = bool(df_keys)
         if has_dis:
-            g_dis_full = fast_ml.merge_sparse_grams([dg_stats[k][0] for k in df_keys])
-            xty_dis_full = sum((dg_stats[k][1] for k in df_keys), np.zeros(n_cols, dtype=np.float64))
-            ys_dis_full = float(sum(dg_stats[k][2] for k in df_keys))
+            d_base_keys = [k for k in sorted(dg_stats) if k.startswith(("f", "c"))]
+            g_dis_full = fast_ml.merge_sparse_grams([dg_stats[k][0] for k in d_base_keys])
+            xty_dis_full = sum((dg_stats[k][1] for k in d_base_keys), np.zeros(n_cols, dtype=np.float64))
+            ys_dis_full = float(sum(dg_stats[k][2] for k in d_base_keys))
+            w_dis_full = fast_ml.ridge_solve_sparse_gram(
+                g_dis_full, xty_dis_full, ys_dis_full, pen, True, wm_dis, 1e-6, 150,
+            )[0]
+        else:
+            g_dis_full = xty_dis_full = None
+            ys_dis_full = 0.0
+            w_dis_full = np.zeros(n_cols, dtype=np.float64)
 
-        sfuts: dict[str, Any] = {
-            "e_full": ex.submit(fast_ml.ridge_solve_sparse_gram, g_err_full, xty_err_full, ys_err_full, pen, True, None, 1e-8, 250),
-        }
-        if has_dis:
-            sfuts["d_full"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, None, 1e-8, 250)
-        if ks_r.size >= 5:
-            gre, xre, yre = eg_stats["re"]
-            sfuts["e_re"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gre, xre, yre, pen, True, None, 1e-8, 250)
-            sfuts["e_ro"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_err_full, xty_err_full, ys_err_full, pen, True, None, 1e-8, 250, gre, xre, yre)
-            if has_dis and "re" in dg_stats:
-                gdre, xdre, ydre = dg_stats["re"]
-                sfuts["d_re"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gdre, xdre, ydre, pen, True, None, 1e-8, 250)
-                sfuts["d_ro"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, None, 1e-8, 250, gdre, xdre, ydre)
-        if ks_s.size >= 5:
+        ace_futs: dict[str, Any] = {}
+        sfuts: dict[str, Any] = {}
+        if run_sess_sh and ks_s.size >= 5 and "se" in eg_stats:
             gse, xse, yse = eg_stats["se"]
-            sfuts["e_se"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gse, xse, yse, pen, True, None, 1e-8, 250)
-            sfuts["e_so"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_err_full, xty_err_full, ys_err_full, pen, True, None, 1e-8, 250, gse, xse, yse)
-        if (ks_s.size >= 5 or ks_ds.size >= 5) and has_dis and "se" in dg_stats:
+            se_idx = np.flatnonzero(even_sess); so_idx = np.flatnonzero(~even_sess)
+            ace_futs["se"] = ex.submit(
+                _fit_ace_irls_gram, x_sp.subset_rows(se_idx), c_dense[se_idx], gse, y_ace_f[se_idx],
+                _ace_pen_for(even_sess), w_ace_full, b_ace_full, 4, 3e-3, 3e-4,
+            )
+            ace_futs["so"] = ex.submit(
+                _fit_ace_irls_gram, x_sp.subset_rows(so_idx), c_dense[so_idx], g_all_full, y_ace_f[so_idx],
+                _ace_pen_for(~even_sess), w_ace_full, b_ace_full, 4, 3e-3, 3e-4, gse,
+            )
+            sfuts["e_se"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gse, xse, yse, pen, True, w_err_full, 1e-4, 80)
+            sfuts["e_so"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_all_full, xty_err_full, ys_err_full, pen, True, w_err_full, 1e-4, 80, gse, xse, yse)
+        if run_sess_sh and (ks_s.size >= 5 or ks_ds.size >= 5) and has_dis and "se" in dg_stats:
             gdse, xdse, ydse = dg_stats["se"]
-            sfuts["d_se"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gdse, xdse, ydse, pen, True, None, 1e-8, 250)
-            sfuts["d_so"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, None, 1e-8, 250, gdse, xdse, ydse)
-        for f in fold_va_idx:
-            gve, xve, yve = eg_stats[f"f{f}"]
-            sfuts[f"e_f{f}"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_err_full, xty_err_full, ys_err_full, pen, True, None, 1e-8, 250, gve, xve, yve)
-            if has_dis and f"f{f}" in dg_stats:
-                gvd, xvd, yvd = dg_stats[f"f{f}"]
-                sfuts[f"d_f{f}"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, None, 1e-8, 250, gvd, xvd, yvd)
+            sfuts["d_se"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gdse, xdse, ydse, pen, True, w_dis_full, 1e-4, 80)
+            sfuts["d_so"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, w_dis_full, 1e-4, 80, gdse, xdse, ydse)
+        fold_va_idx: dict[int, np.ndarray] = {}
+        if run_full_oof:
+            if ks_r.size >= 5 and "re" in eg_stats:
+                gre, xre, yre = eg_stats["re"]
+                re_idx = np.flatnonzero(even_ral); ro_idx = np.flatnonzero(~even_ral)
+                ace_futs["re"] = ex.submit(
+                    _fit_ace_irls_gram, x_sp.subset_rows(re_idx), c_dense[re_idx], gre, y_ace_f[re_idx],
+                    _ace_pen_for(even_ral), w_ace_full, b_ace_full, 4, 3e-3, 3e-4,
+                )
+                ace_futs["ro"] = ex.submit(
+                    _fit_ace_irls_gram, x_sp.subset_rows(ro_idx), c_dense[ro_idx], g_all_full, y_ace_f[ro_idx],
+                    _ace_pen_for(~even_ral), w_ace_full, b_ace_full, 4, 3e-3, 3e-4, gre,
+                )
+                sfuts["e_re"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gre, xre, yre, pen, True, w_err_full, 1e-4, 80)
+                sfuts["e_ro"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_all_full, xty_err_full, ys_err_full, pen, True, w_err_full, 1e-4, 80, gre, xre, yre)
+                if has_dis and "re" in dg_stats:
+                    gdre, xdre, ydre = dg_stats["re"]
+                    sfuts["d_re"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gdre, xdre, ydre, pen, True, w_dis_full, 1e-4, 80)
+                    sfuts["d_ro"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, w_dis_full, 1e-4, 80, gdre, xdre, ydre)
+            for f in range(n_folds):
+                va_i = np.flatnonzero(folds == f)
+                if va_i.size and va_i.size < n_ev and f in fold_grams:
+                    fold_va_idx[f] = va_i
+                    tr_i = np.flatnonzero(folds != f)
+                    gvf = fold_grams[f]
+                    xve = _x_rmv(x_sp.subset_rows(va_i), c_dense[va_i], err_res[va_i])
+                    yve = float(err_res[va_i].sum())
+                    ace_futs[f"f{f}"] = ex.submit(
+                        _fit_ace_irls_gram, x_sp.subset_rows(tr_i), c_dense[tr_i], g_all_full, y_ace_f[tr_i],
+                        _ace_pen_for(folds != f), w_ace_full, b_ace_full, 4, 3e-3, 3e-4, gvf,
+                    )
+                    sfuts[f"e_f{f}"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_all_full, xty_err_full, ys_err_full, pen, True, w_err_full, 1e-4, 80, gvf, xve, yve)
+                    if has_dis and f"f{f}" in dg_stats:
+                        gvd, xvd, yvd = dg_stats[f"f{f}"]
+                        sfuts[f"d_f{f}"] = ex.submit(fast_ml.ridge_solve_sparse_gram, g_dis_full, xty_dis_full, ys_dis_full, pen, True, w_dis_full, 1e-4, 80, gvd, xvd, yvd)
+        ace_sol = {k: fut.result() for k, fut in ace_futs.items()}
         solved = {tk: fut.result() for tk, fut in sfuts.items()}
+
+    if weights_out is not None:
+        weights_out["srv_ace"] = _save_srv_warm(w_ace_full, b_ace_full, all_servers, all_rcvs, all_mates, rcv_off, mat_off, m5_col)
+        weights_out["srv_err"] = _save_srv_warm(w_err_full, None, all_servers, all_rcvs, all_mates, rcv_off, mat_off, m5_col)
+        weights_out["srv_dis"] = _save_srv_warm(w_dis_full, None, all_servers, all_rcvs, all_mates, rcv_off, mat_off, m5_col)
 
     def _center_srv(w_vec: np.ndarray, weights: np.ndarray) -> np.ndarray:
         s = w_vec[:n_srv]
@@ -762,14 +809,13 @@ def compute_serve_metrics(
         dp_ace -= float(np.dot(cnt_all, dp_ace) / max(1, int(cnt_all.sum())))
         return ((1.0 - mu_y) * dp_ace + _center_srv(w_err, cnt_all)) * 100.0
 
-    w_err_full = solved["e_full"][0]
-    w_dis_full = solved["d_full"][0] if "d_full" in solved else np.zeros(n_cols, dtype=np.float64)
     ae_rapm_100 = _ace_err_100(w_ace_full, w_err_full)
     disr_rapm_100 = _center_srv(w_dis_full, cnt_alive) * 100.0 if has_dis else np.zeros(n_srv, dtype=np.float64)
     srv_rapm_100 = ae_rapm_100 + DISR_WEIGHT * disr_rapm_100
 
-    rapm_ral_sb = None
-    if ks_r.size >= 5:
+    cd = srv_diag_cache if isinstance(srv_diag_cache, dict) else {}
+    rapm_ral_sb = cd.get("srv_rapm_sb")
+    if run_full_oof and ks_r.size >= 5 and "re" in ace_sol:
         re_s = _ace_err_100(ace_sol["re"][0], solved["e_re"][0]) + (
             DISR_WEIGHT * _center_srv(solved["d_re"][0], cnt_alive) * 100.0 if "d_re" in solved else 0.0
         )
@@ -778,8 +824,8 @@ def compute_serve_metrics(
         )
         res_r = _sb_corr(re_s[ks_r], ro_s[ks_r])
         rapm_ral_sb = round(res_r[1], 4) if res_r is not None else None
-    rapm_sess_sb = None
-    if ks_s.size >= 5:
+    rapm_sess_sb = cd.get("srv_rapm_sess_sb") if not run_sess_sh else None
+    if run_sess_sh and ks_s.size >= 5 and "se" in ace_sol:
         se_s = _ace_err_100(ace_sol["se"][0], solved["e_se"][0]) + (
             DISR_WEIGHT * _center_srv(solved["d_se"][0], cnt_alive) * 100.0 if "d_se" in solved else 0.0
         )
@@ -788,44 +834,53 @@ def compute_serve_metrics(
         )
         res_s = _sb_corr(se_s[ks_s], so_s[ks_s])
         rapm_sess_sb = round(res_s[1], 4) if res_s is not None else None
-    disr_sess_sb = None
-    if ks_ds.size >= 5 and "d_se" in solved:
+    disr_sess_sb = cd.get("disr_rapm_sess_sb") if not run_sess_sh else None
+    if run_sess_sh and ks_ds.size >= 5 and "d_se" in solved:
         res_ds = _sb_corr(solved["d_se"][0][ks_ds], solved["d_so"][0][ks_ds])
         disr_sess_sb = round(res_ds[1], 4) if res_ds is not None else None
 
-    oof_srv = np.zeros(n_ev, dtype=np.float64)
-    oof_ace_res = np.zeros(n_ev, dtype=np.float64)
-    oof_err_res = np.zeros(n_ev, dtype=np.float64)
-    oof_dis_res = np.zeros(n_ev, dtype=np.float64)
-    c2d, v2d = x_full.col2d, x_full.val2d
-    w_pad = np.empty(n_cols + 1, dtype=np.float64); w_pad[n_cols] = 0.0
-    for f, va_idx in fold_va_idx.items():
-        w_af, b_af = ace_sol[f"f{f}"]
-        w_ef, b_ef = solved[f"e_f{f}"]
-        if f"d_f{f}" in solved:
-            w_df, b_df = solved[f"d_f{f}"]
-            dis_f_100 = _center_srv(w_df, cnt_alive) * 100.0
-        else:
-            w_df, b_df = np.zeros(n_cols, dtype=np.float64), 0.0
-            dis_f_100 = np.zeros(n_srv, dtype=np.float64)
-        srv_f = _ace_err_100(w_af, w_ef) + DISR_WEIGHT * dis_f_100
-        oof_srv[va_idx] = srv_f[sk_arr[va_idx]]
-        w_pad[:n_cols] = w_af
-        oof_ace_res[va_idx] = (1.0 - mu_y) * (y_ace_f[va_idx] - _sigmoid(np.einsum("ij,ij->i", w_pad[c2d[va_idx]], v2d[va_idx]) + b_af))
-        w_pad[:n_cols] = w_ef
-        oof_err_res[va_idx] = err_res[va_idx] - (np.einsum("ij,ij->i", w_pad[c2d[va_idx]], v2d[va_idx]) + b_ef)
-        va_a = va_idx[m_alive[va_idx]]
-        if va_a.size and f"d_f{f}" in solved:
-            w_pad[:n_cols] = w_df
-            oof_dis_res[va_a] = d_res[va_a] - (np.einsum("ij,ij->i", w_pad[c2d[va_a]], v2d[va_a]) + b_df)
-    oof_resid = oof_ace_res + oof_err_res + DISR_WEIGHT * oof_dis_res
-    oof_res_c = round(100.0 * float(oof_resid[has_coord_arr].mean()), 3) if has_coord_arr.any() else 0.0
-    oof_res_nc = round(100.0 * float(oof_resid[~has_coord_arr].mean()), 3) if (~has_coord_arr).any() else 0.0
-    m_snap_a = m_alive & has_snap_arr
-    m_nosnap_a = m_alive & (~has_snap_arr)
-    oof_res_snap = round(100.0 * float(oof_dis_res[m_snap_a].mean()), 3) if m_snap_a.any() else 0.0
-    oof_res_nosnap = round(100.0 * float(oof_dis_res[m_nosnap_a].mean()), 3) if m_nosnap_a.any() else 0.0
-    oof_r_won = round(float(np.corrcoef(oof_srv, y_won)[0, 1]), 4) if float(np.std(oof_srv)) > 1e-12 else 0.0
+    oof_r_won = cd.get("srv_oof_r_won", 0.0)
+    oof_res_c = cd.get("srv_oof_res_coord", 0.0)
+    oof_res_nc = cd.get("srv_oof_res_nocoord", 0.0)
+    oof_res_snap = cd.get("srv_oof_res_snap", 0.0)
+    oof_res_nosnap = cd.get("srv_oof_res_nosnap", 0.0)
+    if run_full_oof and fold_va_idx:
+        oof_srv = np.zeros(n_ev, dtype=np.float64)
+        oof_ace_res = np.zeros(n_ev, dtype=np.float64)
+        oof_err_res = np.zeros(n_ev, dtype=np.float64)
+        oof_dis_res = np.zeros(n_ev, dtype=np.float64)
+        c2d, v2d = x_sp.col2d, x_sp.val2d
+        w_pad = np.empty(m5_col + 1, dtype=np.float64); w_pad[m5_col] = 0.0
+        for f, va_idx in fold_va_idx.items():
+            w_af, b_af = ace_sol[f"f{f}"]
+            w_ef, b_ef = solved[f"e_f{f}"]
+            if f"d_f{f}" in solved:
+                w_df, b_df = solved[f"d_f{f}"]
+                dis_f_100 = _center_srv(w_df, cnt_alive) * 100.0
+            else:
+                w_df, b_df = np.zeros(n_cols, dtype=np.float64), 0.0
+                dis_f_100 = np.zeros(n_srv, dtype=np.float64)
+            srv_f = _ace_err_100(w_af, w_ef) + DISR_WEIGHT * dis_f_100
+            oof_srv[va_idx] = srv_f[sk_arr[va_idx]]
+            w_pad[:m5_col] = w_af[:m5_col]
+            z_af = np.einsum("ij,ij->i", w_pad[c2d[va_idx]], v2d[va_idx]) + c_dense[va_idx] @ w_af[m5_col:] + b_af
+            oof_ace_res[va_idx] = (1.0 - mu_y) * (y_ace_f[va_idx] - _sigmoid(z_af))
+            w_pad[:m5_col] = w_ef[:m5_col]
+            z_ef = np.einsum("ij,ij->i", w_pad[c2d[va_idx]], v2d[va_idx]) + c_dense[va_idx] @ w_ef[m5_col:] + b_ef
+            oof_err_res[va_idx] = err_res[va_idx] - z_ef
+            va_a = va_idx[m_alive[va_idx]]
+            if va_a.size and f"d_f{f}" in solved:
+                w_pad[:m5_col] = w_df[:m5_col]
+                z_df = np.einsum("ij,ij->i", w_pad[c2d[va_a]], v2d[va_a]) + c_dense[va_a] @ w_df[m5_col:] + b_df
+                oof_dis_res[va_a] = d_res[va_a] - z_df
+        oof_resid = oof_ace_res + oof_err_res + DISR_WEIGHT * oof_dis_res
+        oof_res_c = round(100.0 * float(oof_resid[has_coord_arr].mean()), 3) if has_coord_arr.any() else 0.0
+        oof_res_nc = round(100.0 * float(oof_resid[~has_coord_arr].mean()), 3) if (~has_coord_arr).any() else 0.0
+        m_snap_a = m_alive & has_snap_arr
+        m_nosnap_a = m_alive & (~has_snap_arr)
+        oof_res_snap = round(100.0 * float(oof_dis_res[m_snap_a].mean()), 3) if m_snap_a.any() else 0.0
+        oof_res_nosnap = round(100.0 * float(oof_dis_res[m_nosnap_a].mean()), 3) if m_nosnap_a.any() else 0.0
+        oof_r_won = round(float(np.corrcoef(oof_srv, y_won)[0, 1]), 4) if float(np.std(oof_srv)) > 1e-12 else 0.0
 
     # Receiving-team strength faced (SP-RAPM scale, positive = tougher receivers).
     ace_slope = (1.0 - mu_y) * ACE_REF_RATE * (1.0 - ACE_REF_RATE)

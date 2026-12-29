@@ -64,6 +64,20 @@ def _kind_mask(kind_to_id: dict[str, int], n_k: int, names) -> np.ndarray:
     return mask
 
 
+def _load_warm_vec(warm_map: dict[str, float] | None, keys: list[str], extra_len: int = 0) -> np.ndarray | None:
+    if not warm_map:
+        return None
+    out = np.zeros(len(keys) + extra_len, dtype=np.float64)
+    hits = 0
+    for i, k in enumerate(keys):
+        if (v := warm_map.get(k)) is not None:
+            out[i] = float(v)
+            hits += 1
+    if extra_len == 1 and (ev := warm_map.get("__extra__")) is not None:
+        out[len(keys)] = float(ev)
+    return out if hits >= max(1, len(keys) // 4) else None
+
+
 def compute_pbp_and_rapm(
     rallies: list[dict],
     box_res: dict,
@@ -72,6 +86,9 @@ def compute_pbp_and_rapm(
     packed: pa.PackedRallies,
     keep_lists: bool = True,
     diagnostics: bool = True,
+    cached_diag: dict | None = None,
+    warm_weights: dict | None = None,
+    weights_out: dict | None = None,
 ) -> dict:
     t_pm0 = time.perf_counter()
     p = packed
@@ -191,7 +208,7 @@ def compute_pbp_and_rapm(
     raw_epas = _per_rally_lists(epas_raw_all, r_ends) if keep_lists else []
     adj_epas = _per_rally_lists(epas_adj_all, r_ends) if keep_lists else []
 
-    if diagnostics:
+    if diagnostics or cached_diag is None or not cached_diag.get("markov_skip"):
         cuts_all: list[tuple[float, float] | None] = []
         nt_all_m = ~c_is_flt
         for ki in range(n_k):
@@ -420,16 +437,30 @@ def compute_pbp_and_rapm(
     r_odd_idx = np.flatnonzero(~even_mask)
     srv_even_m = even_mask[srv_rallies]
 
-    def _gram_stats(xm: fast_ml.SparseMat, rows_i: np.ndarray, yv: np.ndarray):
-        sub = xm.subset_rows(rows_i)
-        ys = yv[rows_i]
-        return sub.gram_matrix(), sub.col_means() * len(rows_i), sub.rmatvec(ys), float(ys.sum())
+    use_cached_cv = (
+        not diagnostics
+        and isinstance(cached_diag, dict)
+        and isinstance(cached_diag.get("w_epa"), (int, float))
+    )
+    need_cv = diagnostics or not use_cached_cv
+    w_rapm_init = _load_warm_vec((warm_weights or {}).get("rapm"), all_keys, extra_len=1)
+    w_split_init = None
+    if warm_weights and isinstance(warm_weights.get("split_srv"), dict) and isinstance(warm_weights.get("split_side"), dict):
+        ws1 = _load_warm_vec(warm_weights.get("split_srv"), all_keys)
+        ws2 = _load_warm_vec(warm_weights.get("split_side"), all_keys)
+        if ws1 is not None and ws2 is not None:
+            w_split_init = np.concatenate([ws1, ws2])
 
     n_workers = min(8, os.cpu_count() or 4)
     pool = ThreadPoolExecutor(max_workers=n_workers)
     try:
-        fold_g_futs = [pool.submit(_gram_stats, X_r, va_i, y_pm) for _, va_i in folds]
-        even_g_fut = pool.submit(_gram_stats, X_r, r_even_idx, y_pm) if diagnostics else None
+        if need_cv:
+            fold_g_futs = [pool.submit(fast_ml.build_sparse_gram, X_r.subset_rows(va_i), y_pm[va_i]) for _, va_i in folds]
+            even_g_fut = pool.submit(fast_ml.build_sparse_gram, X_r.subset_rows(r_even_idx), y_pm[r_even_idx]) if diagnostics else None
+        else:
+            fold_g_futs = None
+            even_g_fut = None
+            full_g_fut = pool.submit(fast_ml.build_sparse_gram, X_r, y_pm)
         if srv_idx:
             if diagnostics:
                 srv_ev_i = np.flatnonzero(srv_even_m)
@@ -443,20 +474,29 @@ def compute_pbp_and_rapm(
         else:
             fut_gspe = fut_gspo = fut_gspf = None
 
-        fold_stats = [f.result() for f in fold_g_futs]
-        G_full = fold_stats[0][0].copy()
-        xsum_full, xty_full, ysum_full = fold_stats[0][1].copy(), fold_stats[0][2].copy(), fold_stats[0][3]
-        for fg, fxs, fxy, fys in fold_stats[1:]:
-            G_full += fg; xsum_full += fxs; xty_full += fxy; ysum_full += fys
+        if need_cv and fold_g_futs is not None:
+            fold_sg_stats = [f.result() for f in fold_g_futs]
+            sg_full = fast_ml.merge_sparse_grams([fs[0] for fs in fold_sg_stats])
+            xty_full = sum((fs[1] for fs in fold_sg_stats), np.zeros(X_r.n_cols, dtype=np.float64))
+            ysum_full = float(sum(fs[2] for fs in fold_sg_stats))
+        else:
+            fold_sg_stats = []
+            sg_full, xty_full, ysum_full = full_g_fut.result()
 
         if even_g_fut is not None:
-            G_even, xsum_even, xty_even, ysum_even = even_g_fut.result()
-            G_odd, xsum_odd, xty_odd, ysum_odd = G_full - G_even, xsum_full - xsum_even, xty_full - xty_even, ysum_full - ysum_even
-        ym_full = ysum_full / n_r
-        rapm_coef, rapm_inter = fast_ml.ridge_solve_gram(
-            G_full, xsum_full, n_r, xty_full - xsum_full * ym_full, RAPM_ALPHA, True, y_mean=ym_full, tol=1e-10
+            sg_even, xty_even, ysum_even = even_g_fut.result()
+        else:
+            sg_even = xty_even = ysum_even = None
+
+        rapm_coef, rapm_inter = fast_ml.ridge_solve_sparse_gram(
+            sg_full, xty_full, ysum_full, RAPM_ALPHA, fit_intercept=True, w_init=w_rapm_init, tol=1e-8, max_iter=250,
         )
         w_rapm = rapm_coef[:n_p]
+        if weights_out is not None:
+            weights_out["rapm"] = {
+                **{k: float(rapm_coef[i]) for i, k in enumerate(all_keys)},
+                "__extra__": float(rapm_coef[n_p]),
+            }
         if srv_idx:
             if diagnostics and fut_gspe is not None and fut_gspo is not None:
                 g_spe, xty_spe, ys_spe = fut_gspe.result()
@@ -466,7 +506,7 @@ def compute_pbp_and_rapm(
             else:
                 g_spf, xty_spf, ys_spf = fut_gspf.result()
                 g_spe = g_spo = xty_spe = xty_spo = ys_spe = ys_spo = None
-            fut_split = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spf, xty_spf, ys_spf, SPLIT_RAPM_ALPHA, fit_intercept=True, tol=1e-8)
+            fut_split = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spf, xty_spf, ys_spf, SPLIT_RAPM_ALPHA, True, w_split_init, 1e-7, 250)
         else:
             fut_split = g_spe = g_spo = xty_spe = xty_spo = ys_spe = ys_spo = None
 
@@ -476,84 +516,81 @@ def compute_pbp_and_rapm(
 
         # 4 & 5. 5-fold CV Benchmark + Split-half Reliability + RAPM SE in parallel
         t_pm_rapm = time.perf_counter()
-        gkf_fold = np.empty(n_r, dtype=np.int32)
-        for f_idx, (_, va_i) in enumerate(folds):
-            gkf_fold[va_i] = f_idx
-        c_gkf_fold = gkf_fold[c_rally]
-        gkf_kind_cache = fast_ml.prep_markov_kinds(c_gkf_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
-        roster_pair = pa.unique_sorted(
-            np.concatenate([
-                pos_r.astype(np.int64) * n_pid + pos_pids,
-                neg_r.astype(np.int64) * n_pid + neg_pids,
-            ])
-        )
-        rp_r = (roster_pair // n_pid).astype(np.int32)
-        rp_k = pid_to_k[(roster_pair % n_pid).astype(np.int32)]
-        fe_ral_f = np.bincount(
-            gkf_fold[rp_r] * n_p + rp_k, minlength=n_folds * n_p
-        ).reshape(n_folds, n_p).astype(np.int64)
-        pk_pos_m = c_pk >= 0
-        if pk_pos_m.any():
-            flat_b = ((c_gkf_fold[pk_pos_m] * n_p + c_pk[pk_pos_m]) * 6) + c_bidx[pk_pos_m]
-            pk_b_f = np.bincount(flat_b, minlength=n_folds * n_p * 6).reshape(n_folds, n_p, 6).astype(np.int64)
-        else:
-            pk_b_f = np.zeros((n_folds, n_p, 6), dtype=np.int64)
-        tot_fe_ral = fe_ral_f.sum(axis=0)
-        tot_pk_b = pk_b_f.sum(axis=0)
-
-        def _run_cv_fold(f_idx: int):
-            tr_i, va_i = folds[f_idx]
-            X_p_tr, X_p_va = X_p.subset_rows(tr_i), X_p.subset_rows(va_i)
-            y_tr, sc_tr, sc_va = y_bin[tr_i], srv_cov[tr_i], srv_cov[va_i]
-
-            fg, fxs, fxy, fys = fold_stats[f_idx]
-            G_tr, xs_tr, xty_tr, ys_tr, n_tr = G_full - fg, xsum_full - fxs, xty_full - fxy, ysum_full - fys, len(tr_i)
-            ym_tr = ys_tr / n_tr
-
-            rc_full, _ = fast_ml.ridge_solve_gram(
-                G_tr, xs_tr, n_tr, xty_tr - xs_tr * ym_tr, RAPM_ALPHA, True, y_mean=ym_tr, tol=1e-8
+        if need_cv:
+            gkf_fold = np.empty(n_r, dtype=np.int32)
+            for f_idx, (_, va_i) in enumerate(folds):
+                gkf_fold[va_i] = f_idx
+            c_gkf_fold = gkf_fold[c_rally]
+            gkf_kind_cache = fast_ml.prep_markov_kinds(c_gkf_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
+            roster_pair = pa.unique_sorted(
+                np.concatenate([
+                    pos_r.astype(np.int64) * n_pid + pos_pids,
+                    neg_r.astype(np.int64) * n_pid + neg_pids,
+                ])
             )
-            if diagnostics:
-                ws, bs = fast_ml.logistic_l2_dense(sc_tr[:, None], y_tr, lam=1e-6)
-                pred_srv = sc_va * ws[0] + bs
-                w_bt = fast_ml.logistic_l2_gram(
-                    X_p_tr, G_tr[:n_p, :n_p], y_tr, lam=0.5, w_init=2.0 * rc_full[:n_p], tol=5e-3, max_iter=3
+            rp_r = (roster_pair // n_pid).astype(np.int32)
+            rp_k = pid_to_k[(roster_pair % n_pid).astype(np.int32)]
+            fe_ral_f = np.bincount(
+                gkf_fold[rp_r] * n_p + rp_k, minlength=n_folds * n_p
+            ).reshape(n_folds, n_p).astype(np.int64)
+            pk_pos_m = c_pk >= 0
+            if pk_pos_m.any():
+                flat_b = ((c_gkf_fold[pk_pos_m] * n_p + c_pk[pk_pos_m]) * 6) + c_bidx[pk_pos_m]
+                pk_b_f = np.bincount(flat_b, minlength=n_folds * n_p * 6).reshape(n_folds, n_p, 6).astype(np.int64)
+            else:
+                pk_b_f = np.zeros((n_folds, n_p, 6), dtype=np.int64)
+            tot_fe_ral = fe_ral_f.sum(axis=0)
+            tot_pk_b = pk_b_f.sum(axis=0)
+
+            def _run_cv_fold(f_idx: int):
+                tr_i, va_i = folds[f_idx]
+                X_p_tr, X_p_va = X_p.subset_rows(tr_i), X_p.subset_rows(va_i)
+                y_tr, sc_tr, sc_va = y_bin[tr_i], srv_cov[tr_i], srv_cov[va_i]
+                sg_va, xty_va, ys_va = fold_sg_stats[f_idx]
+                rc_full, _ = fast_ml.ridge_solve_sparse_gram(
+                    sg_full, xty_full, ysum_full, RAPM_ALPHA, True, rapm_coef, 1e-5, 150, sg_va, xty_va, ys_va,
                 )
-                tr_bt_s, va_bt_s = X_p_tr.matvec(w_bt), X_p_va.matvec(w_bt)
-                wbc, bbc = fast_ml.logistic_l2_dense(np.column_stack([tr_bt_s, sc_tr]), y_tr, lam=1e-6)
-                pred_bt = va_bt_s * wbc[0] + sc_va * wbc[1] + bbc
-            else:
-                pred_srv = pred_bt = None
+                if diagnostics:
+                    ws, bs = fast_ml.logistic_l2_dense(sc_tr[:, None], y_tr, lam=1e-6)
+                    pred_srv = sc_va * ws[0] + bs
+                    w_bt = fast_ml.logistic_l2_sparse(
+                        X_p_tr, y_tr, lam=0.5, w_init=2.0 * rc_full[:n_p], tol=5e-3, max_iter=10,
+                    )
+                    tr_bt_s, va_bt_s = X_p_tr.matvec(w_bt), X_p_va.matvec(w_bt)
+                    wbc, bbc = fast_ml.logistic_l2_dense(np.column_stack([tr_bt_s, sc_tr]), y_tr, lam=1e-6)
+                    pred_bt = va_bt_s * wbc[0] + sc_va * wbc[1] + bbc
+                else:
+                    pred_srv = pred_bt = None
 
-            tr_c_m = c_gkf_fold != f_idx
-            tr_c = np.flatnonzero(tr_c_m)
-            epa_sub = fast_ml.eval_markov_fold(
-                c_gkf_fold, c_kind, c_t, c_is_flt, c_pow, c_is_last, c_won, c_is_first,
-                c_same_prev, gkf_fold, r_first_won, n_k, f_idx, tr_c_m, kind_cache=gkf_kind_cache,
-            )
-            pk_sub = c_pk[tr_c]
-            pk_v = pk_sub >= 0
-            raw_tot = np.bincount(pk_sub[pk_v], weights=epa_sub[pk_v], minlength=n_p) if pk_v.any() else np.zeros(n_p)
-            hum_sub = c_is_hum[tr_c]
-            if hum_sub.any():
-                b_h = c_bidx[tr_c][hum_sub]
-                rm_sum = np.bincount(b_h, weights=epa_sub[hum_sub], minlength=6)
-                rm_cnt = np.bincount(b_h, minlength=6)
-            else:
-                rm_sum, rm_cnt = np.zeros(6), np.zeros(6, dtype=np.int64)
-            fold_rm = np.divide(rm_sum, rm_cnt, out=np.zeros(6), where=rm_cnt > 0)
-            fe_tot = raw_tot - (tot_pk_b - pk_b_f[f_idx]) @ fold_rm
-            nr = tot_fe_ral - fe_ral_f[f_idx]
-            e_vec = np.divide(fe_tot, nr, out=np.zeros(n_p), where=nr > 0) * np.divide(nr, nr + 200.0, out=np.zeros(n_p), where=nr > 0)
-            tr_e_s, va_e_s = X_p_tr.matvec(e_vec), X_p_va.matvec(e_vec)
-            wec, bec = fast_ml.logistic_l2_dense(np.column_stack([tr_e_s, sc_tr]), y_tr, lam=1e-6)
-            pred_epa = va_e_s * wec[0] + sc_va * wec[1] + bec
+                tr_c_m = c_gkf_fold != f_idx
+                tr_c = np.flatnonzero(tr_c_m)
+                epa_sub = fast_ml.eval_markov_fold(
+                    c_gkf_fold, c_kind, c_t, c_is_flt, c_pow, c_is_last, c_won, c_is_first,
+                    c_same_prev, gkf_fold, r_first_won, n_k, f_idx, tr_c_m, kind_cache=gkf_kind_cache,
+                )
+                pk_sub = c_pk[tr_c]
+                pk_v = pk_sub >= 0
+                raw_tot = np.bincount(pk_sub[pk_v], weights=epa_sub[pk_v], minlength=n_p) if pk_v.any() else np.zeros(n_p)
+                hum_sub = c_is_hum[tr_c]
+                if hum_sub.any():
+                    b_h = c_bidx[tr_c][hum_sub]
+                    rm_sum = np.bincount(b_h, weights=epa_sub[hum_sub], minlength=6)
+                    rm_cnt = np.bincount(b_h, minlength=6)
+                else:
+                    rm_sum, rm_cnt = np.zeros(6), np.zeros(6, dtype=np.int64)
+                fold_rm = np.divide(rm_sum, rm_cnt, out=np.zeros(6), where=rm_cnt > 0)
+                fe_tot = raw_tot - (tot_pk_b - pk_b_f[f_idx]) @ fold_rm
+                nr = tot_fe_ral - fe_ral_f[f_idx]
+                e_vec = np.divide(fe_tot, nr, out=np.zeros(n_p), where=nr > 0) * np.divide(nr, nr + 200.0, out=np.zeros(n_p), where=nr > 0)
+                tr_e_s, va_e_s = X_p_tr.matvec(e_vec), X_p_va.matvec(e_vec)
+                wec, bec = fast_ml.logistic_l2_dense(np.column_stack([tr_e_s, sc_tr]), y_tr, lam=1e-6)
+                pred_epa = va_e_s * wec[0] + sc_va * wec[1] + bec
 
-            rc = rc_full[:n_p]
-            tr_r_s, va_r_s = X_p_tr.matvec(rc), X_p_va.matvec(rc)
-            wrc, brc = fast_ml.logistic_l2_dense(np.column_stack([tr_r_s, sc_tr]), y_tr, lam=1e-6)
-            pred_rapm = va_r_s * wrc[0] + sc_va * wrc[1] + brc
-            return va_i, pred_srv, pred_bt, pred_epa, pred_rapm
+                rc = rc_full[:n_p]
+                tr_r_s, va_r_s = X_p_tr.matvec(rc), X_p_va.matvec(rc)
+                wrc, brc = fast_ml.logistic_l2_dense(np.column_stack([tr_r_s, sc_tr]), y_tr, lam=1e-6)
+                pred_rapm = va_r_s * wrc[0] + sc_va * wrc[1] + brc
+                return va_i, pred_srv, pred_bt, pred_epa, pred_rapm
 
         m_shr = 200.0
         epa_shr_vec = np.zeros(n_p, dtype=np.float64)
@@ -568,29 +605,33 @@ def compute_pbp_and_rapm(
         se_cpu = [0.0]
         def _timed_se():
             ts0 = time.perf_counter()
-            out = em.compute_rapm_se(X_r, y_pm, rapm_coef, n_p, RAPM_ALPHA, rapm_inter, cand_idx, G_full, xsum_full / n_r)
+            out = em.compute_rapm_se(
+                X_r, y_pm, rapm_coef, n_p, RAPM_ALPHA, rapm_inter, cand_idx,
+                x_mean=sg_full.x_sum / max(1, sg_full.n_obs), sparse_gram=sg_full,
+            )
             se_cpu[0] = time.perf_counter() - ts0
             return out
         fut_se = pool.submit(_timed_se)
-        if diagnostics:
-            n_ev, n_od = len(r_even_idx), len(r_odd_idx)
-            ym_ev, ym_od = (ysum_even / n_ev if n_ev else 0.0), (ysum_odd / n_od if n_od else 0.0)
-            fut_wa = pool.submit(fast_ml.ridge_solve_gram, G_even, xsum_even, n_ev, xty_even - xsum_even * ym_ev, RAPM_ALPHA * 0.5, True, ym_ev, 1e-10)
-            fut_wb = pool.submit(fast_ml.ridge_solve_gram, G_odd, xsum_odd, n_od, xty_odd - xsum_odd * ym_od, RAPM_ALPHA * 0.5, True, ym_od, 1e-10)
+        if diagnostics and sg_even is not None:
+            fut_wa = pool.submit(fast_ml.ridge_solve_sparse_gram, sg_even, xty_even, ysum_even, RAPM_ALPHA * 0.5, True, rapm_coef, 1e-5, 180)
+            fut_wb = pool.submit(fast_ml.ridge_solve_sparse_gram, sg_full, xty_full, ysum_full, RAPM_ALPHA * 0.5, True, rapm_coef, 1e-5, 180, sg_even, xty_even, ysum_even)
             if srv_idx and g_spe is not None and g_spo is not None:
-                fut_wsa = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spe, xty_spe, ys_spe, SPLIT_RAPM_ALPHA * 0.5, fit_intercept=True, tol=1e-8)
-                fut_wsb = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spo, xty_spo, ys_spo, SPLIT_RAPM_ALPHA * 0.5, fit_intercept=True, tol=1e-8)
+                fut_wsa = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spe, xty_spe, ys_spe, SPLIT_RAPM_ALPHA * 0.5, True, w_split_init, 1e-5, 180)
+                fut_wsb = pool.submit(fast_ml.ridge_solve_sparse_gram, g_spo, xty_spo, ys_spo, SPLIT_RAPM_ALPHA * 0.5, True, w_split_init, 1e-5, 180)
             else:
                 fut_wsa = fut_wsb = None
         else:
             fut_wa = fut_wb = fut_wsa = fut_wsb = None
         fut_cal_e = pool.submit(fast_ml.logistic_l2_dense, np.column_stack([X_p.matvec(epa_shr_vec), srv_cov]), y_bin, 1e-6)
         fut_cal_r = pool.submit(fast_ml.logistic_l2_dense, np.column_stack([X_p.matvec(100.0 * w_rapm), srv_cov]), y_bin, 1e-6)
-        fold_futs = [pool.submit(_run_cv_fold, f_idx) for f_idx in range(n_folds)]
+        fold_futs = [pool.submit(_run_cv_fold, f_idx) for f_idx in range(n_folds)] if need_cv else []
 
         rapm_se = fut_se.result()
         w_split = fut_split.result()[0] if fut_split is not None else np.zeros(2 * n_p, dtype=np.float64)
         w_srv_r, w_side_r = w_split[:n_p], w_split[n_p:]
+        if weights_out is not None and srv_idx:
+            weights_out["split_srv"] = {k: float(w_srv_r[i]) for i, k in enumerate(all_keys)}
+            weights_out["split_side"] = {k: float(w_side_r[i]) for i, k in enumerate(all_keys)}
         if diagnostics and fut_wa is not None and fut_wb is not None:
             wa_r = fut_wa.result()[0][:n_p]
             wb_r = fut_wb.result()[0][:n_p]
@@ -610,7 +651,9 @@ def compute_pbp_and_rapm(
         pr = 1.0 / (1.0 + np.exp(-np.clip(lg, -20.0, 20.0)))
         return [round(fast_ml.brier_score(y_bin, pr), 5), round(fast_ml.log_loss_binary(y_bin, pr), 5), r4(np.mean((pr >= 0.5) == (y_bin >= 0.5))), r4(fast_ml.roc_auc_binary(y_bin, pr))]
 
-    if n_r >= 200 and np.std(oof_rapm) > 1e-9 and np.std(oof_epa) > 1e-9:
+    if use_cached_cv:
+        w_epa = round(float(cached_diag["w_epa"]), 2)
+    elif n_r >= 200 and np.std(oof_rapm) > 1e-9 and np.std(oof_epa) > 1e-9:
         w_blend, _ = fast_ml.logistic_l2_dense(np.column_stack([oof_rapm, oof_epa]), y_bin, lam=1e-4)
         wr = max(0.0, float(w_blend[0]))
         we = max(0.0, float(w_blend[1]))
@@ -653,6 +696,9 @@ def compute_pbp_and_rapm(
             ["Sideout RAPM"] + sb_pair(wsa_r[n_p:][q_idx], wsb_r[n_p:][q_idx]),
             ["D-EPA / 100 Rallies"] + sb_pair(100 * q_ev_d / q_ev_r, 100 * q_od_d / q_od_r),
         ]
+    elif isinstance(cached_diag, dict):
+        cv_bench = list(cached_diag.get("cv_bench") or [])
+        reliability = list(cached_diag.get("reliability") or [])
     else:
         cv_bench, reliability = [], []
 

@@ -364,9 +364,57 @@ def _build_rapm_mat_vec(
     return fast_ml.SparseMat(n_ev, n_cols, rows_a, cols_m[vm], vals_m[vm]), s_set, s_opp, off_set, off_opp
 
 
+def _derive_c3_gram_from_oa(
+    oa_g: fast_ml.SparseGram,
+    oa_xty: np.ndarray,
+    n_spk: int,
+    n_set: int,
+    n_opp: int,
+    s_opp_oa: float,
+    s_opp_c3: float,
+) -> tuple[fast_ml.SparseGram, np.ndarray]:
+    """Derive exact C3 SparseGram + xty from OA SparseGram by dropping setter block & rescaling opp."""
+    off_set = n_spk
+    off_opp = n_spk + n_set
+    keep = np.concatenate([np.arange(n_spk, dtype=np.int32), np.arange(off_opp, off_opp + n_opp, dtype=np.int32)])
+    ratio = (s_opp_c3 / s_opp_oa) if s_opp_oa > 0.0 else 0.0
+    sc = np.ones(n_spk + n_opp, dtype=np.float64)
+    if n_opp:
+        sc[n_spk:] = ratio
+    diag = oa_g.diag[keep] * (sc * sc)
+    x_sum = oa_g.x_sum[keep] * sc
+    xty = oa_xty[keep] * sc
+    gr, gc, gv = oa_g.gr, oa_g.gc, oa_g.gv
+    if gr.size:
+        m = ~(((gr >= off_set) & (gr < off_opp)) | ((gc >= off_set) & (gc < off_opp)))
+        gr2 = np.where(gr[m] >= off_opp, gr[m] - n_set, gr[m]).astype(np.int32)
+        gc2 = np.where(gc[m] >= off_opp, gc[m] - n_set, gc[m]).astype(np.int32)
+        gv2 = gv[m] * sc[gr2] * sc[gc2]
+    else:
+        gr2 = np.empty(0, dtype=np.int32); gc2 = np.empty(0, dtype=np.int32); gv2 = np.empty(0, dtype=np.float64)
+    return fast_ml.SparseGram(n_spk + n_opp, gr2, gc2, gv2, diag, x_sum, oa_g.n_obs), xty
+
+
+def _load_spk_warm(wm: dict[str, Any] | None, blocks: list[tuple[str, list[str], int]], n_cols: int) -> np.ndarray | None:
+    if not isinstance(wm, dict):
+        return None
+    w = np.zeros(n_cols, dtype=np.float64)
+    hit = False
+    for name, keys, off in blocks:
+        d = wm.get(name)
+        if isinstance(d, dict):
+            for i, k in enumerate(keys):
+                v = d.get(k)
+                if v is not None:
+                    w[off + i] = float(v)
+                    hit = True
+    return w if hit else None
+
+
 def _compute_spiker_upgrade_packed(
     p, sess_fold: dict[str, int], desig_setters: set[tuple[str, str]], desig_spikers: set[tuple[str, str]],
     check_invariants: bool, build_delta_map: bool = False,
+    diagnostics: bool = True, warm_weights: dict[str, Any] | None = None, weights_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid; n_c = p.n_c; n_r = p.n_r
@@ -576,13 +624,10 @@ def _compute_spiker_upgrade_packed(
         spk_idx_arr, set_idx_arr, opp_pad_idx, opp_valid, n_spk, n_set, n_opp,
         OA_ALPHA_SPK, OA_ALPHA_SET, OA_ALPHA_OPP, use_set=True,
     )
-    x_c3, _, _, _, _ = _build_rapm_mat_vec(
-        spk_idx_arr, set_idx_arr, opp_pad_idx, opp_valid, n_spk, n_set, n_opp,
-        C3_ALPHA_SPK, OA_ALPHA_SET, C3_ALPHA_OPP, use_set=False,
-    )
+    s_opp_c3 = math.sqrt(C3_ALPHA_SPK / C3_ALPHA_OPP) if n_opp > 0 else 0.0
 
     ev_even = (r_idxs & 1) == 0
-    do_sh = n_ev >= 40 and bool(ev_even.any()) and bool((~ev_even).any())
+    do_sh = bool(diagnostics and n_ev >= 40 and ev_even.any() and (~ev_even).any())
     ses_even = None
     if do_sh:
         n_s = len(p.sess_names)
@@ -595,6 +640,24 @@ def _compute_spiker_upgrade_packed(
         if not (ses_even.any() and (~ses_even).any()):
             ses_even = None
 
+    x_c3 = None
+    if do_sh:
+        x_c3, _, _, _, _ = _build_rapm_mat_vec(
+            spk_idx_arr, set_idx_arr, opp_pad_idx, opp_valid, n_spk, n_set, n_opp,
+            C3_ALPHA_SPK, OA_ALPHA_SET, C3_ALPHA_OPP, use_set=False,
+        )
+
+    wm_oa = _load_spk_warm(
+        (warm_weights or {}).get("spk_oa"),
+        [("spk", spk_list, 0), ("set", set_list, off_set_oa), ("opp", opp_list, off_opp_oa)],
+        x_oa.n_cols,
+    )
+    wm_c3 = _load_spk_warm(
+        (warm_weights or {}).get("spk_c3"),
+        [("spk", spk_list, 0), ("opp", opp_list, n_spk)],
+        n_spk + n_opp,
+    )
+
     n_workers = max(1, min(4, os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=n_workers) as ex:
         oa_gfuts = {
@@ -602,48 +665,54 @@ def _compute_spiker_upgrade_packed(
             for f in range(N_FOLDS) if fold_n[f] > 0
         }
         c3_gfuts: dict[str, Any] = {}
-        if do_sh:
+        if do_sh and x_c3 is not None:
             c3_gfuts["ev_e"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(ev_even)), y_coh_100[ev_even])
-            c3_gfuts["ev_o"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(~ev_even)), y_coh_100[~ev_even])
             if ses_even is not None:
                 c3_gfuts["se_e"] = ex.submit(fast_ml.build_sparse_gram, x_c3.subset_rows(np.flatnonzero(ses_even)), y_coh_100[ses_even])
-        else:
-            c3_gfuts["full"] = ex.submit(fast_ml.build_sparse_gram, x_c3, y_coh_100)
 
         oa_gs = {f: fut.result() for f, fut in oa_gfuts.items()}
         oa_g_full = fast_ml.merge_sparse_grams([v[0] for v in oa_gs.values()])
         oa_xty_full = sum((v[1] for v in oa_gs.values()), np.zeros(x_oa.n_cols, dtype=np.float64))
         oa_ys_full = float(sum(v[2] for v in oa_gs.values()))
-
+        c3_g_full, c3_xty_full = _derive_c3_gram_from_oa(oa_g_full, oa_xty_full, n_spk, n_set, n_opp, s_opp_oa, s_opp_c3)
+        c3_ys_full = oa_ys_full
         c3_gs = {k: fut.result() for k, fut in c3_gfuts.items()}
-        if do_sh:
-            c3_g_full = fast_ml.merge_sparse_grams([c3_gs["ev_e"][0], c3_gs["ev_o"][0]])
-            c3_xty_full = c3_gs["ev_e"][1] + c3_gs["ev_o"][1]
-            c3_ys_full = c3_gs["ev_e"][2] + c3_gs["ev_o"][2]
-        else:
-            c3_g_full, c3_xty_full, c3_ys_full = c3_gs["full"]
+
+        f_oa_full = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, wm_oa, 1e-6, 150)
+        f_c3_full = ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK, True, wm_c3, 1e-6, 150)
+        w_oa_full = f_oa_full.result()[0]
+        w_c3 = f_c3_full.result()[0]
 
         oa_sfuts = {}
         for f, (gvf, xvf, yvf) in oa_gs.items():
             if int(fold_n[f]) < n_ev:
-                oa_sfuts[f] = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, None, 1e-8, 250, gvf, xvf, yvf)
+                oa_sfuts[f] = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, w_oa_full, 1e-5, 100, gvf, xvf, yvf)
             else:
-                oa_sfuts[f] = ex.submit(fast_ml.ridge_solve_sparse_gram, oa_g_full, oa_xty_full, oa_ys_full, OA_ALPHA_SPK, True, None, 1e-8, 250)
+                oa_sfuts[f] = None
 
-        c3_sfuts = {
-            "full": ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK, True, None, 1e-8, 250),
-        }
+        c3_sfuts: dict[str, Any] = {}
         if do_sh:
-            ge, xe, ye = c3_gs["ev_e"]; go, xo, yo = c3_gs["ev_o"]
-            c3_sfuts["ev_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, ge, xe, ye, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
-            c3_sfuts["ev_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, go, xo, yo, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
+            ge, xe, ye = c3_gs["ev_e"]
+            c3_sfuts["ev_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, ge, xe, ye, C3_ALPHA_SPK * 0.5, True, w_c3, 1e-4, 80)
+            c3_sfuts["ev_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK * 0.5, True, w_c3, 1e-4, 80, ge, xe, ye)
             if ses_even is not None:
                 gse, xse, yse = c3_gs["se_e"]
-                c3_sfuts["se_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gse, xse, yse, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250)
-                c3_sfuts["se_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK * 0.5, True, None, 1e-8, 250, gse, xse, yse)
+                c3_sfuts["se_e"] = ex.submit(fast_ml.ridge_solve_sparse_gram, gse, xse, yse, C3_ALPHA_SPK * 0.5, True, w_c3, 1e-4, 80)
+                c3_sfuts["se_o"] = ex.submit(fast_ml.ridge_solve_sparse_gram, c3_g_full, c3_xty_full, c3_ys_full, C3_ALPHA_SPK * 0.5, True, w_c3, 1e-4, 80, gse, xse, yse)
 
-        oa_sols = {f: fut.result()[0] for f, fut in oa_sfuts.items()}
+        oa_sols = {f: (fut.result()[0] if fut is not None else w_oa_full) for f, fut in oa_sfuts.items()}
         c3_sols = {k: fut.result()[0] for k, fut in c3_sfuts.items()}
+
+    if weights_out is not None:
+        weights_out["spk_oa"] = {
+            "spk": {k: float(w_oa_full[i]) for i, k in enumerate(spk_list)},
+            "set": {k: float(w_oa_full[off_set_oa + i]) for i, k in enumerate(set_list)},
+            "opp": {k: float(w_oa_full[off_opp_oa + i]) for i, k in enumerate(opp_list)},
+        }
+        weights_out["spk_c3"] = {
+            "spk": {k: float(w_c3[i]) for i, k in enumerate(spk_list)},
+            "opp": {k: float(w_c3[n_spk + i]) for i, k in enumerate(opp_list)},
+        }
 
     # Vectorized OOF opponent + setter adjustment
     r_vatt_coh_oa = np.zeros(n_ev, dtype=np.float64)
@@ -663,7 +732,6 @@ def _compute_spiker_upgrade_packed(
         mu_adj = float(adj_all[tr].mean()) if tr.any() else 0.0
         r_vatt_coh_oa[va] = r_vatt_coh[va] - (adj_all[va] - mu_adj)
 
-    w_c3 = c3_sols["full"]
     c3_ratings = {k: float(w_c3[i]) for i, k in enumerate(spk_list)}
     spk_cnts = np.bincount(spk_idx_arr, minlength=n_spk)
     res_var_100 = float(np.var(y_coh_100)) if n_ev > 1 else 0.0
@@ -713,16 +781,21 @@ def compute_spiker_upgrade(
     packed=None,
     idx_k: np.ndarray | None = None,
     check_invariants: bool = False,
+    diagnostics: bool = True,
+    warm_weights: dict[str, Any] | None = None,
+    weights_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute V_att_neut, cohort-aware pre-swing residuals, C3 Attack RAPM, and 3rd-touch free-ball%."""
     del idx_k
     if packed is None:
         packed = pa.pack_rallies(rallies)
         return _compute_spiker_upgrade_packed(
-            packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=True
+            packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=True,
+            diagnostics=diagnostics, warm_weights=warm_weights, weights_out=weights_out,
         )
     return _compute_spiker_upgrade_packed(
-        packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=False
+        packed, sess_fold, desig_setters, desig_spikers, check_invariants, build_delta_map=False,
+        diagnostics=diagnostics, warm_weights=warm_weights, weights_out=weights_out,
     )
 
 

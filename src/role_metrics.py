@@ -573,12 +573,17 @@ def compute_role_metrics(
     oof_std_epas: list[list[float]] | None = None,
     packed=None,
     std_epas_flat: np.ndarray | None = None,
+    diagnostics: bool = True,
+    cached_diag: dict[str, Any] | None = None,
+    warm_weights: dict[str, Any] | None = None,
+    weights_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compute Spiker, Setter, and Libero out-of-fold ratings and telemetry."""
     t_rm0 = time.perf_counter()
-    check_invariants = len(rallies) >= INVARIANT_MIN_RALLIES
+    n_r_total = packed.n_r if packed is not None else len(rallies)
+    check_invariants = n_r_total >= INVARIANT_MIN_RALLIES
     vpm_map = {r["key"]: r for r in pbp_rows}
-    rec_cutoff = (max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0) if rallies else 0.0
+    rec_cutoff = ((float(packed.r_ts.max()) if (packed is not None and packed.n_r) else max(r["ts"] for r in rallies)) - RECENT_WINDOW_DAYS * 86400.0) if (rallies or (packed is not None and packed.n_r)) else 0.0
     t14_cut, t14_start, t14_end = rt.window_bounds(rallies, packed)
     spk_t14: dict[str, list[int | float]] = {}; lib_fc_t14: dict[str, list[int | float]] = {}; set_t14: dict[str, list[int | float]] = {}
     u_l14, u_lp = {}, {}; u_s14, u_sp = {}, {}
@@ -797,16 +802,18 @@ def compute_role_metrics(
 
     t_rm_accum = time.perf_counter()
     spk_cpu_s = lib_cpu_s = set_arch_s = 0.0
+    run_rel = diagnostics or not (isinstance(cached_diag, dict) and cached_diag.get("role_rel"))
     if packed is not None:
         lib_role_code, lib_role_delta = np.zeros_like(role_code), np.zeros_like(role_delta)
         def _timed(fn, *a, **kw):
             ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
         with ThreadPoolExecutor(max_workers=2) as _rm_ex:
-            _spk_fut = _rm_ex.submit(_timed, ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants)
-            _lib_fut = _rm_ex.submit(_timed, lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta, trend_cutoff=t14_cut)
+            _spk_fut = _rm_ex.submit(_timed, ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
+            _lib_fut = _rm_ex.submit(_timed, lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta, trend_cutoff=t14_cut, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
             t_sa0 = time.perf_counter()
-            set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
-            hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
+            set_arch = am.fit_archetype(set_arch_buf, "setter")
+            set_arch_rel = am.split_half_reliability(set_arch_buf, "setter") if run_rel else None
+            hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0) if run_rel else None
             set_arch_s = time.perf_counter() - t_sa0
             (spk_up, spk_cpu_s), (lib_eng, lib_cpu_s) = _spk_fut.result(), _lib_fut.result()
         spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta, trend_cutoff=t14_cut, trends_out=spk_t14)
@@ -814,11 +821,12 @@ def compute_role_metrics(
         if lib_m.any():
             role_code[lib_m], role_delta[lib_m] = lib_role_code[lib_m], lib_role_delta[lib_m]
     else:
-        spk_up = ag.compute_spiker_upgrade(rallies, sess_fold, desig_setters, desig_spikers, packed=None, idx_k=idx_k_packed, check_invariants=check_invariants)
+        spk_up = ag.compute_spiker_upgrade(rallies, sess_fold, desig_setters, desig_spikers, packed=None, idx_k=idx_k_packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
         spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=None, idx_k_packed=idx_k_packed, role_delta=role_delta, trend_cutoff=t14_cut, trends_out=spk_t14)
-        set_arch, set_arch_rel = am.fit_archetype(set_arch_buf, "setter"), am.split_half_reliability(set_arch_buf, "setter")
-        hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0)
-        lib_eng = lm.compute_libero_engine(rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=None, role_code=role_code, role_delta=role_delta, trend_cutoff=t14_cut)
+        set_arch = am.fit_archetype(set_arch_buf, "setter")
+        set_arch_rel = am.split_half_reliability(set_arch_buf, "setter") if run_rel else None
+        hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0) if run_rel else None
+        lib_eng = lm.compute_libero_engine(rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=None, role_code=role_code, role_delta=role_delta, trend_cutoff=t14_cut, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
     t_rm_models = time.perf_counter()
     # Express Setter ANOVA EB directly in win-prob pts/100 without affine rescaling to m=40.
     set_arch["ratings"] = {k: 100.0 * v for k, v in set_arch["ratings"].items()}
@@ -924,27 +932,21 @@ def compute_role_metrics(
     qual_pbp = [r for r in pbp_rows if r.get("is_qual")]
     qual_lib = [r for r in qual_pbp if r["key"] in lib_by_k and lib_by_k[r["key"]]["qualified"]]
 
-    rel_specs = [
-        ("Spiker Causal RAPM (C3)", spk_up["c3_sh_ev"], "spk"),
-        ("Spiker Attack Val (V_att)", spk_up["vatt_sh_ev"], "spk"),
-        ("Spiker TrueHit%", _sh_corr_slot(spk_sh, 2, 0, 5, 3, 15), "spk"),
-        ("Spiker 3rd-Touch Free-Ball%", spk_up["fb3_sh"], "spk"),
-        ("OAA + Def-RAPM L-Eff (New)", lib_eng_rel["h4"], "lib"),
-        ("Two-Way OAA Prior", lib_eng_rel["h1"], "lib"),
-        ("Floor Dig-OAA", lib_eng_rel["dig_oaa"], "lib"),
-        ("Serve-Receive SR-OAA", lib_eng_rel["sr_oaa"], "lib"),
-        ("Coverage Saves (Cov-OAA)", lib_eng_rel["cov_oaa"], "lib"),
-        ("Libero 2nd-Touch (Non-Setter)", lib_eng_rel["sec_ns"], "lib"),
-        ("Carom %", _sh_corr_slot(lib_sh, 3, 0, 7, 4, 15), "lib"),
-        ("Old Pass-Grade L-Eff (Old)", _sh_corr_slot(lib_sh, 1, 0, 5, 4, 15), "old"),
-        ("1-Step Markov FC (Old)", _sh_corr_slot(lib_sh, 2, 0, 6, 4, 15), "old"),
-        ("Setter Contact EB (S-Val)", set_arch_rel, "set"),
-        ("Set Delivery S-Val (Raw)", _sh_corr_slot(set_sh, 1, 0, 5, 4, 15), "set"),
-        ("Set Delivery S-Eff (Old)", _sh_corr_slot(set_sh, 2, 0, 6, 4, 15), "old"),
-        ("Attackable Set %", _sh_corr_slot(set_sh, 3, 0, 7, 4, 15), "set"),
-        ("Hitter-Adj Ridge (Rej.)", hitter_adj_rel, "rej"),
-    ]
-    rel = [[lbl, res[0], res[1], res[2], grp] for lbl, res, grp in rel_specs if res is not None]
+    if run_rel:
+        rel_specs = (
+            ("Spiker Causal RAPM (C3)", spk_up["c3_sh_ev"], "spk"), ("Spiker Attack Val (V_att)", spk_up["vatt_sh_ev"], "spk"),
+            ("Spiker TrueHit%", _sh_corr_slot(spk_sh, 2, 0, 5, 3, 15), "spk"), ("Spiker 3rd-Touch Free-Ball%", spk_up["fb3_sh"], "spk"),
+            ("OAA + Def-RAPM L-Eff (New)", lib_eng_rel["h4"], "lib"), ("Two-Way OAA Prior", lib_eng_rel["h1"], "lib"),
+            ("Floor Dig-OAA", lib_eng_rel["dig_oaa"], "lib"), ("Serve-Receive SR-OAA", lib_eng_rel["sr_oaa"], "lib"),
+            ("Coverage Saves (Cov-OAA)", lib_eng_rel["cov_oaa"], "lib"), ("Libero 2nd-Touch (Non-Setter)", lib_eng_rel["sec_ns"], "lib"),
+            ("Carom %", _sh_corr_slot(lib_sh, 3, 0, 7, 4, 15), "lib"), ("Old Pass-Grade L-Eff (Old)", _sh_corr_slot(lib_sh, 1, 0, 5, 4, 15), "old"),
+            ("1-Step Markov FC (Old)", _sh_corr_slot(lib_sh, 2, 0, 6, 4, 15), "old"), ("Setter Contact EB (S-Val)", set_arch_rel, "set"),
+            ("Set Delivery S-Val (Raw)", _sh_corr_slot(set_sh, 1, 0, 5, 4, 15), "set"), ("Set Delivery S-Eff (Old)", _sh_corr_slot(set_sh, 2, 0, 6, 4, 15), "old"),
+            ("Attackable Set %", _sh_corr_slot(set_sh, 3, 0, 7, 4, 15), "set"), ("Hitter-Adj Ridge (Rej.)", hitter_adj_rel, "rej"),
+        )
+        rel = [[lbl, res[0], res[1], res[2], grp] for lbl, res, grp in rel_specs if res is not None]
+    else:
+        rel = list(cached_diag["role_rel"])
 
     pass_ladder = [
         [g, overall_pg_cnt[g][1], round(100.0 * overall_pg_cnt[g][0] / overall_pg_cnt[g][1], 1)]
@@ -961,7 +963,7 @@ def compute_role_metrics(
     spk_cent = spk_up["centering"]["coh_oa"]
     return {
         "meta": {
-            "total_rallies": len(rallies), "setter_events_human": set_n_d, "libero_events_human": lib_n_d, "spiker_events_human": spk_n_d,
+            "total_rallies": n_r_total, "setter_events_human": set_n_d, "libero_events_human": lib_n_d, "spiker_events_human": spk_n_d,
             "spiker_qualified_n": sum(1 for r in spikers if r[4] == 1), "spiker_primary_qualified_n": sum(1 for r in spikers if r[4] == 1 and r[3] == 1),
             "setter_qualified_n": sum(1 for r in setters if r[4] == 1), "setter_primary_qualified_n": sum(1 for r in setters if r[4] == 1 and r[3] == 1),
             "libero_qualified_n": sum(1 for r in liberos if r[4] == 1), "libero_primary_qualified_n": sum(1 for r in liberos if r[4] == 1 and r[3] == 1),

@@ -76,17 +76,40 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
 
     t_v0 = time.perf_counter()
     vt = {"db_copy": 0.0, "batch_ingest": 0.0, "dedup_check": 0.0, "fallback": 0.0, "backfill": 0.0, "vbr_pbp_cache": 0.0, "verify_db": 0.0}
+    import silver_split
+    src_db = staging_dir / corpus_db.CORPUS_DB_FILENAME
+    zst_backup = staging_dir / f"{corpus_db.CORPUS_DB_FILENAME}.zst"
+    has_src_db = src_db.is_file()
+    use_inplace = bool(has_src_db and zst_backup.is_file() and not args.dry_run)
+    prev_counts = {tbl: 0 for tbl in corpus_db.COUNT_TABLES}
+    if has_src_db:
+        prev_conn = corpus_db._open_existing_db(src_db)
+        try:
+            prev_counts = silver_split.get_hot_aware_counts(prev_conn)
+            if use_inplace:
+                vc = corpus_db._cc._read_cached_verify_counts(prev_conn)
+                if vc is None:
+                    vc = (0, corpus_db._cc.count_allowed_pbp_rallies_conn(prev_conn, ing.CPU_KEY))
+                (staging_dir / ".prev_verify_counts.json").write_text(
+                    json.dumps({"mmr_matches": int(vc[0]), "pbp_rallies": int(vc[1])}),
+                    encoding="utf-8",
+                )
+        finally:
+            prev_conn.close()
+
     with tempfile.TemporaryDirectory(dir=staging_dir) as td:
         td_path = pathlib.Path(td)
         good_db = td_path / "good.sqlite"
-        src_db = staging_dir / corpus_db.CORPUS_DB_FILENAME
-        has_src_db = src_db.is_file()
         batch_dir = td_path / "batch"
         batch_dir.mkdir()
         batch_db = batch_dir / corpus_db.CORPUS_DB_FILENAME
         t_cp0 = time.perf_counter()
         if has_src_db:
-            shutil.copy2(src_db, batch_db)
+            if use_inplace:
+                corpus_db.clear_read_caches(src_db)
+                src_db.replace(batch_db)
+            else:
+                shutil.copy2(src_db, batch_db)
         else:
             bc = corpus_db.init_db(good_db)
             bc.execute("PRAGMA synchronous = OFF")
@@ -172,7 +195,10 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
         if not batch_ok:
             t_fb0 = time.perf_counter()
             if has_src_db and not good_db.is_file():
-                shutil.copy2(src_db, good_db)
+                if src_db.is_file():
+                    shutil.copy2(src_db, good_db)
+                elif use_inplace and zst_backup.is_file():
+                    corpus_db.decompress_db_zst(zst_backup.read_bytes(), good_db)
             for idx, (k, bp) in enumerate(remaining_pairs):
                 cand_dir = td_path / f"cand_{idx}"
                 cand_dir.mkdir(parents=True, exist_ok=True)
@@ -207,7 +233,10 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
 
         if not args.dry_run and (valid_keys or needs_bootstrap):
             if has_src_db and not good_db.is_file():
-                shutil.copy2(src_db, good_db)
+                if src_db.is_file():
+                    shutil.copy2(src_db, good_db)
+                elif use_inplace and zst_backup.is_file():
+                    corpus_db.decompress_db_zst(zst_backup.read_bytes(), good_db)
             gc = corpus_db.init_db(good_db)
             gc.execute("PRAGMA synchronous = OFF")
             gc.execute("PRAGMA temp_store = MEMORY")
@@ -230,15 +259,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 )
                 if mmr_c is not None:
                     corpus_db.write_verify_counts_meta(gc, mmr_count=mmr_c)
-                if has_src_db:
-                    prev_conn = corpus_db._open_existing_db(src_db)
-                    try:
-                        prev_counts = corpus_db.get_counts(prev_conn)
-                    finally:
-                        prev_conn.close()
-                else:
-                    prev_counts = {tbl: 0 for tbl in corpus_db.COUNT_TABLES}
-                cur_counts = corpus_db.get_counts(gc)
+                cur_counts = silver_split.get_hot_aware_counts(gc)
                 corpus_db.verify_monotonic(prev_counts, cur_counts)
                 corpus_db.verify_integrity(gc)
                 vt["verify_db"] = time.perf_counter() - t_vd0
@@ -261,6 +282,9 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                     if (manifest_map.get(k) or {}).get("collected_at_utc")
                 },
             })
+        elif use_inplace and not src_db.is_file() and zst_backup.is_file():
+            # Restore staging src_db if all inbox bundles were quarantined and nothing validated.
+            corpus_db.decompress_db_zst(zst_backup.read_bytes(), src_db)
 
     if not args.dry_run:
         (staging_dir / ".build_uploaders.json").write_text(
@@ -284,51 +308,60 @@ def run_compact(args: argparse.Namespace) -> int:
     import corpus_db
     import player_history
     import r2_sync as rs
+    import silver_split
 
     staging_dir: pathlib.Path = args.staging_dir
     pending_path = staging_dir / ".pending_inbox.json"
     pending, inbox_pairs, needs_bootstrap, bootstrap_files = rs._load_pending_inbox(staging_dir)
-    if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap):
+    hot_cold = bool(getattr(args, "hot_cold", False)) or (pending.get("corpus_tier") == "hot")
+    allow_cache_only = bool(getattr(args, "allow_cache_only", False))
+    if not pending_path.exists() or (not inbox_pairs and not needs_bootstrap and not allow_cache_only):
         print("No pending R2 submissions/ to compact.")
         return 0
 
     t_c0 = time.perf_counter()
     client = rs.create_r2_client(args.bucket)
-    head = client.head_object(corpus_db.CORPUS_R2_KEY)
+    target_r2_key = silver_split.CORPUS_HOT_R2_KEY if hot_cold else corpus_db.CORPUS_R2_KEY
+    target_prev_key = silver_split.CORPUS_HOT_PREV_R2_KEY if hot_cold else corpus_db.CORPUS_PREV_R2_KEY
+    head = client.head_object(target_r2_key)
     db_path = staging_dir / corpus_db.CORPUS_DB_FILENAME
+    val_rel = pending.get("validated_db")
+    val_path = (staging_dir / str(val_rel)) if val_rel else None
+    has_val_file = bool(val_path and val_path.is_file() and staging_dir.resolve() in val_path.resolve().parents)
     prev_bytes: bytes | None = None
     prev_zst_path: pathlib.Path | None = None
     prev_etag: str | None = None
+    pulled_key = str(pending.get("corpus_r2_key") or corpus_db.CORPUS_R2_KEY)
+    is_hot_migration = bool(hot_cold and head is None and pulled_key == corpus_db.CORPUS_R2_KEY)
     if head is not None:
-        staged_etag = rs._normalize_etag(pending.get("corpus_etag"))
+        staged_etag = rs._normalize_etag(pending.get("corpus_etag")) if pulled_key == target_r2_key else None
         zst_name = str(pending.get("corpus_zst") or f"{corpus_db.CORPUS_DB_FILENAME}.zst")
         zst_path = staging_dir / zst_name
         if zst_path.resolve().parent != staging_dir.resolve():
             raise RuntimeError(f"Refusing path escape in staged corpus_zst {zst_name!r}")
-        if staged_etag and db_path.is_file() and zst_path.is_file() and head.get("etag") == staged_etag and head.get("size") == zst_path.stat().st_size:
+        if staged_etag and (db_path.is_file() or has_val_file) and zst_path.is_file() and head.get("etag") == staged_etag and head.get("size") == zst_path.stat().st_size:
             prev_zst_path, prev_etag = zst_path, staged_etag
         else:
-            prev_bytes, prev_etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
+            prev_bytes, prev_etag = client.get_bytes_with_etag(target_r2_key)
             corpus_db.decompress_db_zst(prev_bytes, db_path)
             zst_path.write_bytes(prev_bytes)
+        needs_bootstrap = False
+    elif is_hot_migration:
         needs_bootstrap = False
     elif db_path.exists():
         db_path.unlink()
 
-    val_rel = pending.get("validated_db")
-    val_path = (staging_dir / str(val_rel)) if val_rel else None
     val_ok = bool(
-        val_path
-        and val_path.is_file()
-        and staging_dir.resolve() in val_path.resolve().parents
-        and (needs_bootstrap or prev_etag == rs._normalize_etag(pending.get("corpus_etag")))
+        has_val_file
+        and val_path is not None
+        and (needs_bootstrap or is_hot_migration or prev_etag == rs._normalize_etag(pending.get("corpus_etag")))
         and pending.get("validated_keys") == [k for k, _ in inbox_pairs]
     )
     if val_ok and val_path is not None:
         if db_path.is_file():
             prev_conn = corpus_db._open_existing_db(db_path)
             try:
-                prev_counts = corpus_db.get_counts(prev_conn)
+                prev_counts = silver_split.get_hot_aware_counts(prev_conn)
             finally:
                 prev_conn.close()
         else:
@@ -337,7 +370,7 @@ def run_compact(args: argparse.Namespace) -> int:
         conn = corpus_db.init_db(db_path)
     else:
         conn = corpus_db.init_db(db_path)
-        prev_counts = corpus_db.get_counts(conn)
+        prev_counts = silver_split.get_hot_aware_counts(conn)
 
     try:
         conn.execute("PRAGMA synchronous = OFF")
@@ -364,7 +397,7 @@ def run_compact(args: argparse.Namespace) -> int:
                     quarantined_keys.append(k)
 
         cache_stale = not corpus_db._read_vbr_pbp_cache_meta(conn)[0]
-        if not merged_pairs and not needs_bootstrap and not cache_stale:
+        if not merged_pairs and not needs_bootstrap and not cache_stale and not (allow_cache_only and (is_hot_migration or hot_cold)):
             seeded = not args.dry_run and not pending.get("history_exists") and player_history.push_to_r2(client, staging_dir, pending)
             if quarantined_keys and not args.dry_run:
                 pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
@@ -375,11 +408,14 @@ def run_compact(args: argparse.Namespace) -> int:
             corpus_db.backfill_compat_columns(conn)
         if not (val_ok and pending.get("validated_cache_ran")):
             any_deleted |= bool(corpus_db.cache_vbr_pbp_rallies(conn, vacuum=False).get("pbp_deleted"))
-        did_vacuum = False
-        if any_deleted and corpus_db._cc.should_vacuum(conn):
+        hot_res = None
+        if hot_cold:
+            hot_res = silver_split.archive_and_strip_to_hot(client, conn, dry_run=args.dry_run)
+        did_vacuum = bool(hot_res and (hot_res.get("vbr_archived") or hot_res.get("pbp_sess_archived")))
+        if not did_vacuum and any_deleted and corpus_db._cc.should_vacuum(conn):
             conn.execute("VACUUM")
             did_vacuum = True
-        cur_counts = corpus_db.get_counts(conn)
+        cur_counts = silver_split.get_hot_aware_counts(conn)
         need_verify = not (val_ok and pending.get("validated_integrity_ok"))
         if need_verify:
             corpus_db.verify_monotonic(prev_counts, cur_counts)
@@ -428,16 +464,16 @@ def run_compact(args: argparse.Namespace) -> int:
     copied_prev = False
     t_c_up0 = time.perf_counter()
     if prev_etag is not None and hasattr(client, "copy_object"):
-        copied_prev = bool(client.copy_object(corpus_db.CORPUS_R2_KEY, corpus_db.CORPUS_PREV_R2_KEY, if_match=prev_etag))
+        copied_prev = bool(client.copy_object(target_r2_key, target_prev_key, if_match=prev_etag))
     t_c_copy = time.perf_counter()
     put_kwargs: dict[str, Any] = {"if_match": prev_etag} if prev_etag is not None else {}
-    uploaded_etag = client.put_bytes(corpus_db.CORPUS_R2_KEY, new_zst, "application/zstd", **put_kwargs)
-    bronze_archive.verify_etag_md5(uploaded_etag, new_zst, corpus_db.CORPUS_R2_KEY)
+    uploaded_etag = client.put_bytes(target_r2_key, new_zst, "application/zstd", **put_kwargs)
+    bronze_archive.verify_etag_md5(uploaded_etag, new_zst, target_r2_key)
     clean_etag = str(uploaded_etag).strip().strip('"') if uploaded_etag is not None else ""
     if not clean_etag or "-" in clean_etag:
-        stored_sz = bronze_archive._remote_object_size(client, corpus_db.CORPUS_R2_KEY)
+        stored_sz = bronze_archive._remote_object_size(client, target_r2_key)
         if stored_sz != len(new_zst):
-            raise RuntimeError(f"R2 upload size check failed for {corpus_db.CORPUS_R2_KEY} (expected {len(new_zst)}, got {stored_sz})")
+            raise RuntimeError(f"R2 upload size check failed for {target_r2_key} (expected {len(new_zst)}, got {stored_sz})")
     t_c_put = time.perf_counter()
 
     snap_key = f"corpus/snapshots/{dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')}.sqlite.zst"
@@ -461,7 +497,7 @@ def run_compact(args: argparse.Namespace) -> int:
     if not copied_prev and (prev_bytes is not None or prev_zst_path is not None):
         def _put_prev() -> None:
             raw_prev = prev_bytes if prev_bytes is not None else prev_zst_path.read_bytes()
-            client.put_bytes(corpus_db.CORPUS_PREV_R2_KEY, raw_prev, "application/zstd")
+            client.put_bytes(target_prev_key, raw_prev, "application/zstd")
         tasks.append(_put_prev)
     with ThreadPoolExecutor(max_workers=len(tasks)) as ex:
         for fut in [ex.submit(fn) for fn in tasks]:
@@ -469,11 +505,12 @@ def run_compact(args: argparse.Namespace) -> int:
     t_c_side = time.perf_counter()
 
     del_keys = [k for k, _ in merged_pairs]
-    if hasattr(client, "delete_keys"):
-        client.delete_keys(del_keys)
-    else:
-        for k in del_keys:
-            client.delete_key(k)
+    if del_keys:
+        if hasattr(client, "delete_keys"):
+            client.delete_keys(del_keys)
+        else:
+            for k in del_keys:
+                client.delete_key(k)
     shutil.rmtree(staging_dir / "_validated", ignore_errors=True)
     pending_path.write_text(json.dumps({"keys": [], "staged": {}, "needs_sqlite_bootstrap": False}, indent=2), encoding="utf-8")
     t_c_end = time.perf_counter()
@@ -483,10 +520,11 @@ def run_compact(args: argparse.Namespace) -> int:
         f"copy_prev={t_c_copy - t_c_up0:.2f}s, put_corpus={t_c_put - t_c_copy:.2f}s, "
         f"side_uploads={t_c_side - t_c_put:.2f}s, del_inbox={t_c_end - t_c_side:.2f}s)"
     )
+    hot_note = f", cold_shards={hot_res['shards_uploaded']}" if hot_res else ""
     print(
         f"Compacted {len(merged_pairs)} inbox object(s) (quarantined={len(quarantined_keys)}, bootstrap={needs_bootstrap}, "
-        f"bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}) into "
-        f"{corpus_db.CORPUS_R2_KEY} ({len(new_zst):,}B): {cur_counts}"
+        f"bronze_archived={len(arch_res['archived'])}, bronze_skipped={len(arch_res['skipped'])}{hot_note}) into "
+        f"{target_r2_key} ({len(new_zst):,}B): {cur_counts}"
     )
     print(c_line)
     if (sum_p := os.environ.get("GITHUB_STEP_SUMMARY")):

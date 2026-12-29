@@ -322,7 +322,11 @@ def compute_setter_deltas_packed(
             np.empty(0, dtype=np.int32), np.empty(0, dtype=bool), np.empty(0, dtype=np.int32),
             np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32),
         )
-    r_has_snap = np.fromiter((bool(r.get("_snaps") and r.get("_slot_map")) for r in p.rallies), dtype=bool, count=p.n_r)
+    r_has_snap = (
+        p.r_has_snap
+        if getattr(p, "r_has_snap", None) is not None
+        else np.fromiter((bool(r.get("_snaps") and r.get("_slot_map")) for r in p.rallies), dtype=bool, count=p.n_r)
+    )
     ri = p.c_rally[idx_s].astype(np.int32)
     pos = p.c_pos[idx_s]
     side = p.c_side[idx_s]

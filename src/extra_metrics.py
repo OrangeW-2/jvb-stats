@@ -41,26 +41,33 @@ def compute_rapm_se(
     cand_idx: np.ndarray | None = None,
     gram: np.ndarray | None = None,
     x_mean: np.ndarray | None = None,
+    sparse_gram: fast_ml.SparseGram | None = None,
 ) -> np.ndarray:
     """Compute approximate Ridge standard errors (in pts/100 rallies) for the first n_p players."""
     n_obs, n_cols = X_r.shape
     if isinstance(X_r, fast_ml.SparseMat):
         pred = X_r.matvec(coef) + intercept
-        mu = X_r.col_means() if x_mean is None else x_mean
-        XtX = X_r.gram_matrix() if gram is None else gram
+        mu = (sparse_gram.x_sum / sparse_gram.n_obs if (x_mean is None and sparse_gram is not None and sparse_gram.n_obs > 0) else (X_r.col_means() if x_mean is None else x_mean))
     else:
         X_arr = np.asarray(X_r, dtype=np.float64)
         pred = X_arr @ coef + intercept
         mu = np.mean(X_arr, axis=0) if x_mean is None else x_mean
-        XtX = X_arr.T @ X_arr if gram is None else gram
     resid = y_pm - pred
     df = max(1, n_obs - min(n_p, n_obs // 2))
     sigma2 = float(np.dot(resid, resid) / df)
     cov_diag: np.ndarray | None = None
     if cand_idx is not None and 0 < len(cand_idx) < n_cols:
         import schur_se
-        cov_diag = schur_se.rapm_schur_cov_diag(XtX, mu, n_obs, n_p, alpha, cand_idx)
+        if sparse_gram is not None:
+            x_ex = sparse_gram.x_dense[:, 0] if (sparse_gram.x_dense is not None and sparse_gram.x_dense.shape[1] == 1) else None
+            ex_sq = float(sparse_gram.dense_gram[0, 0]) if (sparse_gram.dense_gram is not None and sparse_gram.dense_gram.size >= 1) else 0.0
+            cov_diag = schur_se.rapm_sparse_schur_cov_diag(sparse_gram, x_ex, ex_sq, mu, n_obs, n_p, alpha, cand_idx)
+        if cov_diag is None:
+            XtX = (X_r.gram_matrix() if isinstance(X_r, fast_ml.SparseMat) else np.asarray(X_r, dtype=np.float64).T @ np.asarray(X_r, dtype=np.float64)) if gram is None else gram
+            cov_diag = schur_se.rapm_schur_cov_diag(XtX, mu, n_obs, n_p, alpha, cand_idx)
+            gram = XtX
     if cov_diag is None:
+        XtX = (X_r.gram_matrix() if isinstance(X_r, fast_ml.SparseMat) else np.asarray(X_r, dtype=np.float64).T @ np.asarray(X_r, dtype=np.float64)) if gram is None else gram
         A = XtX - n_obs * np.outer(mu, mu)
         A[np.diag_indices(n_cols)] += alpha
         if cand_idx is not None and 0 < len(cand_idx) < n_cols:
@@ -88,15 +95,21 @@ def compute_specialist_metrics(
     packed=None,
     std_epas_flat: np.ndarray | None = None,
     trends_out: dict[str, dict[str, list[int | float]]] | None = None,
+    diagnostics: bool = True,
+    cached_diag: dict[str, Any] | None = None,
+    warm_weights: dict[str, Any] | None = None,
+    weights_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute OOF Serve Pressure (RB-SR-Eq + M2 Serve-RAPM) and Front-Row Blocking ratings."""
-    if not rallies:
+    if not rallies and (packed is None or packed.n_r == 0):
         return {"meta": {}, "servers": [], "blockers": []}
     srv_t14 = {} if trends_out is not None else None
     blk_t14 = {} if trends_out is not None else None
     servers, srv_meta = sm.compute_serve_metrics(
         rallies, sess_fold, mmr_key_to_idx, display_names,
         vpm_map, p_rallies, p_names, packed=packed, trends_out=srv_t14,
+        diagnostics=diagnostics, cached_diag=cached_diag,
+        warm_weights=warm_weights, weights_out=weights_out,
     )
     if packed is not None:
         blk_res = _compute_blockers_packed(
@@ -126,7 +139,7 @@ def _compute_blockers_unpacked(
     p_names: dict[str, str],
     trends_out: dict[str, list[int | float]] | None = None,
 ) -> dict[str, Any]:
-    rec_cutoff = max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0
+    rec_cutoff = (float(p.r_ts.max()) if p.n_r else (max(r["ts"] for r in rallies) if rallies else 0.0)) - RECENT_WINDOW_DAYS * 86400.0
     import role_trends as rt
     t14_cut, _, _ = rt.window_bounds(rallies)
     n_folds = rm.N_FOLDS
@@ -275,7 +288,7 @@ def _compute_blockers_packed(
     n_pid = p.n_pid
     n_folds = rm.N_FOLDS
     block_id = p.kind_to_id.get("block", -1)
-    rec_cutoff = max(r["ts"] for r in rallies) - RECENT_WINDOW_DAYS * 86400.0
+    rec_cutoff = (float(p.r_ts.max()) if p.n_r else (max(r["ts"] for r in rallies) if rallies else 0.0)) - RECENT_WINDOW_DAYS * 86400.0
     r_is_rec = p.r_ts >= rec_cutoff
     fold_of_sess = np.array([int(sess_fold.get(s, 0)) for s in p.sess_names], dtype=np.int32) if p.n_r else np.zeros(0, dtype=np.int32)
     r_fold = fold_of_sess[p.r_sess] if p.n_r else np.zeros(0, dtype=np.int32)
@@ -365,12 +378,13 @@ def compute_match_grade_sheets(
     role_code: np.ndarray | None = None,
     role_delta: np.ndarray | None = None,
     lib_threat_p: dict[tuple[int, int], float] | None = None,
+    match_to_sess: dict[int, int] | None = None,
 ) -> dict[str, list[list[Any]]]:
     """Link PBP sessions to chronological MMR matches and build per-match player grade sheets."""
     if packed is not None:
         return _compute_match_grade_sheets_packed(
             matches, packed, epas_flat, rally_role_deltas, mmr_key_to_idx, display_names,
-            role_code, role_delta, lib_threat_p=lib_threat_p,
+            role_code, role_delta, lib_threat_p=lib_threat_p, match_to_sess=match_to_sess,
         )
     sess_rallies: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     sess_info: dict[str, dict[str, Any]] = {}
@@ -658,6 +672,7 @@ def _compute_match_grade_sheets_packed(
     role_code: np.ndarray | None = None,
     role_delta: np.ndarray | None = None,
     lib_threat_p: dict[tuple[int, int], float] | None = None,
+    match_to_sess: dict[int, int] | None = None,
 ) -> dict[str, list[list[Any]]]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -671,7 +686,8 @@ def _compute_match_grade_sheets_packed(
         upid = (upair % n_pid).astype(np.int32)
     else:
         ur = upid = np.empty(0, dtype=np.int32)
-    match_to_sess = match_sessions_to_matches(matches, p)
+    if match_to_sess is None:
+        match_to_sess = match_sessions_to_matches(matches, p)
     if not match_to_sess:
         return {}
     m_idx_for_sess = np.full(n_sess, -1, dtype=np.int32)
@@ -806,7 +822,11 @@ def _compute_match_grade_sheets_packed(
         rows: list[list[Any]] = []
         if rng:
             pks = [p.pid_keys[int(pid_of[j])] for j in range(rng[0], rng[1])]
-            sub_ab = rf.infer_sub_team_ab(p.rallies, p.sess_names[match_to_sess[mi]], ta_set, tb_set) if any(k not in ta_set and k not in tb_set for k in pks) else {}
+            sub_ab = (
+                rf.infer_sub_team_ab_packed(p, match_to_sess[mi], ta_set, tb_set)
+                if any(k not in ta_set and k not in tb_set for k in pks)
+                else {}
+            )
             for j in range(rng[0], rng[1]):
                 pid = int(pid_of[j])
                 pk = p.pid_keys[pid]
@@ -833,11 +853,13 @@ def _compute_match_grade_sheets_packed(
     if lib_threat_p:
         import vbr_spatial
         desig_set, _ = rf.find_designated_sets(p)
+        snapped_src = getattr(p, "snapped_rallies", None)
         vbr_spatial.attach_match_spatial_libero(
-            sheets, m2s_names, p.rallies, lib_threat_p, mmr_key_to_idx, display_names, desig_setters=desig_set
+            sheets, m2s_names, snapped_src if snapped_src is not None else p.rallies,
+            lib_threat_p, mmr_key_to_idx, display_names, desig_setters=desig_set,
         )
     import vbr_snaps
-    vbr_snaps.attach_match_setter_err_ctx(sheets, m2s_names, p.rallies, mmr_key_to_idx, display_names)
+    vbr_snaps.attach_match_setter_err_ctx(sheets, m2s_names, p.rallies, mmr_key_to_idx, display_names, packed=p)
     attach_match_box_counts_packed(
         sheets, m2s_names, matches, p, mmr_key_to_idx, display_names,
         epas_flat=epas_flat,

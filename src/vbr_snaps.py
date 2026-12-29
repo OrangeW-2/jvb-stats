@@ -428,28 +428,57 @@ def attach_setter_err_tags(rallies: list[dict], db_path: pathlib.Path | None) ->
         return stats
 
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    seed_snaps: dict[str, tuple[list[list[Any]], list[float]]] = {}
+    rem_db: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = need_db
     try:
-        cols = {row[1] for row in con.execute("PRAGMA table_info(vbr_replays)")}
-        if "snaps_json" not in cols or "has_spatial" not in cols:
-            return stats
-        seed_snaps: dict[str, tuple[list[list[Any]], list[float]]] = {}
-        for mj, sj in con.execute(
-            "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial >= 2 AND snaps_json IS NOT NULL"
-        ):
-            meta = json.loads(mj)
-            ms = str(meta.get("match_seed") or "")
-            if not ms or ms not in need_db:
-                continue
-            snaps = json.loads(sj)
-            if snaps:
-                prev = seed_snaps.get(ms)
-                if prev is None or len(snaps) > len(prev[0]):
-                    seed_snaps[ms] = (snaps, [float(sn[0]) for sn in snaps])
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "vbr_derived" in tables:
+            derived_seeds: dict[str, tuple[int, dict[str, str]]] = {}
+            for sd_i, sver, tj in con.execute("SELECT seed, snap_ver, serr_tags_json FROM vbr_derived"):
+                sk = str(sd_i)
+                if sk in need_db:
+                    derived_seeds[sk] = (int(sver), json.loads(tj) if tj else {})
+            if derived_seeds:
+                stats["seeds"] += len(derived_seeds)
+                rem_db = {}
+                for ms, items in need_db.items():
+                    dent = derived_seeds.get(ms)
+                    if dent is None:
+                        rem_db[ms] = items
+                        continue
+                    sver, tmap = dent
+                    if sver < 2:
+                        continue
+                    for r, last in items:
+                        if str(r.get("reason") or "") in pa.SET_FAULT_REASONS:
+                            r["_serr_tag"] = "fault"
+                            stats["from_db"] += 1
+                        else:
+                            t_key = f"{float(last['t']):.3f}"
+                            tag = tmap.get(t_key)
+                            if tag is not None:
+                                r["_serr_tag"] = tag
+                                stats["from_db"] += 1
+        if rem_db:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(vbr_replays)")}
+            if "snaps_json" in cols and "has_spatial" in cols:
+                for mj, sj in con.execute(
+                    "SELECT meta_json, snaps_json FROM vbr_replays WHERE has_spatial >= 2 AND snaps_json IS NOT NULL"
+                ):
+                    meta = json.loads(mj)
+                    ms = str(meta.get("match_seed") or "")
+                    if not ms or ms not in rem_db:
+                        continue
+                    snaps = json.loads(sj)
+                    if snaps:
+                        prev = seed_snaps.get(ms)
+                        if prev is None or len(snaps) > len(prev[0]):
+                            seed_snaps[ms] = (snaps, [float(sn[0]) for sn in snaps])
     finally:
         con.close()
 
-    stats["seeds"] = len(seed_snaps)
-    for ms, items in need_db.items():
+    stats["seeds"] += len(seed_snaps)
+    for ms, items in rem_db.items():
         ent = seed_snaps.get(ms)
         if ent is None:
             continue
@@ -472,21 +501,38 @@ def attach_match_setter_err_ctx(
     rallies: list[dict],
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
+    packed=None,
 ) -> None:
-    """Attach `[whiff_n, bad_n, fault_n]` from `r['_serr_tag']` into Match Recap `row[21]['st']`."""
-    if not rallies or not match_to_sess_name:
+    """Attach `[whiff_n, bad_n, fault_n]` from `r['_serr_tag']` or `packed.r_serr_tag` into Match Recap `row[21]['st']`."""
+    if not match_to_sess_name:
         return
     sess_tags: dict[str, list[tuple[str, str]]] = {}
-    for r in rallies:
-        tag = r.get("_serr_tag")
-        if tag not in ("whiff", "bad", "fault"):
-            continue
-        cs = r.get("contacts") or []
-        if not cs:
-            continue
-        kp = cs[-1].get("key")
-        if kp and not kp.startswith("CPU::"):
-            sess_tags.setdefault(r["session"], []).append((kp, tag))
+    tag_names = ("", "whiff", "bad", "fault")
+    if packed is not None and getattr(packed, "r_serr_tag", None) is not None:
+        import numpy as np
+        tagged = np.flatnonzero(packed.r_serr_tag > 0)
+        for ri in tagged.tolist():
+            tag_id = int(packed.r_serr_tag[ri])
+            if tag_id not in (1, 2, 3) or int(packed.r_lens[ri]) <= 0:
+                continue
+            ci_last = int(packed.r_ends[ri]) - 1
+            pid = int(packed.c_pid[ci_last])
+            if pid < 0 or pid == packed.cpu_pid:
+                continue
+            kp = packed.pid_keys[pid]
+            if kp and not kp.startswith("CPU::"):
+                sess_tags.setdefault(packed.sess_names[int(packed.r_sess[ri])], []).append((kp, tag_names[tag_id]))
+    elif rallies:
+        for r in rallies:
+            tag = r.get("_serr_tag")
+            if tag not in ("whiff", "bad", "fault"):
+                continue
+            cs = r.get("contacts") or []
+            if not cs:
+                continue
+            kp = cs[-1].get("key")
+            if kp and not kp.startswith("CPU::"):
+                sess_tags.setdefault(r["session"], []).append((kp, tag))
     if not sess_tags:
         return
 

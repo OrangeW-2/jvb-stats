@@ -358,6 +358,16 @@ def attach_match_box_counts(
                 row[21] = ctx
 
 
+def _in_sorted_i64(sorted_arr: np.ndarray, values: np.ndarray) -> np.ndarray:
+    n = int(sorted_arr.size)
+    if n == 0:
+        return np.zeros(values.shape, dtype=bool)
+    flat = values.ravel()
+    idx = np.searchsorted(sorted_arr, flat)
+    clipped = np.minimum(idx, n - 1)
+    return ((idx < n) & (sorted_arr[clipped] == flat)).reshape(values.shape)
+
+
 def attach_match_box_counts_packed(
     sheets: dict[str, list[list]],
     match_to_sess_name: dict[int, str],
@@ -367,23 +377,23 @@ def attach_match_box_counts_packed(
     display_names: dict[str, str],
     epas_flat: np.ndarray | None = None,
 ) -> None:
-    """Vectorized per-match box-count and EPA-breakdown attachment over PackedRallies."""
+    """Single-pass globalized per-match box-count and EPA-breakdown attachment over PackedRallies."""
     sess_to_id = {s: i for i, s in enumerate(p.sess_names)}
     sess_to_matches: dict[int, list[int]] = defaultdict(list)
     for mi, sname in match_to_sess_name.items():
         if sheets.get(str(mi)) and sname in sess_to_id:
             sess_to_matches[sess_to_id[sname]].append(mi)
-    if not sess_to_matches:
+    if not sess_to_matches or p.n_r == 0 or p.n_c == 0:
         return
     if epas_flat is not None and len(epas_flat) != p.n_c:
         raise ValueError(f"epas_flat length {len(epas_flat)} != packed contacts {p.n_c}")
 
-    r_order = np.argsort(p.r_sess, kind="stable")
-    s_sorted = p.r_sess[r_order]
-    bounds = np.flatnonzero(np.diff(s_sorted)) + 1
-    starts = np.concatenate(([0], bounds))
-    ends = np.concatenate((bounds, [s_sorted.size]))
-    sess_r_slice: dict[int, np.ndarray] = {int(s_sorted[st]): r_order[st:en] for st, en in zip(starts, ends)}
+    # Partition into disjoint 1-to-1 batches (production is always a single batch of all matches).
+    max_mult = max(len(v) for v in sess_to_matches.values())
+    batches: list[list[tuple[int, int]]] = [[] for _ in range(max_mult)]
+    for si, mis in sess_to_matches.items():
+        for bi, mi in enumerate(mis):
+            batches[bi].append((si, mi))
 
     k2id = p.kind_to_id
     set_id = k2id.get("set", -1)
@@ -421,21 +431,58 @@ def attach_match_box_counts_packed(
         (mmr_key_to_idx.get(pk, -1), display_names.get(pk) or (f"Player …{pk[-4:]}" if pk.startswith("SID::") else pk.split("::", 1)[-1]))
         for pk in p.pid_keys
     ]
+    n_sess = len(p.sess_names)
+    k2p = p.key_to_pid
+    epas_arr = np.asarray(epas_flat, dtype=np.float64) if epas_flat is not None else None
 
-    for si, mis in sess_to_matches.items():
-        r_idx = sess_r_slice.get(si)
-        if r_idx is None or r_idx.size == 0:
+    for batch in batches:
+        n_m = len(batch)
+        if n_m == 0:
             continue
-        rlens = p.r_lens[r_idx]
-        rstarts = p.r_starts[r_idx]
-        tot_c = int(rlens.sum())
-        if tot_c == 0:
-            continue
-        c_local_r = np.repeat(np.arange(r_idx.size, dtype=np.int32), rlens)
-        c_starts_rep = np.repeat(rstarts, rlens)
-        c_offs = np.arange(tot_c, dtype=np.int32) - np.repeat(np.cumsum(rlens) - rlens, rlens)
-        cidx = c_starts_rep + c_offs
+        sess_to_lm = np.full(n_sess, -1, dtype=np.int32)
+        lm_to_mi = np.empty(n_m, dtype=np.int32)
+        ta_k_list: list[int] = []
+        tb_k_list: list[int] = []
+        for lm, (si, mi) in enumerate(batch):
+            sess_to_lm[si] = lm
+            lm_to_mi[lm] = mi
+            m = matches[mi]
+            base_k = lm * n_pid
+            for k in m.team_a:
+                if (pid := k2p.get(k)) is not None:
+                    ta_k_list.append(base_k + pid)
+            for k in m.team_b:
+                if (pid := k2p.get(k)) is not None:
+                    tb_k_list.append(base_k + pid)
 
+        r_lm_all = sess_to_lm[p.r_sess]
+        r_sel = np.flatnonzero((r_lm_all >= 0) & (p.r_lens > 0))
+        if r_sel.size == 0:
+            continue
+        r_lm = r_lm_all[r_sel]
+
+        ta_keys = pa.unique_sorted(np.asarray(ta_k_list, dtype=np.int64)) if ta_k_list else np.empty(0, dtype=np.int64)
+        tb_keys = pa.unique_sorted(np.asarray(tb_k_list, dtype=np.int64)) if tb_k_list else np.empty(0, dtype=np.int64)
+        tp_s = p.tp_pad[r_sel]
+        tn_s = p.tn_pad[r_sel]
+        sids = np.arange(tp_s.shape[1], dtype=np.int32)[None, :]
+        tp_v = sids < p.tp_len_pad[r_sel][:, None]
+        tn_v = sids < p.tn_len_pad[r_sel][:, None]
+        base_r = r_lm.astype(np.int64)[:, None] * n_pid
+        tp_k = base_r + tp_s
+        tn_k = base_r + tn_s
+        a_hit = (tp_v & _in_sorted_i64(ta_keys, tp_k)).sum(axis=1) + (tn_v & _in_sorted_i64(tb_keys, tn_k)).sum(axis=1)
+        b_hit = (tp_v & _in_sorted_i64(tb_keys, tp_k)).sum(axis=1) + (tn_v & _in_sorted_i64(ta_keys, tn_k)).sum(axis=1)
+        pos_ab_sel = np.where(a_hit >= b_hit, 0, 1).astype(np.int8)
+        r_pos_ab = np.zeros(p.n_r, dtype=np.int8)
+        r_pos_ab[r_sel] = pos_ab_sel
+
+        c_lm_all = r_lm_all[p.c_rally]
+        cidx = np.flatnonzero(c_lm_all >= 0)
+        if cidx.size == 0:
+            continue
+        c_lm = c_lm_all[cidx]
+        c_rally = p.c_rally[cidx]
         ck = p.c_kind[cidx]
         cs = p.c_side[cidx]
         ct = p.c_touch[cidx]
@@ -446,23 +493,19 @@ def attach_match_box_counts_packed(
         cnxt_s = p.c_next_side[cidx]
         cnxt_k = p.c_next_kind[cidx]
         c_hum = (cpid >= 0) & pid_hum[np.clip(cpid, 0, n_pid - 1)]
-        c_rally = p.c_rally[cidx]
         c_blk_ok = p.r_block_ok[c_rally]
-
         c_valid_sd = (cs == 1) | (cs == -1)
-        has_prev = c_offs > 0
-        prev_pos = np.maximum(0, np.arange(tot_c, dtype=np.int32) - 1)
-        c_prev_same = has_prev & c_valid_sd & (cs[prev_pos] == cs)
-        c_prev_srv = has_prev & (ck[prev_pos] == srv_id)
+        c_pos = p.c_pos[cidx]
+        has_prev = c_pos > 0
+        c_prev_same = has_prev & c_valid_sd & (p.c_prev_side[cidx] == cs)
+        c_prev_srv = has_prev & (p.c_prev_kind[cidx] == srv_id)
         c_next_same = (~clast) & c_valid_sd & (cnxt_s == cs)
         c_rsn = p.r_reason_id[c_rally]
         c_fault = rsn_fault[c_rsn]
         c_srv_foul = rsn_srv_foul[c_rsn]
         c_has_rsn = rsn_nonempty[c_rsn]
-        c_open_def_drop = _open_def_drop_mask_packed(p, cidx, c_rally, ck, bump_id, c_has_rsn)
         c_srv_foul_followup = c_prev_same & c_prev_srv & c_srv_foul
 
-        # Mutually exclusive self-inflicted errors across all contacts (incl. CPU/subs for team totals).
         c_err_srv = (ck == srv_id) & c_valid_sd & (~cwon) & (
             (clast & (~c_srv_foul_followup)) | (cpen & c_next_same & c_srv_foul)
         )
@@ -480,187 +523,194 @@ def attach_match_box_counts_packed(
         )
         c_self_err = c_err_srv | c_err_hit | c_err_set | c_err_other
 
-        tp_s = p.tp_pad[r_idx]
-        tn_s = p.tn_pad[r_idx]
-        tp_len = p.tp_len_pad[r_idx]
-        tn_len = p.tn_len_pad[r_idx]
-        sids = np.arange(tp_s.shape[1], dtype=np.int32)[None, :]
-        tp_v = sids < tp_len[:, None]
-        tn_v = sids < tn_len[:, None]
-        r_has_c = rlens > 0
-        r_idx_hc = r_idx[r_has_c]
-        r_last_c = p.r_ends[r_idx_hc] - 1
-        r_w = p.r_win[r_idx_hc]
-        r_fault_hc = rsn_fault[p.r_reason_id[r_idx_hc]]
+        c_ab = np.where(cs == 1, r_pos_ab[c_rally], 1 - r_pos_ab[c_rally]).astype(np.int32)
+
+        # Team totals (tw, td, te) across all matched matches in one pass.
+        r_last_c = p.r_ends[r_sel] - 1
+        r_w = p.r_win[r_sel]
+        r_fault_hc = rsn_fault[p.r_reason_id[r_sel]]
         r_last_k = p.c_kind[r_last_c]
         r_last_is_dir = (
             (~r_fault_hc)
             & (p.c_side[r_last_c] == r_w)
             & dir_k[r_last_k]
-            & ((r_last_k != blk_id) | p.r_block_ok[r_idx_hc])
+            & ((r_last_k != blk_id) | p.r_block_ok[r_sel])
         )
-        r_has_self_err = np.zeros(r_idx.size, dtype=bool)
+        r_has_self_err = np.zeros(p.n_r, dtype=bool)
         if c_self_err.any():
-            r_has_self_err[c_local_r[c_self_err]] = True
-        r_unattr_fault_hc = (~r_has_self_err[r_has_c]) & r_fault_hc
+            r_has_self_err[c_rally[c_self_err]] = True
+        r_unattr_fault_hc = (~r_has_self_err[r_sel]) & r_fault_hc
 
-        for mi in mis:
-            rows = sheets.get(str(mi))
-            if not rows:
-                continue
-            m = matches[mi]
-            in_ta = np.zeros(n_pid, dtype=bool)
-            in_tb = np.zeros(n_pid, dtype=bool)
-            for k in m.team_a:
-                if (pid := p.key_to_pid.get(k)) is not None:
-                    in_ta[pid] = True
-            for k in m.team_b:
-                if (pid := p.key_to_pid.get(k)) is not None:
-                    in_tb[pid] = True
-            a_hit = (tp_v & in_ta[tp_s]).sum(axis=1) + (tn_v & in_tb[tn_s]).sum(axis=1)
-            b_hit = (tp_v & in_tb[tp_s]).sum(axis=1) + (tn_v & in_ta[tn_s]).sum(axis=1)
-            pos_ab = np.where(a_hit >= b_hit, 0, 1)
-            neg_ab = 1 - pos_ab
-            c_ab = np.where(cs == 1, pos_ab[c_local_r], neg_ab[c_local_r])
+        w_ab = np.where(r_w == 1, pos_ab_sel, 1 - pos_ab_sel).astype(np.int32)
+        l_ab = 1 - w_ab
+        r_w_bin = r_lm * 2 + w_ab
+        r_l_bin = r_lm * 2 + l_ab
+        tw_all = np.bincount(r_w_bin, minlength=2 * n_m).reshape(n_m, 2)
+        td_all = np.bincount(r_w_bin[r_last_is_dir], minlength=2 * n_m).reshape(n_m, 2) if r_last_is_dir.any() else np.zeros((n_m, 2), dtype=np.int64)
+        te_all = (
+            np.bincount((c_lm[c_self_err] * 2 + c_ab[c_self_err]), minlength=2 * n_m).reshape(n_m, 2)
+            if c_self_err.any() else np.zeros((n_m, 2), dtype=np.int64)
+        )
+        if r_unattr_fault_hc.any():
+            te_all += np.bincount(r_l_bin[r_unattr_fault_hc], minlength=2 * n_m).reshape(n_m, 2)
 
-            is_set2_h = (ct == 2) & (ck == set_id) & c_hum & c_valid_sd
-            is_desig_pid = np.zeros(n_pid, dtype=bool)
-            if is_set2_h.any():
-                hp = cpid[is_set2_h]
-                hab = c_ab[is_set2_h]
-                side_set2_0 = int((hab == 0).sum())
-                side_set2_1 = int((hab == 1).sum())
-                v0 = np.bincount(hp[hab == 0], minlength=n_pid)
-                v1 = np.bincount(hp[hab == 1], minlength=n_pid)
-                is_desig_pid = (
-                    ((v0 >= 4) & (v0 >= 0.4 * max(1, side_set2_0)))
-                    | ((v1 >= 4) & (v1 >= 0.4 * max(1, side_set2_1)))
+        # Designated setter per (lm, pid) matching >=4 2T human sets and >=40% team share.
+        is_set2_h = (ct == 2) & (ck == set_id) & c_hum & c_valid_sd
+        if is_set2_h.any():
+            s2_side = c_lm[is_set2_h] * 2 + c_ab[is_set2_h]
+            side_tot = np.bincount(s2_side, minlength=2 * n_m)
+            s2_keys = s2_side.astype(np.int64) * n_pid + cpid[is_set2_h]
+            u_s2, s2_cnt = np.unique(s2_keys, return_counts=True)
+            u_side = (u_s2 // n_pid).astype(np.int32)
+            ok_ds = (s2_cnt >= 4) & (s2_cnt >= 0.4 * np.maximum(1, side_tot[u_side]))
+            desig_mp_keys = (
+                pa.unique_sorted(((u_side[ok_ds] // 2).astype(np.int64) * n_pid) + (u_s2[ok_ds] % n_pid))
+                if ok_ds.any() else np.empty(0, dtype=np.int64)
+            )
+        else:
+            desig_mp_keys = np.empty(0, dtype=np.int64)
+
+        # Filter to human contacts whose (lm, pid) maps to a row in sheets[str(mi)].
+        hum_idx = np.flatnonzero(c_hum)
+        if hum_idx.size:
+            mp_keys_h = c_lm[hum_idx].astype(np.int64) * n_pid + cpid[hum_idx]
+            u_mp_cand = pa.unique_sorted(mp_keys_h)
+            u_lm_c = (u_mp_cand // n_pid).astype(np.int32)
+            u_pid_c = (u_mp_cand % n_pid).astype(np.int32)
+            row_maps = [{(int(r[1]), str(r[0])): r for r in sheets[str(int(lm_to_mi[lm]))]} for lm in range(n_m)]
+            keep_u = np.fromiter(
+                (pid_ident[int(pid_v)] in row_maps[int(lm_v)] for lm_v, pid_v in zip(u_lm_c.tolist(), u_pid_c.tolist())),
+                dtype=bool, count=u_mp_cand.size,
+            )
+            u_mp = u_mp_cand[keep_u]
+        else:
+            row_maps = [{(int(r[1]), str(r[0])): r for r in sheets[str(int(lm_to_mi[lm]))]} for lm in range(n_m)]
+            u_mp = np.empty(0, dtype=np.int64)
+
+        n_u = int(u_mp.size)
+        bx_mat = np.zeros((n_u, BX_LEN), dtype=np.int64)
+        ep_sums = np.zeros((n_u, EP_CATS), dtype=np.float64) if epas_arr is not None else None
+        ep_cnts = np.zeros((n_u, EP_CATS), dtype=np.int64) if epas_arr is not None else None
+
+        if n_u > 0:
+            pos_h = np.searchsorted(u_mp, mp_keys_h)
+            pos_cl = np.minimum(pos_h, n_u - 1)
+            ok_h = (pos_h < n_u) & (u_mp[pos_cl] == mp_keys_h)
+            hm = hum_idx[ok_h]
+            loc = pos_cl[ok_h]
+            mp_sel = mp_keys_h[ok_h]
+
+            k_h = ck[hm]
+            t_h = ct[hm]
+            last_h = clast[hm]
+            pen_h = cpen[hm]
+            won_h = cwon[hm]
+            not_fault_h = ~c_fault[hm]
+            blk_nxt_loss = pen_h & (cnxt_s[hm] != cs[hm]) & (cnxt_k[hm] == blk_id) & (~won_h)
+            desig_h = _in_sorted_i64(desig_mp_keys, mp_sel)
+            is_2t = (t_h == 2) & set_off_k[k_h] & desig_h
+            not_2t = ~is_2t
+            is_atk = not_2t & att_k[k_h]
+            is_set = not_2t & (k_h == set_id)
+            nxt_k_h = cnxt_k[hm]
+            set_tma = (
+                is_set
+                & c_valid_sd[hm]
+                & (~last_h)
+                & (cnxt_s[hm] == cs[hm])
+                & (nxt_k_h >= 0)
+                & att_k[np.where(nxt_k_h >= 0, nxt_k_h, 0)]
+            )
+            cidx_h = cidx[hm]
+            rem_l_h = p.c_rlen[cidx_h] - 2 - p.c_pos[cidx_h]
+            opp_a_h = p.c_opp_after[cidx_h]
+            set_ast = set_tma & ((rem_l_h - opp_a_h) == 0) & (opp_a_h <= 1) & won_h
+            is_blk = not_2t & (k_h == blk_id) & c_blk_ok[hm]
+            is_srv = not_2t & (k_h == srv_id)
+            is_def = not_2t & def_k[k_h]
+            def_term_loss = is_def & last_h & (~won_h)
+            open_drop_h = np.zeros(k_h.size, dtype=bool)
+            if def_term_loss.any():
+                dt_idx = np.flatnonzero(def_term_loss)
+                dt_c = cidx_h[dt_idx]
+                open_drop_h[dt_idx] = _open_def_drop_mask_packed(
+                    p, dt_c, p.c_rally[dt_c], k_h[dt_idx], bump_id, c_has_rsn[hm[dt_idx]]
                 )
 
-            w_ab = np.where(r_w == 1, pos_ab[r_has_c], neg_ab[r_has_c])
-            l_ab = 1 - w_ab
-            tw = [int((w_ab == 0).sum()), int((w_ab == 1).sum())]
-            td = [int(((w_ab == 0) & r_last_is_dir).sum()), int(((w_ab == 1) & r_last_is_dir).sum())]
-            te = [
-                int((c_self_err & (c_ab == 0)).sum() + (r_unattr_fault_hc & (l_ab == 0)).sum()),
-                int((c_self_err & (c_ab == 1)).sum() + (r_unattr_fault_hc & (l_ab == 1)).sum()),
-            ]
+            conds = (
+                is_atk & last_h & won_h & not_fault_h,
+                is_atk,
+                is_atk & c_err_hit[hm],
+                is_atk & (~last_h) & blk_nxt_loss,
+                is_2t & last_h & won_h & not_fault_h,
+                is_2t,
+                is_2t & ((last_h & (~won_h)) | ((~last_h) & blk_nxt_loss)),
+                None,
+                is_blk & last_h & won_h & not_fault_h,
+                is_blk,
+                is_srv & last_h & won_h & not_fault_h,
+                is_srv,
+                c_err_srv[hm],
+                is_def & (k_h == rcv_id),
+                is_def & (k_h == dig_id),
+                is_def,
+                def_term_loss & (~open_drop_h),
+                c_err_hit[hm],
+                c_err_set[hm],
+                c_err_other[hm],
+                def_term_loss & open_drop_h,
+                is_set,
+                set_ast,
+                set_tma,
+            )
+            for col_i, m_c in enumerate(conds):
+                if m_c is not None and m_c.any():
+                    bx_mat[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
 
-            row_by_id = {(int(r[1]), str(r[0])): r for r in rows}
-            active_pids = np.unique(cpid[c_hum])
-            valid_pid_mask = np.zeros(n_pid, dtype=bool)
-            for ap in active_pids.tolist():
-                if pid_ident[ap] in row_by_id:
-                    valid_pid_mask[ap] = True
-            hm = c_hum & valid_pid_mask[np.clip(cpid, 0, n_pid - 1)]
-            if not hm.any():
-                bx_map = {}
-                ep_map = {}
-            else:
-                p_h = cpid[hm]
-                k_h = ck[hm]
-                t_h = ct[hm]
-                last_h = clast[hm]
-                pen_h = cpen[hm]
-                won_h = cwon[hm]
-                not_fault_h = ~c_fault[hm]
-                blk_nxt_loss = pen_h & (cnxt_s[hm] != cs[hm]) & (cnxt_k[hm] == blk_id) & (~won_h)
-                desig_h = is_desig_pid[p_h]
-                is_2t = (t_h == 2) & set_off_k[k_h] & desig_h
-                not_2t = ~is_2t
-                is_atk = not_2t & att_k[k_h]
-                is_set = not_2t & (k_h == set_id)
-                nxt_k_h = cnxt_k[hm]
-                set_tma = (
-                    is_set
-                    & c_valid_sd[hm]
-                    & (~last_h)
-                    & (cnxt_s[hm] == cs[hm])
-                    & (nxt_k_h >= 0)
-                    & att_k[np.where(nxt_k_h >= 0, nxt_k_h, 0)]
-                )
-                cidx_h = cidx[hm]
-                rem_l_h = p.c_rlen[cidx_h] - 2 - p.c_pos[cidx_h]
-                opp_a_h = p.c_opp_after[cidx_h]
-                set_ast = set_tma & ((rem_l_h - opp_a_h) == 0) & (opp_a_h <= 1) & won_h
-                is_blk = not_2t & (k_h == blk_id) & c_blk_ok[hm]
-                is_srv = not_2t & (k_h == srv_id)
-                is_def = not_2t & def_k[k_h]
-
-                conds = [
-                    is_atk & last_h & won_h & not_fault_h,
-                    is_atk,
-                    is_atk & c_err_hit[hm],
-                    is_atk & (~last_h) & blk_nxt_loss,
-                    is_2t & last_h & won_h & not_fault_h,
-                    is_2t,
-                    is_2t & ((last_h & (~won_h)) | ((~last_h) & blk_nxt_loss)),
-                    np.zeros(p_h.size, dtype=bool),
-                    is_blk & last_h & won_h & not_fault_h,
-                    is_blk,
-                    is_srv & last_h & won_h & not_fault_h,
-                    is_srv,
-                    c_err_srv[hm],
-                    is_def & (k_h == rcv_id),
-                    is_def & (k_h == dig_id),
-                    is_def,
-                    is_def & last_h & (~won_h) & (~c_open_def_drop[hm]),
-                    c_err_hit[hm],
-                    c_err_set[hm],
-                    c_err_other[hm],
-                    is_def & last_h & (~won_h) & c_open_def_drop[hm],
-                    is_set,
-                    set_ast,
-                    set_tma,
-                ]
-                u_pids = np.unique(p_h)
-                loc = np.searchsorted(u_pids, p_h)
-                n_u = u_pids.size
-                mat = np.zeros((n_u, BX_LEN), dtype=np.int64)
-                for col_i, m_c in enumerate(conds):
+            if epas_arr is not None and ep_sums is not None and ep_cnts is not None:
+                e_h = epas_arr[cidx_h]
+                m_atk = not_2t & att_k[k_h]
+                m_set = not_2t & (k_h == set_id)
+                m_blk_all = not_2t & (k_h == blk_id)
+                m_srv_all = not_2t & (k_h == srv_id)
+                m_def_all = not_2t & def_k[k_h]
+                m_oth = ~(m_atk | is_2t | m_set | m_blk_all | m_srv_all | m_def_all)
+                for col_i, m_c in enumerate((m_atk, is_2t, m_set, m_blk_all, m_srv_all, m_def_all, m_oth)):
                     if m_c.any():
-                        mat[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
-                bx_map = {pid_ident[int(u_pids[j])]: mat[j].tolist() for j in range(n_u)}
-                ep_map = {}
-                if epas_flat is not None:
-                    e_h = np.asarray(epas_flat[cidx[hm]], dtype=np.float64)
-                    # Exhaustive, disjoint partition matching every human contact summed into row[4].
-                    m_atk = not_2t & att_k[k_h]
-                    m_set = not_2t & (k_h == set_id)
-                    m_blk_all = not_2t & (k_h == blk_id)
-                    m_srv_all = not_2t & (k_h == srv_id)
-                    m_def_all = not_2t & def_k[k_h]
-                    m_oth = ~(m_atk | is_2t | m_set | m_blk_all | m_srv_all | m_def_all)
-                    ep_sums = np.zeros((n_u, EP_CATS), dtype=np.float64)
-                    ep_cnts = np.zeros((n_u, EP_CATS), dtype=np.int64)
-                    for col_i, m_c in enumerate((m_atk, is_2t, m_set, m_blk_all, m_srv_all, m_def_all, m_oth)):
-                        if m_c.any():
-                            ep_sums[:, col_i] = np.bincount(loc[m_c], weights=e_h[m_c], minlength=n_u)
-                            ep_cnts[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
-                    ep_map = {
-                        pid_ident[int(u_pids[j])]: (ep_sums[j], ep_cnts[j].tolist())
-                        for j in range(n_u)
-                    }
+                        ep_sums[:, col_i] = np.bincount(loc[m_c], weights=e_h[m_c], minlength=n_u)
+                        ep_cnts[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
 
-            for row_i, row in enumerate(rows):
-                ik = (int(row[1]), str(row[0]))
-                bx = bx_map.get(ik)
-                ep_raw = ep_map.get(ik)
-                has_ep = ep_raw is not None and sum(ep_raw[1]) > 0
-                if bx is None and not has_ep and row_i != 0:
-                    continue
+        # Scatter computed bx/ep/team totals back into sheet rows.
+        has_r_lm = np.zeros(n_m, dtype=bool)
+        has_r_lm[r_lm] = True
+        u_lm = (u_mp // n_pid).astype(np.int32)
+        u_pid = (u_mp % n_pid).astype(np.int32)
+        u_bounds = np.searchsorted(u_lm, np.arange(n_m + 1, dtype=np.int32))
+        for lm in range(n_m):
+            if not has_r_lm[lm]:
+                continue
+            rows = sheets[str(int(lm_to_mi[lm]))]
+            st, en = int(u_bounds[lm]), int(u_bounds[lm + 1])
+            rmap = row_maps[lm]
+            for j in range(st, en):
+                row = rmap[pid_ident[int(u_pid[j])]]
                 while len(row) < 22:
                     row.append(None)
                 ctx = row[21] if isinstance(row[21], dict) else {}
-                if bx is not None:
-                    ctx["bx"] = bx
-                if has_ep:
-                    ctx["ep"] = _round_ep_to_total(ep_raw[0], ep_raw[1], float(row[4] or 0.0)) + ep_raw[1]
-                if row_i == 0:
-                    ctx["tw"] = tw
-                    ctx["td"] = td
-                    ctx["te"] = te
+                ctx["bx"] = bx_mat[j].tolist()
+                if ep_sums is not None and ep_cnts is not None:
+                    cnt_l = ep_cnts[j].tolist()
+                    if sum(cnt_l) > 0:
+                        ctx["ep"] = _round_ep_to_total(ep_sums[j], cnt_l, float(row[4] or 0.0)) + cnt_l
                 row[21] = ctx
+            row0 = rows[0]
+            while len(row0) < 22:
+                row0.append(None)
+            ctx0 = row0[21] if isinstance(row0[21], dict) else {}
+            ctx0["tw"] = [int(tw_all[lm, 0]), int(tw_all[lm, 1])]
+            ctx0["td"] = [int(td_all[lm, 0]), int(td_all[lm, 1])]
+            ctx0["te"] = [int(te_all[lm, 0]), int(te_all[lm, 1])]
+            row0[21] = ctx0
 
 
 def _num_or_zero(val: Any) -> float:

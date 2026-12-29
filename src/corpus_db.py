@@ -176,6 +176,8 @@ def init_db(db_path: pathlib.Path) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(_SCHEMA_SQL)
         _cc.ensure_compat_columns(conn)
+        import pbp_packed_io
+        pbp_packed_io.ensure_cache_tables(conn)
 
         row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is not None:

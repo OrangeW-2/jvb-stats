@@ -184,20 +184,24 @@ def _fold_array(p, sess_fold):
     return fold_of_sess[p.r_sess] if p.n_r else np.zeros(0, dtype=np.int32)
 
 
-def _group_values(fold: np.ndarray, code: np.ndarray, vals: np.ndarray, n_folds: int, max_code: int):
+def _group_values(fold: np.ndarray, code: np.ndarray, vals: np.ndarray, n_folds: int, max_code: int, *, sort_vals: bool = True):
     out: list[dict[int, np.ndarray]] = [dict() for _ in range(n_folds)]
     if fold.size == 0:
         return out
-    order = np.lexsort((vals, code, fold))
+    key = fold.astype(np.int64) * (max_code + 1) + code
+    order = np.argsort(key)
+    k_s = key[order]
     f_s = fold[order]
     c_s = code[order]
     v_s = vals[order]
-    key = f_s.astype(np.int64) * (max_code + 1) + c_s
-    bounds = np.flatnonzero(np.diff(key)) + 1
+    bounds = np.flatnonzero(np.diff(k_s)) + 1
     starts = np.concatenate(([0], bounds))
-    ends = np.concatenate((bounds, [key.size]))
+    ends = np.concatenate((bounds, [k_s.size]))
     for s, e in zip(starts, ends):
-        out[int(f_s[s])][int(c_s[s])] = v_s[s:e]
+        sl = v_s[s:e]
+        if sort_vals and sl.size > 1:
+            sl.sort()
+        out[int(f_s[s])][int(c_s[s])] = sl
     return out
 
 
@@ -229,7 +233,7 @@ def build_fold_stats(
     c_set[c_hum] = set_mat[c_sess[c_hum], p.c_pid[c_hum]]
     c_spk[c_hum] = spk_mat[c_sess[c_hum], p.c_pid[c_hum]]
 
-    # pow_f: all non-float serves
+    # pow_f: all non-float serves (np.partition in _fit_fold_from_stats does not require sorted values)
     pf_mask = ~((p.c_kind == serve_id) & p.c_is_flt)
     pow_groups = _group_values(
         c_fold[pf_mask],
@@ -237,6 +241,7 @@ def build_fold_stats(
         p.c_pow[pf_mask],
         n_folds,
         n_k,
+        sort_vals=False,
     )
     pow_f = []
     for fold in range(n_folds):
@@ -547,6 +552,31 @@ def infer_sub_team_ab(rallies: list[dict], sess: str, ta: set[str], tb: set[str]
                 continue
             side_i = 0 if a_hit > b_hit else 1
             for k in tp:
+                if k and not k.startswith("CPU::") and k not in ta and k not in tb:
+                    v = votes.setdefault(k, [0, 0])
+                    v[side_i] += 1
+    return {k: (1 if v[1] > v[0] else 0) for k, v in votes.items()}
+
+
+def infer_sub_team_ab_packed(p, sess_idx: int, ta: set[str], tb: set[str]) -> dict[str, int]:
+    """Infer team_a (0) or team_b (1) for non-roster fill-ins directly from PackedRallies arrays."""
+    ris = np.flatnonzero(p.r_sess == sess_idx)
+    if ris.size == 0:
+        return {}
+    tp_pad = p.tp_pad[ris]; tn_pad = p.tn_pad[ris]
+    tp_len = p.tp_len_pad[ris]; tn_len = p.tn_len_pad[ris]
+    pid_keys = p.pid_keys; cpu_pid = p.cpu_pid
+    votes: dict[str, list[int]] = {}
+    for row_i in range(ris.size):
+        tp = [pid_keys[int(tp_pad[row_i, j])] for j in range(int(tp_len[row_i])) if int(tp_pad[row_i, j]) != cpu_pid]
+        tn = [pid_keys[int(tn_pad[row_i, j])] for j in range(int(tn_len[row_i])) if int(tn_pad[row_i, j]) != cpu_pid]
+        for s1, s2 in ((tp, tn), (tn, tp)):
+            a_hit = sum(1 for k in s1 if k in ta) + sum(1 for k in s2 if k in tb)
+            b_hit = sum(1 for k in s1 if k in tb) + sum(1 for k in s2 if k in ta)
+            if a_hit == b_hit:
+                continue
+            side_i = 0 if a_hit > b_hit else 1
+            for k in s1:
                 if k and not k.startswith("CPU::") and k not in ta and k not in tb:
                     v = votes.setdefault(k, [0, 0])
                     v[side_i] += 1

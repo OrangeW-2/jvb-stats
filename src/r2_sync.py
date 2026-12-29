@@ -593,7 +593,10 @@ def cmd_pull(args: argparse.Namespace) -> int:
 
     counts = {"sqlite": 0, "pbp_archive": 0, "baseline_zips": 0, "baseline_json_gz": 0, "legacy_corpus": 0, "community_inbox": 0}
     bootstrap_files: list[str] = []
-    needs_bootstrap = corpus_db.CORPUS_R2_KEY not in corpus_keys
+    import silver_split
+    has_hot = silver_split.CORPUS_HOT_R2_KEY in corpus_keys
+    pull_r2_key = silver_split.CORPUS_HOT_R2_KEY if has_hot else corpus_db.CORPUS_R2_KEY
+    needs_bootstrap = (not has_hot) and (corpus_db.CORPUS_R2_KEY not in corpus_keys)
     existing_snapshots = sorted(k for k in corpus_keys if k.startswith("corpus/snapshots/"))
     sub_keys = [
         key for key in sorted(raw_sub_keys.keys())
@@ -654,14 +657,10 @@ def cmd_pull(args: argparse.Namespace) -> int:
 
     sq_t = {"dl": 0.0, "decomp": 0.0, "zst_write": 0.0}
     def _pull_sqlite() -> str | None:
-        ts0 = time.perf_counter()
-        raw_zst, etag = client.get_bytes_with_etag(corpus_db.CORPUS_R2_KEY)
-        ts1 = time.perf_counter()
-        corpus_db.decompress_db_zst(raw_zst, out_dir / corpus_db.CORPUS_DB_FILENAME)
-        ts2 = time.perf_counter()
-        zst_path.write_bytes(raw_zst)
-        ts3 = time.perf_counter()
-        sq_t.update({"dl": ts1 - ts0, "decomp": ts2 - ts1, "zst_write": ts3 - ts2})
+        etag, st = silver_split.stream_download_zst_db(
+            client, pull_r2_key, zst_path, out_dir / corpus_db.CORPUS_DB_FILENAME,
+        )
+        sq_t.update(st)
         return etag
 
     def _download_to(key: str, dest: pathlib.Path) -> None:
@@ -697,6 +696,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
     if not needs_bootstrap:
         pending_doc["corpus_etag"] = corpus_etag
         pending_doc["corpus_zst"] = zst_path.name
+        pending_doc["corpus_r2_key"] = pull_r2_key
+        pending_doc["corpus_tier"] = "hot" if has_hot else "full"
     (out_dir / ".pending_inbox.json").write_text(json.dumps(pending_doc, indent=2), encoding="utf-8")
     _write_github_output(gh_out, has_work=has_work)
     print(f"Pulled R2 {client.bucket}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
@@ -884,9 +885,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     raise AssertionError(f"OOF role delta {dk}={val} exceeds zero-centering tolerance (< 0.1)")
 
         prev_db: pathlib.Path | None = getattr(args, "prev_db", None)
-        if prev_db is not None and prev_db.exists():
-            import corpus_db
-            corpus_db.verify_against_prev_db(prev_db, meta)
+        if prev_db is not None:
+            if prev_db.exists():
+                import corpus_db
+                corpus_db.verify_against_prev_db(prev_db, meta)
+            elif (prev_db.parent / ".prev_verify_counts.json").is_file():
+                import silver_split
+                silver_split.verify_against_prev_counts_file(prev_db.parent / ".prev_verify_counts.json", meta)
 
         for nf in node_futs:
             nf.result()
@@ -920,6 +925,9 @@ def main() -> int:
         p.add_argument("--dry-run", action="store_true")
         if cname == "validate-inbox":
             p.add_argument("--github-output", type=pathlib.Path, default=None)
+        if cname == "compact":
+            p.add_argument("--hot-cold", action="store_true", help="Archive raw payloads to monthly Cold shards and upload Hot DB")
+            p.add_argument("--allow-cache-only", action="store_true", help="Allow compacting cache/Hot migration updates even with 0 inbox bundles")
     p_hold = sub.add_parser("hold-inbox", help="Move pending inbox bundles to held/ without deleting dedupe markers.")
     p_hold.add_argument("--staging-dir", type=pathlib.Path, required=True)
     p_hold.add_argument("--bucket", default=None)

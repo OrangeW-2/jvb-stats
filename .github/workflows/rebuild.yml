@@ -93,21 +93,29 @@ jobs:
             SUB_DIR="_r2_staging/_validated"
             USED_VALIDATED="true"
           fi
+          DIAG_MODE="auto"
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            DIAG_MODE="always"
+          fi
           run_build_verify() {
             local sub_dir="$1"
             rm -rf _site _r2_staging/player_history.new.json.gz && \
             mkdir -p _site && \
-            python src/build_site.py --no-local --submissions "$sub_dir" $PBP_FLAG --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --timings-out _r2_staging/.timings_build.json --out _site/index.html --split && \
+            python src/build_site.py --no-local --submissions "$sub_dir" $PBP_FLAG --diagnostics-mode "$DIAG_MODE" --write-caches --history-file _r2_staging/player_history.json.gz --history-out _r2_staging/player_history.new.json.gz --timings-out _r2_staging/.timings_build.json --out _site/index.html --split && \
             test -d _site && \
             python src/r2_sync.py verify --html _site/index.html --prev-db _r2_staging/jvb.sqlite
           }
           if run_build_verify "$SUB_DIR"; then
             echo "needs_hold=false" >> "$GITHUB_OUTPUT"
-          elif [ "$USED_VALIDATED" = "true" ] && [ -f _r2_staging/jvb.sqlite ]; then
+          elif [ "$USED_VALIDATED" = "true" ] && { [ -f _r2_staging/jvb.sqlite ] || [ -f _r2_staging/jvb.sqlite.zst ]; }; then
             echo "::warning::Build or verify failed with validated inbox uploads; retrying with previous Silver DB."
             rm -rf _r2_staging/_prev_fallback
             mkdir -p _r2_staging/_prev_fallback
-            cp _r2_staging/jvb.sqlite _r2_staging/_prev_fallback/jvb.sqlite
+            if [ -f _r2_staging/jvb.sqlite ]; then
+              cp _r2_staging/jvb.sqlite _r2_staging/_prev_fallback/jvb.sqlite
+            else
+              python -c "import pathlib, sys; sys.path.insert(0, 'src'); import corpus_db; corpus_db.decompress_db_zst(pathlib.Path('_r2_staging/jvb.sqlite.zst').read_bytes(), pathlib.Path('_r2_staging/_prev_fallback/jvb.sqlite'))"
+            fi
             if run_build_verify _r2_staging/_prev_fallback; then
               echo "needs_hold=true" >> "$GITHUB_OUTPUT"
             else
@@ -247,13 +255,13 @@ jobs:
           npx --yes wrangler@4 pages deploy _site --project-name=jvbstats --branch=main --commit-dirty=true --commit-hash="${{ github.sha }}"
 
       - name: Archive and compact R2 submissions into Silver SQLite
-        if: steps.pull.outputs.has_work == 'true' && steps.build_verify.outputs.needs_hold != 'true'
+        if: steps.build_verify.outputs.needs_hold != 'true' && (steps.build_verify.outcome == 'success') && (steps.pull.outputs.has_work == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python src/r2_sync.py compact --staging-dir _r2_staging
+        run: python src/r2_sync.py compact --staging-dir _r2_staging --hot-cold --allow-cache-only
 
       - name: Notify Discord on failure
         if: failure()

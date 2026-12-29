@@ -604,7 +604,8 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
     vx_l: list[float] = []; vy_l: list[float] = []; vz_l: list[float] = []
     hw_l: list[float] = []; hl_l: list[float] = []; mode_l: list[int] = []  # 0=quad, 1=tip/dump, 2=float_srv
     d_gid: list[int] = []; d_sx: list[float] = []; d_sz: list[float] = []
-    for ri, r in enumerate(rallies):
+    r_iter = rallies.items() if isinstance(rallies, dict) else enumerate(rallies)
+    for ri, r in r_iter:
         snaps = r.get("_snaps"); smap = r.get("_slot_map")
         if not snaps or not smap:
             continue
@@ -766,7 +767,8 @@ def attach_match_spatial_libero(
     if not rallies or not match_to_sess_name:
         return
     sess_to_rallies: dict[str, list[tuple[int, dict]]] = {}
-    for ri, r in enumerate(rallies):
+    r_iter = rallies.items() if isinstance(rallies, dict) else enumerate(rallies)
+    for ri, r in r_iter:
         if r.get("_snaps") and r.get("_slot_map"):
             sess_to_rallies.setdefault(r["session"], []).append((ri, r))
     if not sess_to_rallies:

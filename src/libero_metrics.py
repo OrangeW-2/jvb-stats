@@ -227,6 +227,9 @@ def compute_libero_engine(
     role_code=None,
     role_delta=None,
     trend_cutoff: float | None = None,
+    diagnostics: bool = True,
+    warm_weights: dict | None = None,
+    weights_out: dict | None = None,
 ) -> dict[str, Any]:
     """Run full 5-fold OOF OAA + Two-Way + Prior-Informed Def-RAPM Libero engine."""
     import role_trends as rt
@@ -234,6 +237,7 @@ def compute_libero_engine(
         return libero_fast.compute_libero_engine_packed(
             packed, sess_fold, desig_setters, desig_spikers, v_sg_by_fold,
             recent_cutoff, check_invariants, rally_role_deltas, role_code, role_delta, trend_cutoff,
+            diagnostics=diagnostics, warm_weights=warm_weights, weights_out=weights_out,
         )
     cover_digs: list[dict[str, Any]] = []
     sec_events: list[dict[str, Any]] = []

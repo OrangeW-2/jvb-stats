@@ -117,19 +117,20 @@ def _sg_matvec(g: fast_ml.SparseGram, v: np.ndarray) -> np.ndarray:
 def _solve_prior_rapm_gram(
     g: fast_ml.SparseGram, xty: np.ndarray, def_list: list[str], h1_map: dict[str, float],
     alpha: float, active_def: np.ndarray | None = None,
-) -> dict[str, float]:
+    w_init: np.ndarray | None = None, tol: float = 1e-5,
+) -> tuple[dict[str, float], np.ndarray]:
     n_def_cols = len(def_list)
     if n_def_cols == 0 or g.n_obs == 0:
-        return {}
+        return {}, np.zeros(g.n_cols, dtype=np.float64)
     mu = np.zeros(g.n_cols, dtype=np.float64)
     for ci, k in enumerate(def_list):
         if active_def is None or active_def[ci]:
             mu[ci] = h1_map.get(k, 0.0)
     rhs = xty - _sg_matvec(g, mu)
-    coef, _ = fast_ml.ridge_solve_sparse_gram(g, rhs, 0.0, alpha, fit_intercept=False, tol=1e-8, max_iter=250)
+    coef, _ = fast_ml.ridge_solve_sparse_gram(g, rhs, 0.0, alpha, fit_intercept=False, w_init=w_init, tol=tol, max_iter=250)
     if active_def is None:
-        return {k: float(mu[ci] + coef[ci]) for ci, k in enumerate(def_list)}
-    return {k: float(mu[ci] + coef[ci]) for ci, k in enumerate(def_list) if active_def[ci]}
+        return {k: float(mu[ci] + coef[ci]) for ci, k in enumerate(def_list)}, coef
+    return {k: float(mu[ci] + coef[ci]) for ci, k in enumerate(def_list) if active_def[ci]}, coef
 
 
 def compute_libero_engine_packed(
@@ -144,6 +145,9 @@ def compute_libero_engine_packed(
     role_code=None,
     role_delta=None,
     trend_cutoff: float | None = None,
+    diagnostics: bool = True,
+    warm_weights: dict | None = None,
+    weights_out: dict | None = None,
 ):
     import libero_metrics as lm
     import role_trends as rt
@@ -742,21 +746,38 @@ def compute_libero_engine_packed(
     h1_o = _build_h1_map(halves[1], lm.OAA_OPP_SHRINK * 0.5)
     if n_threats and n_def_cols and x_prior_all is not None:
         y_prior_all = 100.0 * res_arr
-        even_idx = np.flatnonzero((tr_r & 1) == 0)
-        odd_idx = np.flatnonzero((tr_r & 1) == 1)
-        with ThreadPoolExecutor(max_workers=3) as ex:
-            f_ge = ex.submit(fast_ml.build_sparse_gram, x_prior_all.subset_rows(even_idx), y_prior_all[even_idx])
-            f_go = ex.submit(fast_ml.build_sparse_gram, x_prior_all.subset_rows(odd_idx), y_prior_all[odd_idx])
-            ge, xty_e, _ = f_ge.result()
-            go, xty_o, _ = f_go.result()
-            g_full = fast_ml.merge_sparse_grams([ge, go])
-            xty_full = xty_e + xty_o
-            f_h2 = ex.submit(_solve_prior_rapm_gram, g_full, xty_full, def_keys, h1_scaled, lm.DEF_RAPM_ALPHA)
-            f_h2e = ex.submit(_solve_prior_rapm_gram, ge, xty_e, def_keys, h1_e, lm.DEF_RAPM_ALPHA * 0.5, active_even)
-            f_h2o = ex.submit(_solve_prior_rapm_gram, go, xty_o, def_keys, h1_o, lm.DEF_RAPM_ALPHA * 0.5, active_odd)
-            h2_rapm = f_h2.result()
-            h2_e = f_h2e.result()
-            h2_o = f_h2o.result()
+        w_h2_init = None
+        wm_lib = (warm_weights or {}).get("lib_h2")
+        if isinstance(wm_lib, dict) and wm_lib:
+            w_tmp = np.zeros(n_cols_prior, dtype=np.float64)
+            hits = 0
+            for ci_d, dk_k in enumerate(def_keys):
+                if (v := wm_lib.get(dk_k)) is not None:
+                    w_tmp[ci_d] = float(v)
+                    hits += 1
+            if hits >= max(1, n_def_cols // 4):
+                w_h2_init = w_tmp
+        if diagnostics:
+            even_idx = np.flatnonzero((tr_r & 1) == 0)
+            odd_idx = np.flatnonzero((tr_r & 1) == 1)
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                f_ge = ex.submit(fast_ml.build_sparse_gram, x_prior_all.subset_rows(even_idx), y_prior_all[even_idx])
+                f_go = ex.submit(fast_ml.build_sparse_gram, x_prior_all.subset_rows(odd_idx), y_prior_all[odd_idx])
+                ge, xty_e, _ = f_ge.result()
+                go, xty_o, _ = f_go.result()
+                g_full = fast_ml.merge_sparse_grams([ge, go])
+                xty_full = xty_e + xty_o
+                h2_rapm, coef_h2 = _solve_prior_rapm_gram(g_full, xty_full, def_keys, h1_scaled, lm.DEF_RAPM_ALPHA, w_init=w_h2_init, tol=1e-5)
+                f_h2e = ex.submit(_solve_prior_rapm_gram, ge, xty_e, def_keys, h1_e, lm.DEF_RAPM_ALPHA * 0.5, active_even, coef_h2, 1e-4)
+                f_h2o = ex.submit(_solve_prior_rapm_gram, go, xty_o, def_keys, h1_o, lm.DEF_RAPM_ALPHA * 0.5, active_odd, coef_h2, 1e-4)
+                h2_e = f_h2e.result()[0]
+                h2_o = f_h2o.result()[0]
+        else:
+            g_full, xty_full, _ = fast_ml.build_sparse_gram(x_prior_all, y_prior_all)
+            h2_rapm, coef_h2 = _solve_prior_rapm_gram(g_full, xty_full, def_keys, h1_scaled, lm.DEF_RAPM_ALPHA, w_init=w_h2_init, tol=1e-5)
+            h2_e, h2_o = {}, {}
+        if weights_out is not None:
+            weights_out["lib_h2"] = {dk_k: float(coef_h2[ci_d]) for ci_d, dk_k in enumerate(def_keys)}
     else:
         h2_rapm, h2_e, h2_o = {}, {}, {}
     h4_by_k = {}
@@ -768,7 +789,7 @@ def compute_libero_engine_packed(
         {k: (lm.H4_PRIOR_WEIGHT * h1_e.get(k, 0.0) + (1.0 - lm.H4_PRIOR_WEIGHT) * h2_e.get(k, h1_e.get(k, 0.0)), halves[0][k]["opp_n"]) for k in halves[0]},
         {k: (lm.H4_PRIOR_WEIGHT * h1_o.get(k, 0.0) + (1.0 - lm.H4_PRIOR_WEIGHT) * h2_o.get(k, h1_o.get(k, 0.0)), halves[1][k]["opp_n"]) for k in halves[1]},
         lm.MIN_SPLIT_HALF_OPPS,
-    )
+    ) if diagnostics else None
     rel_h1 = lm._sb_from_halves(
         {k: (lm.OAA_SCALE_DEFAULT * 100.0 * (a["sum_oaa"] + a["sec_pure_sum"]) / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[0].items()},
         {k: (lm.OAA_SCALE_DEFAULT * 100.0 * (a["sum_oaa"] + a["sec_pure_sum"]) / max(1, a["opp_n"]), a["opp_n"]) for k, a in halves[1].items()},
