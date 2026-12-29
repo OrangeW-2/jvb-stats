@@ -68,6 +68,7 @@
       if (bx[13]) parts.push(`${bx[13]} rcv`);
       if (bx[14]) parts.push(`${bx[14]} dig`);
       if (bx[16]) parts.push(`${bx[16]} lost`);
+      if (bx.length > 20 && bx[20]) parts.push(`${bx[20]} open drop${bx[20] === 1 ? "" : "s"}`);
     }
     return parts.join(" · ");
   }
@@ -312,7 +313,8 @@
       : `<td class="mr-dash">-</td>`;
 
     const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined && r[19] !== null && r[19] !== undefined;
-    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} lost${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
+    const openDropTxt = (bx.length > 20 && bx[20]) ? ` · ${bx[20]} open drop${bx[20] === 1 ? "" : "s"}` : "";
+    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} lost${openDropTxt}${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
     const defCell = bx[15] > 0
       ? `<td title="${esc(defTip)}"><span class="mr-bval">${bx[15]}</span></td>`
       : `<td class="mr-dash">-</td>`;

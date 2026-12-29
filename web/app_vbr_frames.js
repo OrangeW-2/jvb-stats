@@ -2,6 +2,7 @@ const __jvbVbrFrames = (() => {
   function createVbrFramesCore() {
     const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
     const SET_SNAP_MIN_DT = 0.25;
+    const SET_SNAP_T1_MIN_DT = 1.00;
     const SET_SNAP_MAX_DT = 2.20;
     const SET_SNAP_BIG_WIN_S = 0.05;
     const SET_SNAP_MAX_BVY = 1.5;
@@ -189,10 +190,11 @@ const __jvbVbrFrames = (() => {
             let lc = null;
             for (let j = rEvs.length - 1; j >= 0; j--) { if (rEvs[j].k === "combo") { lc = rEvs[j]; break; } }
             const dd = lc && lc.d;
-            if (dd && dd.n === 2 && !dd.f && Number.isInteger(dd.s) && dd.s >= 0 && dd.s < nSlots) {
+            if (dd && (dd.n === 2 || dd.n === 1) && !dd.f && Number.isInteger(dd.s) && dd.s >= 0 && dd.s < nSlots) {
               const tSet = numVal(lc.t), tPt = numVal(e.t);
+              const minDt = dd.n === 2 ? SET_SNAP_MIN_DT : SET_SNAP_T1_MIN_DT;
               const hasBig = rEvs.some(x => x.k === "bigspike" && Math.abs(numVal(x.t) - tSet) <= SET_SNAP_BIG_WIN_S);
-              if (!hasBig && tPt > tSet + SET_SNAP_MIN_DT) setTargets.push([tSet, dd.s, tPt]);
+              if (!hasBig && tPt > tSet + minDt) setTargets.push([tSet, dd.s, tPt]);
             }
             rEvs = [];
           } else if (e.k !== "seat") {

@@ -136,9 +136,8 @@ def compute_pbp_and_rapm(
         s_fold_ids = np.zeros(n_r, dtype=np.int32)
     c_s_fold = s_fold_ids[c_rally]
     s_kind_cache = fast_ml.prep_markov_kinds(c_s_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
+    UNTOUCHED_DROP_EPA_CREDIT = 0.25
     epas_raw_all = np.empty(n_c, dtype=np.float64)
-    role_sum_f = np.zeros((n_folds, 6), dtype=np.float64)
-    role_cnt_f = np.zeros((n_folds, 6), dtype=np.int64)
     for fold in range(n_folds):
         va_m = c_s_fold == fold
         ep_va = fast_ml.eval_markov_fold(
@@ -146,21 +145,49 @@ def compute_pbp_and_rapm(
             c_same_prev, s_fold_ids, r_first_won, n_k, fold, va_m, kind_cache=s_kind_cache,
         )
         epas_raw_all[va_m] = ep_va
+
+    epas_adj_base = epas_raw_all.copy()
+    if n_c:
+        set_id_m = kind_to_id.get("set", -1)
+        bump_id_m = kind_to_id.get("bump", -1)
+        blk_id_m = kind_to_id.get("block", -1)
+        n_rsn = len(p.r_reason_names)
+        rsn_inb = np.array([rn == "" for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
+        rsn_sflt = np.array([rn in pa.SET_FAULT_REASONS for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
+        c_rsn_id = p.r_reason_id[c_rally]
+        c_inb_m = rsn_inb[c_rsn_id]
+        c_sflt_m = rsn_sflt[c_rsn_id]
+        term_loss = c_is_last & (c_won == 0.0)
+        fc_m = (~c_is_first) & (~c_same_prev) & (c_kind != blk_id_m)
+        soft_drop = term_loss & (
+            ((p.c_touch == 2) & (c_kind == set_id_m) & (~c_sflt_m))
+            | (fc_m & (c_kind == set_id_m) & (~c_sflt_m))
+            | (fc_m & (c_kind == bump_id_m) & c_inb_m)
+        )
+        if soft_drop.any():
+            epas_adj_base[soft_drop] += UNTOUCHED_DROP_EPA_CREDIT
+
+    c_vbr_b = p.r_is_vbr[c_rally].astype(np.int32) if n_c else np.empty(0, dtype=np.int32)
+    c_bsrc = (c_bidx * 2 + c_vbr_b) if n_c else np.empty(0, dtype=np.int32)
+    role_sum_f = np.zeros((n_folds, 12), dtype=np.float64)
+    role_cnt_f = np.zeros((n_folds, 12), dtype=np.int64)
+    for fold in range(n_folds):
+        va_m = c_s_fold == fold
         hum_va = c_is_hum[va_m]
         if hum_va.any():
-            b_h = c_bidx[va_m][hum_va]
-            role_sum_f[fold] = np.bincount(b_h, weights=ep_va[hum_va], minlength=6)
-            role_cnt_f[fold] = np.bincount(b_h, minlength=6)
+            b_h = c_bsrc[va_m][hum_va]
+            role_sum_f[fold] = np.bincount(b_h, weights=epas_adj_base[va_m][hum_va], minlength=12)
+            role_cnt_f[fold] = np.bincount(b_h, minlength=12)
 
     tot_rsum, tot_rcnt = role_sum_f.sum(axis=0), role_cnt_f.sum(axis=0)
-    fold_rm_mat = np.zeros((n_folds, 6), dtype=np.float64)
+    fold_rm_mat = np.zeros((n_folds, 12), dtype=np.float64)
     for fold in range(n_folds):
         has_tr = int(tot_rcnt.sum() - role_cnt_f[fold].sum()) > 0
         rs = (tot_rsum - role_sum_f[fold]) if has_tr else tot_rsum
         rc = (tot_rcnt - role_cnt_f[fold]) if has_tr else tot_rcnt
-        fold_rm_mat[fold] = np.divide(rs, rc, out=np.zeros(6), where=rc > 0)
+        fold_rm_mat[fold] = np.divide(rs, rc, out=np.zeros(12), where=rc > 0)
 
-    epas_adj_all = epas_raw_all - fold_rm_mat[c_s_fold, c_bidx] if n_c else np.empty(0, dtype=np.float64)
+    epas_adj_all = epas_adj_base - fold_rm_mat[c_s_fold, c_bsrc] if n_c else np.empty(0, dtype=np.float64)
     raw_epas = _per_rally_lists(epas_raw_all, r_ends) if keep_lists else []
     adj_epas = _per_rally_lists(epas_adj_all, r_ends) if keep_lists else []
 

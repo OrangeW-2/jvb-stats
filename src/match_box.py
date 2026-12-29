@@ -9,11 +9,81 @@ import numpy as np
 
 import pbp_arrays as pa
 
-BX_LEN = 20
+BX_LEN = 21
 EP_CATS = 7
 BOX_DEF_KINDS = ("receive", "dig", "bump", "shank", "carom")
 SELF_FAULT_REASONS = {"line fault", "illegal attack on serve", "serve foul", "foot fault"}
 FAULT_REASONS = SELF_FAULT_REASONS | {"four touches"}
+OPEN_DROP_GRAVITY = -11.13
+OPEN_DROP_FLOOR_Y = 0.30
+OPEN_DROP_MIN_APEX_M = 4.0
+OPEN_DROP_MIN_FLIGHT_S = 1.10
+
+
+def _is_open_def_drop_scalar(c: dict, rsn: str, hw: float, hl: float) -> bool:
+    """Return True if a terminal defensive loss was a high, playable in-bounds pop left untouched."""
+    if rsn != "":
+        return False
+    p = c.get("p")
+    d = c.get("d")
+    if isinstance(p, (list, tuple)) and len(p) == 3 and isinstance(d, (list, tuple)) and len(d) == 3:
+        px, py, pz = float(p[0]), float(p[1]), float(p[2])
+        vx, vy, vz = float(d[0]), float(d[1]), float(d[2])
+        if all(math.isfinite(v) for v in (px, py, pz, vx, vy, vz)):
+            if vy <= 0.0:
+                return False
+            apex_y = py + (vy * vy) / (-2.0 * OPEN_DROP_GRAVITY)
+            if apex_y < OPEN_DROP_MIN_APEX_M:
+                return False
+            disc = vy * vy - 2.0 * OPEN_DROP_GRAVITY * (py - OPEN_DROP_FLOOR_Y)
+            if disc < 0.0:
+                return False
+            t_fl = (-vy - math.sqrt(disc)) / OPEN_DROP_GRAVITY
+            if t_fl < OPEN_DROP_MIN_FLIGHT_S:
+                return False
+            lx = px + vx * t_fl
+            lz = pz + vz * t_fl
+            own_sgn = 1.0 if pz >= 0.0 else -1.0
+            z_land = lz * own_sgn
+            return abs(lx) <= hw and 0.0 <= z_land <= hl
+    return c.get("kind") == "bump"
+
+
+def _open_def_drop_mask_packed(
+    p: pa.PackedRallies,
+    cidx: np.ndarray,
+    c_rally: np.ndarray,
+    ck: np.ndarray,
+    bump_id: int,
+    c_has_rsn: np.ndarray,
+) -> np.ndarray:
+    """Vectorized parity check matching `_is_open_def_drop_scalar`."""
+    n = cidx.size
+    out = np.zeros(n, dtype=bool)
+    inb = ~c_has_rsn
+    if not inb.any():
+        return out
+    has_c = p.c_has_coord[cidx] if p.c_has_coord is not None and p.c_has_coord.size else np.zeros(n, dtype=bool)
+    no_c_inb = inb & (~has_c)
+    if no_c_inb.any():
+        out[no_c_inb] = ck[no_c_inb] == bump_id
+    sp_inb = inb & has_c
+    if sp_inb.any():
+        si = cidx[sp_inb]
+        sr = c_rally[sp_inb]
+        px, py, pz = p.c_px[si], p.c_py[si], p.c_pz[si]
+        vx, vy, vz = p.c_vx[si], p.c_vy[si], p.c_vz[si]
+        hw = np.where(np.isfinite(p.r_hw[sr]), p.r_hw[sr], np.where(p.r_is_5v5[sr], 7.3, 7.0))
+        hl = np.where(np.isfinite(p.r_hl[sr]), p.r_hl[sr], np.where(p.r_is_5v5[sr], 13.2, 12.8))
+        apex_y = py + np.where(vy > 0.0, (vy * vy) / (-2.0 * OPEN_DROP_GRAVITY), 0.0)
+        disc = vy * vy - 2.0 * OPEN_DROP_GRAVITY * (py - OPEN_DROP_FLOOR_Y)
+        ok_d = (vy > 0.0) & (apex_y >= OPEN_DROP_MIN_APEX_M) & (disc >= 0.0)
+        t_fl = np.where(ok_d, (-vy - np.sqrt(np.maximum(disc, 0.0))) / OPEN_DROP_GRAVITY, 0.0)
+        lx = px + vx * t_fl
+        lz = pz + vz * t_fl
+        z_land = lz * np.where(pz >= 0.0, 1.0, -1.0)
+        out[sp_inb] = ok_d & (t_fl >= OPEN_DROP_MIN_FLIGHT_S) & (np.abs(lx) <= hw) & (z_land >= 0.0) & (z_land <= hl)
+    return out
 
 
 def _round_ep_to_total(sums, counts: list[int], target: float) -> list[float]:
@@ -236,7 +306,12 @@ def attach_match_box_counts(
                         elif k == "dig":
                             bx[14] += 1
                         if is_last and not won:
-                            bx[16] += 1
+                            hw_r = float(r.get("half_w") or (7.3 if m.mode == "5v5" else 7.0))
+                            hl_r = float(r.get("half_l") or (13.2 if m.mode == "5v5" else 12.8))
+                            if _is_open_def_drop_scalar(c, rsn, hw_r, hl_r):
+                                bx[20] += 1
+                            else:
+                                bx[16] += 1
                     if err_srv:
                         bx[12] += 1
                     elif err_hit:
@@ -302,6 +377,7 @@ def attach_match_box_counts_packed(
     rcv_id = k2id.get("receive", -1)
     dig_id = k2id.get("dig", -1)
     dmp_id = k2id.get("dump", -1)
+    bump_id = k2id.get("bump", -1)
     n_k = len(p.kinds)
     set_off_k = np.zeros(n_k, dtype=bool)
     for kn in pa.SETTER_OFFENSE_KINDS:
@@ -373,6 +449,7 @@ def attach_match_box_counts_packed(
         c_fault = rsn_fault[c_rsn]
         c_srv_foul = rsn_srv_foul[c_rsn]
         c_has_rsn = rsn_nonempty[c_rsn]
+        c_open_def_drop = _open_def_drop_mask_packed(p, cidx, c_rally, ck, bump_id, c_has_rsn)
         c_srv_foul_followup = c_prev_same & c_prev_srv & c_srv_foul
 
         # Mutually exclusive self-inflicted errors across all contacts (incl. CPU/subs for team totals).
@@ -504,10 +581,11 @@ def attach_match_box_counts_packed(
                     is_def & (k_h == rcv_id),
                     is_def & (k_h == dig_id),
                     is_def,
-                    is_def & last_h & (~won_h),
+                    is_def & last_h & (~won_h) & (~c_open_def_drop[hm]),
                     c_err_hit[hm],
                     c_err_set[hm],
                     c_err_other[hm],
+                    is_def & last_h & (~won_h) & c_open_def_drop[hm],
                 ]
                 u_pids = np.unique(p_h)
                 loc = np.searchsorted(u_pids, p_h)

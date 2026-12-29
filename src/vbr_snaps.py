@@ -34,6 +34,7 @@ _HDR_SPIN = 9
 
 # Shared JS/Python 's' snap scan constants (must stay identical to web/app_vbr_frames.js).
 SET_SNAP_MIN_DT = 0.25
+SET_SNAP_T1_MIN_DT = 1.00
 SET_SNAP_MAX_DT = 2.20
 SET_SNAP_BIG_WIN_S = 0.05
 SET_SNAP_MAX_BVY = 1.5
@@ -112,7 +113,7 @@ def collect_snap_triggers(events: list[dict]) -> list[tuple[float, str]]:
 
 
 def collect_setter_snap_targets(events: list[dict]) -> list[tuple[float, int, float]]:
-    """Return `(t_set, setter_slot, t_point)` for terminal 2nd-touch non-fault, non-bigspike combos."""
+    """Return `(t_contact, slot, t_point)` for terminal 2T sets and high 1T open-net drops."""
     targets: list[tuple[float, int, float]] = []
     cur: list[dict] = []
     for ev in events:
@@ -129,16 +130,18 @@ def collect_setter_snap_targets(events: list[dict]) -> list[tuple[float, int, fl
                     last_c = x
             if last_c is not None:
                 dd = last_c.get("d")
-                if isinstance(dd, dict) and dd.get("n") == 2 and not dd.get("f"):
+                n_val = dd.get("n") if isinstance(dd, dict) else None
+                if n_val in (1, 2) and not dd.get("f"):
                     s_raw = dd.get("s")
                     if isinstance(s_raw, int) and not isinstance(s_raw, bool) and s_raw >= 0:
                         t_set = _safe_float(last_c.get("t"))
+                        min_dt = SET_SNAP_MIN_DT if n_val == 2 else SET_SNAP_T1_MIN_DT
                         has_big = any(
                             x.get("k") == "bigspike"
                             and abs(_safe_float(x.get("t")) - t_set) <= SET_SNAP_BIG_WIN_S
                             for x in cur
                         )
-                        if not has_big and t_pt > t_set + SET_SNAP_MIN_DT:
+                        if not has_big and t_pt > t_set + min_dt:
                             targets.append((t_set, s_raw, t_pt))
             cur = []
         else:
