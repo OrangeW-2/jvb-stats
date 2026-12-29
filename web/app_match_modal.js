@@ -47,17 +47,22 @@
   function mrEpDetail(catIdx, n, it) {
     const bx = it.bx, r = it.raw;
     const parts = [];
-    if (catIdx === 0 && bx && bx[1] === n) {
-      if (bx[0]) parts.push(`${bx[0]} kill${bx[0] === 1 ? "" : "s"}`);
-      if (bx[2]) parts.push(`${bx[2]} err`);
-      if (bx[3]) parts.push(`${bx[3]} stuffed`);
+    if (catIdx === 0 && bx) {
+      if (bx[1] === n) {
+        if (bx[0]) parts.push(`${bx[0]} kill${bx[0] === 1 ? "" : "s"}`);
+        if (bx[2]) parts.push(`${bx[2]} err`);
+        if (bx[3]) parts.push(`${bx[3]} stuffed`);
+      } else if (bx[1] === 0 && (bx[7] || 0) > 0) {
+        parts.push(`${bx[7]} kill${bx[7] === 1 ? "" : "s"}`);
+      }
     } else if (catIdx === 1 && bx && bx[5] === n) {
       if (bx[4]) parts.push(`${bx[4]} kill${bx[4] === 1 ? "" : "s"}`);
       if (bx[6]) parts.push(`${bx[6]} err/stuffed`);
     } else if (catIdx === 2) {
-      if (r.length > 17 && (r[16] || 0) > 0 && (it.role === "set" || (r[8] || 0) > 0 || (bx && bx[5] > 0))) {
-        parts.push(`${r[16]} ast`);
-      }
+      const astN = (bx && bx.length >= 24 && bx[21] === n)
+        ? (bx[22] || 0)
+        : ((r.length > 17 && (r[8] || 0) > 0) ? (r[16] || 0) : 0);
+      if (astN > 0) parts.push(`${astN} ast`);
       if (bx && (bx[18] || 0) > 0) parts.push(`${bx[18]} err`);
     } else if (catIdx === 3 && bx && bx[9] === n) {
       if (bx[8]) parts.push(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"}`);
@@ -153,7 +158,7 @@
   const MR_ROLE_KEYS = ["set", "spk", "lib"];
   // Empirical per-rally touch rates for (sets, swings, blocks, receives, digs, other_def).
   const MR_ROLE_RATES = [
-    [0.75, 0.010, 0.030, 0.010, 0.028, 0.140],
+    [0.75, 0.065, 0.030, 0.010, 0.028, 0.140],
     [0.080, 0.300, 0.026, 0.100, 0.065, 0.135],
     [0.060, 0.085, 0.004, 0.100, 0.125, 0.145],
   ];
@@ -173,8 +178,11 @@
     const bx = (ctx && Array.isArray(ctx.bx)) ? ctx.bx : null;
     const ep = (ctx && Array.isArray(ctx.ep) && ctx.ep.length >= 14) ? ctx.ep : null;
     const setsEp = ep ? (mrNumOrZero(ep[9]) + mrNumOrZero(ep[8])) : 0;
-    const sets = Math.max(mrNumOrZero(r[8]), setsEp);
-    const sw = Math.max(mrNumOrZero(r[6]), (bx && bx.length > 1) ? mrNumOrZero(bx[1]) : 0);
+    const setsBx = (bx && bx.length >= 24) ? (mrNumOrZero(bx[21]) + mrNumOrZero(bx[5])) : 0;
+    const sets = Math.max(mrNumOrZero(r[8]), setsEp, setsBx);
+    const swBx = (bx && bx.length > 1) ? mrNumOrZero(bx[1]) : 0;
+    const swEp = ep ? mrNumOrZero(ep[7]) : 0;
+    const sw = Math.max(mrNumOrZero(r[6]), swBx, swEp);
     const blk = Math.max(mrNumOrZero(r[12]), (bx && bx.length > 9) ? mrNumOrZero(bx[9]) : 0);
     const df = (bx && bx.length > 15) ? mrNumOrZero(bx[15]) : mrNumOrZero(r[10]);
     const rcv = (bx && bx.length > 13) ? mrNumOrZero(bx[13]) : 0;
@@ -407,12 +415,20 @@
     }
 
     let atkCell = `<td class="mr-dash">-</td>`;
-    if (bx[5] > 0) {
+    if (bx[5] > 0 && bx[1] > 0) {
+      const totK = bx[0] + bx[4], totA = bx[1] + bx[5];
+      const tip = `2nd-touch: ${bx[4]}/${bx[5]} (${bx[6]} err/stuffed) · swings: ${bx[0]}/${bx[1]} (${bx[2]} err · ${bx[3]} stuffed)`;
+      atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${totK}</span><span class="mr-bden">/${totA}</span></td>`;
+    } else if (bx[5] > 0) {
       const tip = `2nd-touch: ${bx[4]} kill${bx[4] === 1 ? "" : "s"} / ${bx[5]} plays · ${bx[6]} err/stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-btag">2T</span><span class="mr-bval">${bx[4]}</span><span class="mr-bden">/${bx[5]}</span></td>`;
     } else if (bx[1] > 0) {
       const tip = `${bx[0]} kill${bx[0] === 1 ? "" : "s"} / ${bx[1]} swings · ${bx[2]} err · ${bx[3]} stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${bx[0]}</span><span class="mr-bden">/${bx[1]}</span></td>`;
+    } else if (it.ep && (it.ep[7] || 0) > 0) {
+      const legA = it.ep[7], legK = bx[7] || 0;
+      const tip = `${legK} kill${legK === 1 ? "" : "s"} / ${legA} swings`;
+      atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${legK}</span><span class="mr-bden">/${legA}</span></td>`;
     }
 
     const blC = it.ctx && Array.isArray(it.ctx.bl) ? it.ctx.bl : null;
@@ -422,11 +438,23 @@
       ? `<td title="${esc(`${bx[8]} stuff${bx[8] === 1 ? "" : "s"} · ${bx[9]} block touch${bx[9] === 1 ? "" : "es"}${blMissParts.length ? ` · ${blMissParts.join(" · ")}` : ""}`)}"><span class="mr-bval">${bx[8]}</span><span class="mr-bden">/${bx[9]}</span></td>`
       : `<td class="mr-dash">-</td>`;
 
-    const hasSetSub = r.length > 17 && r[17] !== undefined;
-    const pureN = hasSetSub ? Math.max(0, (r[8] || 0) - (r[15] || 0)) : 0;
-    const setCell = pureN > 0
-      ? `<td title="${esc(`${pureN} pure sets · ${r[16]}/${r[17]} assists`)}"><span class="mr-bval">${pureN}</span> <span class="mr-bden">· ${r[16]} ast</span></td>`
-      : `<td class="mr-dash">-</td>`;
+    let setCell = `<td class="mr-dash">-</td>`;
+    if (bx.length >= 24) {
+      const setN = bx[21] || 0, astN = bx[22] || 0, tmaN = bx[23] || 0;
+      if (setN > 0) {
+        const tip = `${setN} set${setN === 1 ? "" : "s"} · ${astN}/${tmaN} assists`;
+        setCell = `<td title="${esc(tip)}"><span class="mr-bval">${setN}</span> <span class="mr-bden">· ${astN} ast</span></td>`;
+      }
+    } else {
+      const hasSetSub = r.length > 17 && r[17] !== undefined;
+      const pureN = hasSetSub ? Math.max(0, (r[8] || 0) - (r[15] || 0)) : 0;
+      if (pureN > 0) {
+        setCell = `<td title="${esc(`${pureN} pure sets · ${r[16]}/${r[17]} assists`)}"><span class="mr-bval">${pureN}</span> <span class="mr-bden">· ${r[16]} ast</span></td>`;
+      } else if (it.ep && (it.ep[9] || 0) > 0) {
+        const epSetN = it.ep[9];
+        setCell = `<td title="${esc(`${epSetN} set${epSetN === 1 ? "" : "s"}`)}"><span class="mr-bval">${epSetN}</span></td>`;
+      }
+    }
 
     const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined && r[19] !== null && r[19] !== undefined;
     const openDropTxt = (bx.length > 20 && bx[20]) ? ` · ${bx[20]} open drop${bx[20] === 1 ? "" : "s"}` : "";

@@ -10,7 +10,7 @@ import numpy as np
 
 import pbp_arrays as pa
 
-BX_LEN = 21
+BX_LEN = 24
 EP_CATS = 7
 BOX_DEF_KINDS = ("receive", "dig", "bump", "shank", "carom")
 SELF_FAULT_REASONS = {"line fault", "illegal attack on serve", "serve foul", "foot fault"}
@@ -23,7 +23,7 @@ OPEN_DROP_MIN_FLIGHT_S = 1.10
 ROLE_KEYS: tuple[str, ...] = ("set", "spk", "lib")
 # Empirical per-rally touch rates for (sets, swings, blocks, receives, digs, other_def).
 ROLE_POISSON_RATES: tuple[tuple[float, ...], ...] = (
-    (0.75, 0.010, 0.030, 0.010, 0.028, 0.140),
+    (0.75, 0.065, 0.030, 0.010, 0.028, 0.140),
     (0.080, 0.300, 0.026, 0.100, 0.065, 0.135),
     (0.060, 0.085, 0.004, 0.100, 0.125, 0.145),
 )
@@ -149,7 +149,7 @@ def attach_match_box_counts(
     direct_kinds = pa.ATTACK_KINDS | {"block", "serve"}
     # bx indices: 0=kill,1=att,2=att_err,3=stuffed,4=t2_kill,5=t2_n,6=t2_err,
     # 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err,
-    # 17=hit_err,18=set_err,19=other_err
+    # 17=hit_err,18=set_err,19=other_err,20=open_def_drop,21=set_n,22=set_ast,23=set_tma
     # ep indices: 0..6 = [atk, t2, set, blk, srv, def, oth] EPA sums; 7..13 = matching touch counts
     for sname, mis in sess_to_matches.items():
         rs = rallies_by_sess.get(sname)
@@ -290,21 +290,22 @@ def attach_match_box_counts(
                             bx[4] += 1
                         elif (is_last and not won) or (i + 1 == Lc - 1 and cs[i + 1].get("side") != sd and cs[i + 1].get("kind") == "block" and not won):
                             bx[6] += 1
-                    elif k in pa.SPIKER_KINDS:
-                        if pk in desig_set:
-                            if is_last and won and not is_fault_r:
-                                bx[7] += 1
-                        else:
-                            bx[1] += 1
-                            if is_last and won and not is_fault_r:
-                                bx[0] += 1
-                            elif err_hit:
-                                bx[2] += 1
-                            elif i + 1 == Lc - 1 and cs[i + 1].get("side") != sd and cs[i + 1].get("kind") == "block" and not won:
-                                bx[3] += 1
-                    elif k == "dump":
+                    elif k in pa.ATTACK_KINDS:
+                        bx[1] += 1
                         if is_last and won and not is_fault_r:
-                            bx[7] += 1
+                            bx[0] += 1
+                        elif err_hit:
+                            bx[2] += 1
+                        elif i + 1 == Lc - 1 and cs[i + 1].get("side") != sd and cs[i + 1].get("kind") == "block" and not won:
+                            bx[3] += 1
+                    elif k == "set":
+                        bx[21] += 1
+                        if valid_sd and i + 1 < Lc and cs[i + 1].get("side") == sd and cs[i + 1].get("kind") in pa.ATTACK_KINDS:
+                            bx[23] += 1
+                            rem_l = Lc - i - 2
+                            opp_a = sum(1 for x in cs[i + 2 :] if x.get("side") != sd)
+                            if rem_l - opp_a == 0 and opp_a <= 1 and won:
+                                bx[22] += 1
                     elif k == "block" and block_ok:
                         bx[9] += 1
                         if is_last and won and not is_fault_r:
@@ -390,7 +391,6 @@ def attach_match_box_counts_packed(
     srv_id = k2id.get("serve", -1)
     rcv_id = k2id.get("receive", -1)
     dig_id = k2id.get("dig", -1)
-    dmp_id = k2id.get("dump", -1)
     bump_id = k2id.get("bump", -1)
     n_k = len(p.kinds)
     set_off_k = np.zeros(n_k, dtype=bool)
@@ -401,10 +401,6 @@ def attach_match_box_counts_packed(
     for kn in pa.ATTACK_KINDS:
         if kn in k2id:
             att_k[k2id[kn]] = True
-    spk_k = np.zeros(n_k, dtype=bool)
-    for kn in pa.SPIKER_KINDS:
-        if kn in k2id:
-            spk_k[k2id[kn]] = True
     def_k = np.zeros(n_k, dtype=bool)
     for kn in BOX_DEF_KINDS:
         if kn in k2id:
@@ -572,21 +568,34 @@ def attach_match_box_counts_packed(
                 desig_h = is_desig_pid[p_h]
                 is_2t = (t_h == 2) & set_off_k[k_h] & desig_h
                 not_2t = ~is_2t
-                is_spk = not_2t & spk_k[k_h]
-                is_spk_ns = is_spk & (~desig_h)
+                is_atk = not_2t & att_k[k_h]
+                is_set = not_2t & (k_h == set_id)
+                nxt_k_h = cnxt_k[hm]
+                set_tma = (
+                    is_set
+                    & c_valid_sd[hm]
+                    & (~last_h)
+                    & (cnxt_s[hm] == cs[hm])
+                    & (nxt_k_h >= 0)
+                    & att_k[np.where(nxt_k_h >= 0, nxt_k_h, 0)]
+                )
+                cidx_h = cidx[hm]
+                rem_l_h = p.c_rlen[cidx_h] - 2 - p.c_pos[cidx_h]
+                opp_a_h = p.c_opp_after[cidx_h]
+                set_ast = set_tma & ((rem_l_h - opp_a_h) == 0) & (opp_a_h <= 1) & won_h
                 is_blk = not_2t & (k_h == blk_id) & c_blk_ok[hm]
                 is_srv = not_2t & (k_h == srv_id)
                 is_def = not_2t & def_k[k_h]
 
                 conds = [
-                    is_spk_ns & last_h & won_h & not_fault_h,
-                    is_spk_ns,
-                    is_spk_ns & c_err_hit[hm],
-                    is_spk_ns & (~last_h) & blk_nxt_loss,
+                    is_atk & last_h & won_h & not_fault_h,
+                    is_atk,
+                    is_atk & c_err_hit[hm],
+                    is_atk & (~last_h) & blk_nxt_loss,
                     is_2t & last_h & won_h & not_fault_h,
                     is_2t,
                     is_2t & ((last_h & (~won_h)) | ((~last_h) & blk_nxt_loss)),
-                    ((is_spk & desig_h) | (not_2t & (k_h == dmp_id))) & last_h & won_h & not_fault_h,
+                    np.zeros(p_h.size, dtype=bool),
                     is_blk & last_h & won_h & not_fault_h,
                     is_blk,
                     is_srv & last_h & won_h & not_fault_h,
@@ -600,6 +609,9 @@ def attach_match_box_counts_packed(
                     c_err_set[hm],
                     c_err_other[hm],
                     is_def & last_h & (~won_h) & c_open_def_drop[hm],
+                    is_set,
+                    set_ast,
+                    set_tma,
                 ]
                 u_pids = np.unique(p_h)
                 loc = np.searchsorted(u_pids, p_h)
@@ -665,8 +677,11 @@ def _role_feats(row: list[Any]) -> tuple[float, float, float, float, float, floa
     bx = ctx.get("bx") if (ctx is not None and isinstance(ctx.get("bx"), list)) else None
     ep = ctx.get("ep") if (ctx is not None and isinstance(ctx.get("ep"), list) and len(ctx.get("ep")) >= 14) else None
     sets_ep = (_num_or_zero(ep[9]) + _num_or_zero(ep[8])) if ep is not None else 0.0
-    sets = max(_num_or_zero(row[8]), sets_ep)
-    sw = max(_num_or_zero(row[6]), _num_or_zero(bx[1]) if (bx is not None and len(bx) > 1) else 0.0)
+    sets_bx = (_num_or_zero(bx[21]) + _num_or_zero(bx[5])) if (bx is not None and len(bx) >= 24) else 0.0
+    sets = max(_num_or_zero(row[8]), sets_ep, sets_bx)
+    sw_bx = _num_or_zero(bx[1]) if (bx is not None and len(bx) > 1) else 0.0
+    sw_ep = _num_or_zero(ep[7]) if ep is not None else 0.0
+    sw = max(_num_or_zero(row[6]), sw_bx, sw_ep)
     blk = max(_num_or_zero(row[12]), _num_or_zero(bx[9]) if (bx is not None and len(bx) > 9) else 0.0)
     df = _num_or_zero(bx[15]) if (bx is not None and len(bx) > 15) else _num_or_zero(row[10])
     rcv = _num_or_zero(bx[13]) if (bx is not None and len(bx) > 13) else 0.0
