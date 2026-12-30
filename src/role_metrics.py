@@ -635,8 +635,15 @@ def compute_role_metrics(
     spk_arch_buf, set_arch_buf = am.StyleEventBuffer(), am.StyleEventBuffer()
 
     t_rm_prep = time.perf_counter()
+    run_rel = diagnostics or not (isinstance(cached_diag, dict) and cached_diag.get("role_rel"))
+    spk_cpu_s = lib_cpu_s = set_arch_s = 0.0
+    def _timed(fn, *a, **kw):
+        ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
     if packed is not None:
-        fold_stats = role_fast.build_fold_stats(packed, desig_setters, desig_spikers, std_epas_flat, sess_fold)
+        with ThreadPoolExecutor(max_workers=1) as _sp_ex:
+            _spk_fut = _sp_ex.submit(_timed, ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
+            fold_stats = role_fast.build_fold_stats(packed, desig_setters, desig_spikers, std_epas_flat, sess_fold)
+            spk_up, spk_cpu_s = _spk_fut.result()
         r_by_fold = None
     else:
         r_by_fold: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in range(N_FOLDS)]
@@ -659,6 +666,7 @@ def compute_role_metrics(
         _st = role_accum.accumulate_main(
             packed, fold_stats, sess_fold, desig_setters, desig_spikers,
             std_epas_flat, rec_cutoff, check_invariants, trend_cutoff=t14_cut,
+            spk_up=spk_up, warm_weights=warm_weights, weights_out=weights_out,
         )
         lib_fc_t14, set_t14 = _st["lib_fc_t14"], _st["set_t14"]
         p_rallies, p_touches, p_set_rallies, p_set_touches = _st["p_rallies"], _st["p_touches"], _st["p_set_rallies"], _st["p_set_touches"]
@@ -769,7 +777,7 @@ def compute_role_metrics(
                             if nc["kind"] in SPIKER_KINDS and nc.get("key") in human_keys and i > 0:
                                 att_pairs.append((r_idx, k, nc["key"], (pc["side"] == side, pc["kind"], power_bin(pc, cuts)), std_epas[i + 1]))
                     set_dict_events.append({
-                        "ri": r_idx, "sess": sess, "fold": fold, "key": k, "sg": sg, "phase": sm.rally_phase(net_cross),
+                        "ri": r_idx, "sess": sess, "fold": fold, "key": k, "side": int(side), "sg": sg, "phase": sm.rally_phase(net_cross),
                         "won": int(side == w), "is_5v5": is_5v5, "is_vbr": r.get("src", "archive") == "vbr",
                         "has_snap": bool(r.get("_snaps") and r.get("_slot_map")),
                         "prev_same": bool(pc and pc["side"] == side), "pk_raw": pc["kind"] if pc else "none",
@@ -794,34 +802,29 @@ def compute_role_metrics(
                         ska["rec_n"] += 1
 
     if packed is None:
-        set_mod_res = sm.compute_setter_deltas_dict(set_dict_events, check_invariants=check_invariants)
+        spk_up = ag.compute_spiker_upgrade(rallies, sess_fold, desig_setters, desig_spikers, packed=None, idx_k=idx_k_packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
+        set_mod_res = sm.compute_setter_deltas_dict(set_dict_events, check_invariants=check_invariants, rallies=rallies, sess_fold=sess_fold, spk_up=spk_up, warm_weights=warm_weights, weights_out=weights_out)
         set_sum_d, set_sum_d2, set_n_d = sm.apply_setter_dict_deltas(set_mod_res, [m[:7] for m in set_dict_meta], set_acc, set_sh, set_arch_buf, rally_role_deltas)
         for j, m_row in enumerate(set_dict_meta): m_row[7][1] += float(set_mod_res["delta"][j])
         lib_fc_t14, set_t14 = rt.pack_from_dict_pair(u_l14, u_lp, set()), rt.pack_from_dict_pair(u_s14, u_sp, {1})
         spk_arch_buf.pack(); set_arch_buf.pack()
 
     t_rm_accum = time.perf_counter()
-    spk_cpu_s = lib_cpu_s = set_arch_s = 0.0
-    run_rel = diagnostics or not (isinstance(cached_diag, dict) and cached_diag.get("role_rel"))
     if packed is not None:
         lib_role_code, lib_role_delta = np.zeros_like(role_code), np.zeros_like(role_delta)
-        def _timed(fn, *a, **kw):
-            ts0 = time.perf_counter(); out = fn(*a, **kw); return out, time.perf_counter() - ts0
-        with ThreadPoolExecutor(max_workers=2) as _rm_ex:
-            _spk_fut = _rm_ex.submit(_timed, ag.compute_spiker_upgrade, rallies, sess_fold, desig_setters, desig_spikers, packed=packed, idx_k=idx_k_packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
+        with ThreadPoolExecutor(max_workers=1) as _rm_ex:
             _lib_fut = _rm_ex.submit(_timed, lm.compute_libero_engine, rallies, sess_fold, desig_setters, desig_spikers, v_sg_by_fold, rec_cutoff, check_invariants, is_libero_contact, pass_grade_dv, setter_grade, rally_role_deltas, packed=packed, role_code=lib_role_code, role_delta=lib_role_delta, trend_cutoff=t14_cut, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
             t_sa0 = time.perf_counter()
             set_arch = am.fit_archetype(set_arch_buf, "setter")
             set_arch_rel = am.split_half_reliability(set_arch_buf, "setter") if run_rel else None
             hitter_adj_rel = am.hitter_adj_ridge_split_half(att_pairs, 30.0) if run_rel else None
             set_arch_s = time.perf_counter() - t_sa0
-            (spk_up, spk_cpu_s), (lib_eng, lib_cpu_s) = _spk_fut.result(), _lib_fut.result()
+            lib_eng, lib_cpu_s = _lib_fut.result()
         spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=packed, idx_k_packed=idx_k_packed, role_delta=role_delta, trend_cutoff=t14_cut, trends_out=spk_t14)
         lib_m = lib_role_code != 0  # Preserve exact overwrite precedence: setter -> spiker -> libero.
         if lib_m.any():
             role_code[lib_m], role_delta[lib_m] = lib_role_code[lib_m], lib_role_delta[lib_m]
     else:
-        spk_up = ag.compute_spiker_upgrade(rallies, sess_fold, desig_setters, desig_spikers, packed=None, idx_k=idx_k_packed, check_invariants=check_invariants, diagnostics=run_rel, warm_weights=warm_weights, weights_out=weights_out)
         spk_sh, spk_sum_d, spk_sum_d2, spk_n_d = ag.apply_spiker_upgrade(spk_up, rallies, spk_acc, rally_role_deltas, rec_cutoff, packed=None, idx_k_packed=idx_k_packed, role_delta=role_delta, trend_cutoff=t14_cut, trends_out=spk_t14)
         set_arch = am.fit_archetype(set_arch_buf, "setter")
         set_arch_rel = am.split_half_reliability(set_arch_buf, "setter") if run_rel else None

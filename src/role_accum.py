@@ -126,6 +126,9 @@ def accumulate_main(
     check_invariants: bool,
     pid_hum: np.ndarray | None = None,
     trend_cutoff: float | None = None,
+    spk_up=None,
+    warm_weights=None,
+    weights_out=None,
 ):
     """Vectorized role accumulator loop equivalent to role_metrics main loop."""
     import role_metrics as rm
@@ -270,7 +273,10 @@ def accumulate_main(
         v_pk = tabs["set_pk"][fold_s, same_i, pk_s]
         e_s = np.where(np.isnan(v_kp), np.where(np.isnan(v_pk), tabs["set_h"][fold_s], v_pk), v_kp)
         delta_s_legacy = base_s - e_s
-        set_mod_res = sm.compute_setter_deltas_packed(p, idx_s, c_fold, check_invariants=check_invariants)
+        set_mod_res = sm.compute_setter_deltas_packed(
+            p, idx_s, c_fold, check_invariants=check_invariants,
+            spk_up=spk_up, warm_weights=warm_weights, weights_out=weights_out,
+        )
         delta_s = set_mod_res["delta"]
         kind_s = p.c_kind[idx_s]
         is_dump_s = dump_mask[kind_s]

@@ -513,7 +513,7 @@
     if (!hasPbp || !roleSetters.length) return;
     const rm = ROLES.meta;
     document.getElementById("setter-sub").textContent =
-      `Contact-only Empirical-Bayes S-Eff: incoming-threat-adjusted set-delivery & 2nd-touch value per 100 actions across ${rm.setter_events_human.toLocaleString()} actions.`;
+      `Contact-only Empirical-Bayes S-Eff: incoming-threat-adjusted set delivery & defense-adjusted 2nd-touch offense value per 100 actions across ${rm.setter_events_human.toLocaleString()} actions.`;
 
     const rows = roleSetters.map(p => ({
       ...p,
@@ -582,11 +582,11 @@
     const cols = [
       { k: "name", lbl: "Player", left: true, tip: "Player display name" },
       { k: "is_primary", lbl: "Role", left: true, tip: "Primary setter (>=50% of rallies in designated setter sessions) vs Spot" },
-      { k: "s_eff", lbl: "S-Eff", tip: "Empirical-Bayes setter rating: incoming-threat-adjusted set-delivery and 2nd-touch offense value per 100 actions" },
+      { k: "s_eff", lbl: "S-Eff", tip: "Empirical-Bayes setter rating: incoming-threat-adjusted set delivery and defense-adjusted 2nd-touch offense value per 100 actions" },
       { k: "s_vpm", lbl: "S-VPM", tip: "Setting impact per 100 rallies played (m=150)" },
       { k: "act", lbl: "Act", tip: "Total 2nd-touch set + 2nd-touch attack, tip, and dump actions" },
       { k: "pure_set_eff", lbl: "Pure Set", tip: "Pure setting delivery delta (S_* actions only, excluding 2nd-touch attacks/tips/dumps)" },
-      { k: "dump_epa", lbl: "2T EPA", tip: "2nd-touch offense (dump/attack/tip) delta per 100 attempts" },
+      { k: "dump_epa", lbl: "2T EPA", tip: "Defense-adjusted 2nd-touch offense (dump/attack/tip) delta per 100 attempts" },
       { k: "dumps", lbl: "2T Att", tip: "2nd-touch setter attacks, tips, and dumps" },
       { k: "dump_win_pct", lbl: "2T Win%", tip: "Success rate on 2nd-touch setter attacks, tips, and dumps scoring a point (>=5 2T attempts)" },
       { k: "set_share", lbl: "Set%T", tip: "Share of touches that are 2nd-touch sets or setter attacks, tips, and dumps" },
