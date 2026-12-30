@@ -498,7 +498,7 @@ test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hid
   for (let i = 0; i < blocks.length; i++) tbl.writeUInt32LE(blocks[i].length, i * 4);
   const parsed = await api.parseVbrFile(makeMockFile("v10.vbr", Buffer.concat([hdr, tbl, ...blocks])));
   assert.equal(parsed.meta.blk_attr, 1);
-  assert.equal(parsed.meta.snap_ver, 3);
+  assert.equal(parsed.meta.snap_ver, 4);
   assert.equal(parsed.snaps.length, 2); // gust + fsquash deduped at t=1.5
   assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 31, 42]]]);
   assert.deepEqual(parsed.snaps[1], [1.5, "f", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 0, [[0, 0.5, 1.2, 2.5, 31, 42]]]);
