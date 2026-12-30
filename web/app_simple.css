@@ -668,7 +668,7 @@
       background: var(--surface-subtle); border: 1px solid var(--line-subtle); border-radius: 16px;
       padding: 6px 8px; display: flex; align-items: center; justify-content: center;
     }
-    .pc-radar-stage { position: relative; width: 100%; max-width: 310px; }
+    .pc-radar-stage { position: relative; width: 100%; max-width: 344px; }
     .pc-radar-svg { width: 100%; height: auto; display: block; }
     .pc-vtx { cursor: pointer; outline: none; }
     .pc-radar-tip {

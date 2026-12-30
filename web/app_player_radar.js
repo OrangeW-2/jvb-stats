@@ -2,6 +2,8 @@
 
   const PC_RAD_WINS = [["7d", "7d"], ["14d", "14d"], ["30d", "1m"], ["all", "all"]];
   const PC_HEX_LABELS = ["Spiking", "Setting", "Blocking", "Serving", "Digging", "Receiving"];
+  const PC_RAD_W = 356, PC_RAD_H = 248, PC_RAD_CX = 178, PC_RAD_CY = 124, PC_RAD_R = 78;
+  const PC_RAD_FLOOR = 12;
   const PC_SRV_EFF_SHRINK = 40;
   const _libSrEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.sr_eff !== null).map(r => r.sr_eff));
   const _libDigEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.dig_eff !== null).map(r => r.dig_eff));
@@ -43,14 +45,16 @@
     const dash = "\u2014";
     const meta = PC_HEX_META[ai] || ["Eff", "Rate", "Plays"];
     if (!st) return [[meta[0], "No data"]];
-    const rows = [
-      ["vs Team", st[1] !== null && st[1] !== undefined ? fmt(st[1], 1, true) : dash],
-      [meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash],
-      [meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash],
-    ];
-    if (allSt && allSt[0] !== null && allSt[0] !== undefined && st[0] !== null && st[0] !== undefined) {
-      rows.splice(1, 0, ["vs all", fmt(st[0] - allSt[0], 1, true)]);
+    const rows = [];
+    if (ai !== 3 && st[4] !== null && st[4] !== undefined) {
+      rows.push(["Team share", `${st[4]}%`]);
     }
+    rows.push(["vs Team", st[1] !== null && st[1] !== undefined ? fmt(st[1], 1, true) : dash]);
+    if (allSt && allSt[0] !== null && allSt[0] !== undefined && st[0] !== null && st[0] !== undefined) {
+      rows.push(["vs all", fmt(st[0] - allSt[0], 1, true)]);
+    }
+    rows.push([meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash]);
+    rows.push([meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash]);
     return rows;
   }
 
@@ -159,9 +163,9 @@
       };
     }
     if (hasPct) {
-      const scaleEff = (v, sc) => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(50 + 38 * Math.tanh(v / sc)) : null;
+      const scaleEff = (v, sc) => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(50 + 44 * Math.tanh(v / sc)) : null;
       const effs = [sp ? ROLE_CFG.spiker.eff(sp) : null, st ? ROLE_CFG.setter.eff(st) : null, bk ? ROLE_CFG.blk.eff(bk) : null, sr ? ROLE_CFG.srv.eff(sr) : null, (lb && lb.dig_n > 0) ? lb.dig_eff : null, (lb && lb.sr_n > 0) ? lb.sr_eff : null];
-      const sc = effs.map((v, i) => scaleEff(v, [12, 8, 14, 9, 10, 10][i]));
+      const sc = effs.map((v, i) => scaleEff(v, [6.5, 2.8, 7.5, 5.5, 3.3, 3.1][i]));
       const rowsList = [
         sp ? [["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Swings", sp.att.toLocaleString()]] : [["Spiker Eff", "No data"]],
         st ? [["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Sets", st.act.toLocaleString()]] : [["Setter Eff", "No data"]],
@@ -214,7 +218,7 @@
   }
 
   function pcRadarBoxInnerHtml(model) {
-    const W = 320, H = 248, cx = 160, cy = 124, R = 82, axes = model.axes, n = axes.length;
+    const W = PC_RAD_W, H = PC_RAD_H, cx = PC_RAD_CX, cy = PC_RAD_CY, R = PC_RAD_R, axes = model.axes, n = axes.length;
     const isPct = model.mode === "pct";
     const accent = isPct ? "var(--accent)" : "var(--rad-gold)";
     const pt = (i, frac) => {
@@ -237,12 +241,12 @@
       const labels = axes.map((ax, i) => {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
         const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
-        return `<text x="${(cx + (R + 16) * cos).toFixed(1)}" y="${(cy + (R + 16) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4)).toFixed(1)}" text-anchor="${anchor}" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}</text>`;
+        return `<text x="${(cx + (R + 15) * cos).toFixed(1)}" y="${(cy + (R + 15) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4)).toFixed(1)}" text-anchor="${anchor}" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}</text>`;
       }).join("");
       const winLbl = (PC_RAD_WINS.find(x => x[0] === model.win) || ["", model.win])[1];
       bodySvg = `${labels}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">No matches in ${esc(winLbl)}</text>`;
     } else {
-      const floorPct = isPct ? 12 : 20;
+      const floorPct = PC_RAD_FLOOR;
       const fracs = axes.map(ax => Math.max(floorPct, ax.has ? ax.pct : floorPct) / 100);
       const polyPts = fracs.map((f, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ");
       let ghostSvg = "";
@@ -256,12 +260,12 @@
         const [x, y] = pt(i, fracs[i]);
         const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
         const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
-        const lx = cx + (R + 15) * cos;
-        const ly = cy + (R + 15) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4);
+        const lx = cx + (R + 14) * cos;
+        const ly = cy + (R + 14) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4);
         const dot = ax.has
           ? `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="var(--ink)" stroke="${accent}" stroke-width="1.8"/>`
           : `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--surface-subtle)" stroke="var(--ink-muted)" stroke-width="1.4" stroke-dasharray="2 1.5"/>`;
-        const numSpan = (isPct && ax.has) ? ` <tspan fill="${accent}" font-weight="700">${Math.round(ax.pct)}</tspan>` : "";
+        const numSpan = (isPct && ax.has) ? ` <tspan fill="${accent}" font-weight="700">${esc(sOrd(ax.pct))}</tspan>` : "";
         return `<g class="pc-vtx" data-vi="${i}" tabindex="0" role="button" aria-label="${esc(ax.lbl)}${ax.has ? `: ${isPct ? sOrd(ax.pct) : `${ax.pct}%`}` : ""}">
           <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="15" fill="transparent"/>
           ${dot}
@@ -300,8 +304,8 @@
         const stage = wrap.querySelector(".pc-radar-stage");
         const tip = wrap.querySelector(".pc-radar-tip");
         if (!stage || !tip) return;
-        const W = 320, H = 248, cx = 160, cy = 124, R = 82, n = model.axes.length;
-        const floorPct = isPct ? 12 : 20;
+        const W = PC_RAD_W, H = PC_RAD_H, cx = PC_RAD_CX, cy = PC_RAD_CY, R = PC_RAD_R, n = model.axes.length;
+        const floorPct = PC_RAD_FLOOR;
         let pinnedIdx = -1;
 
         const showTip = i => {

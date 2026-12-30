@@ -23,9 +23,16 @@ RADAR_WINDOWS: tuple[tuple[str, int | None], ...] = (
     ("30d", 30),
     ("all", None),
 )
-# Empirical-Bayes prior counts (n) and natural per-100-action scales per axis.
+# Empirical-Bayes prior counts (n), empirical vs-teammate efficiency stds, and
+# volume-share smoothing priors per axis.
 AXIS_PRIOR_N: tuple[float, ...] = (12.0, 12.0, 6.0, 12.0, 10.0, 10.0)
-AXIS_SCALE: tuple[float, ...] = (12.0, 8.0, 14.0, 9.0, 10.0, 10.0)
+AXIS_EFF_STD: tuple[float, ...] = (5.0, 2.2, 6.0, 4.2, 2.6, 2.4)
+AXIS_VOL_PRIOR: tuple[float, ...] = (3.0, 3.0, 1.5, 3.0, 3.0, 3.0)
+SERVE_AXIS_IDX = 3
+ROLE_EFF_WEIGHT = 0.45
+ROLE_TANH_DIV = 1.65
+SERVE_TANH_DIV = 1.50
+RADAR_AMP = 44.0
 MIN_TEAMMATE_RALLIES = 5
 MIN_TEAM_SIZE = 2
 FAULT_REASONS: frozenset[str] = frozenset({"line fault", "illegal attack on serve", "serve foul", "foot fault", "four touches"})
@@ -48,8 +55,8 @@ def _r1(val: float) -> float:
     return round(val, 1)
 
 
-def _scale_vs_team(vs_tm: float, scale: float) -> int:
-    return int(round(50.0 + 38.0 * math.tanh(vs_tm / scale)))
+def _scale_z(z: float, div: float) -> int:
+    return int(round(50.0 + RADAR_AMP * math.tanh(z / div)))
 
 
 def _new_adv_acc() -> dict[str, Any]:
@@ -59,6 +66,8 @@ def _new_adv_acc() -> dict[str, Any]:
         "own_n": [0] * 6,
         "tm_d": [0.0] * 6,
         "tm_n": [0] * 6,
+        "eq_n": [0.0] * 6,
+        "team_n": [0] * 6,
         "snum": [0.0] * 6,
         "sden": [0] * 6,
     }
@@ -82,11 +91,21 @@ def _pack_adv_acc(acc: dict[str, Any]) -> list[Any] | None:
         tn = int(acc["tm_n"][ai])
         tm_eff = (100.0 * float(acc["tm_d"][ai]) / (tn + k)) if tn > 0 else 0.0
         vs_tm = own_eff - tm_eff
-        scaled[ai] = _scale_vs_team(vs_tm, AXIS_SCALE[ai])
+        eq_n = float(acc["eq_n"][ai])
+        team_n = int(acc["team_n"][ai])
+        if ai == SERVE_AXIS_IDX or eq_n <= 0.0:
+            scaled[ai] = _scale_z(vs_tm / AXIS_EFF_STD[ai], SERVE_TANH_DIV)
+            share_pct: int | None = None
+        else:
+            pv = AXIS_VOL_PRIOR[ai]
+            vol_ratio = (n + pv) / (eq_n + pv)
+            z = math.log2(vol_ratio) + ROLE_EFF_WEIGHT * (vs_tm / AXIS_EFF_STD[ai])
+            scaled[ai] = _scale_z(z, ROLE_TANH_DIV)
+            share_pct = int(round(100.0 * n / team_n)) if team_n > 0 else None
         raw[ai] = _r1(vs_tm)
         sden = int(acc["sden"][ai])
         sec_pct = _r1(100.0 * float(acc["snum"][ai]) / sden) if sden > 0 else None
-        stats[ai] = [_r1(own_eff), _r1(vs_tm), sec_pct, n]
+        stats[ai] = [_r1(own_eff), _r1(vs_tm), sec_pct, n, share_pct]
     if not any_ok:
         return None
     return [g, scaled, raw, stats]
@@ -290,6 +309,7 @@ def compute_player_radars_adv(
                 for ai in range(6):
                     tot_d[ai] += od[ai]
                     tot_n[ai] += on[ai]
+            k_m = float(len(members))
             for midx in members:
                 od, on, osn, osd = md[midx]
                 p_map = player_accs[midx]
@@ -307,6 +327,8 @@ def compute_player_radars_adv(
                         acc["own_n"][ai] += on[ai]
                         acc["tm_d"][ai] += tot_d[ai] - od[ai]
                         acc["tm_n"][ai] += tot_n[ai] - on[ai]
+                        acc["eq_n"][ai] += tot_n[ai] / k_m
+                        acc["team_n"][ai] += tot_n[ai]
                         acc["snum"][ai] += osn[ai]
                         acc["sden"][ai] += osd[ai]
 
@@ -373,6 +395,7 @@ def compute_player_radars(
                 continue
             tot_d = [sum(x[1][ai] for x in team) for ai in range(6)]
             tot_n = [sum(x[2][ai] for x in team) for ai in range(6)]
+            k_m = float(len(team))
             for midx, od, on, osn, osd in team:
                 pm = player_accs[midx]
                 if pm is None:
@@ -387,6 +410,7 @@ def compute_player_radars(
                     for ai in range(6):
                         acc["own_d"][ai] += od[ai]; acc["own_n"][ai] += on[ai]
                         acc["tm_d"][ai] += tot_d[ai] - od[ai]; acc["tm_n"][ai] += tot_n[ai] - on[ai]
+                        acc["eq_n"][ai] += tot_n[ai] / k_m; acc["team_n"][ai] += tot_n[ai]
                         acc["snum"][ai] += osn[ai]; acc["sden"][ai] += osd[ai]
     out: list[dict[str, list[Any]] | None] = [None] * n_players
     for pid, pm in enumerate(player_accs):
