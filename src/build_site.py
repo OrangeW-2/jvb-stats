@@ -745,6 +745,7 @@ def build_site(
 
         spec_res, match_grades = None, {}
         spec_trends: dict = {}
+        radar_ev: dict = {}
         t_grades_done = t_rk_done
         if has_pbp and role_ctx:
             def _timed_spec():
@@ -754,7 +755,8 @@ def build_site(
                     role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
                     {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
                     packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"), trends_out=spec_trends,
-                    diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights, weights_out=weights_out,
+                    diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights,
+                    weights_out=weights_out, radar_out=radar_ev,
                 )
                 bg_cpu["spec"] = time.perf_counter() - ts0
                 return out
@@ -843,6 +845,13 @@ def build_site(
             all_t14 = {**(role_ctx.get("role_trends") or {}), **spec_trends}
             mmr_t14, pbp_only_t14 = rt.split_for_export(all_t14, allowed_roles, mmr_key_to_idx, pbp_res["pbp_rows"])
             trend14_meta = {"trend14_start": role_ctx.get("trend14_start", ""), "trend14_end": role_ctx.get("trend14_end", "")}
+        player_radars = None
+        if has_pbp and role_ctx and packed is not None and match_grades:
+            import player_radar as pr
+            player_radars = pr.compute_player_radars_adv(
+                len(mmr_players), matches, match_grades, packed, match_to_sess,
+                mmr_key_to_idx, role_ctx.get("role_code"), role_ctx.get("role_delta"), radar_ev,
+            )
         recent_uploads = _uploads_fut.result()
         t_roles = time.perf_counter()
 
@@ -870,6 +879,7 @@ def build_site(
             "supporters": supporters,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
             "_mmr_t14": mmr_t14, "_pbp_t14": pbp_only_t14,
+            "_player_radars": player_radars,
         }
 
         check_finite(bundle)

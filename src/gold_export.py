@@ -514,7 +514,7 @@ def export_site(
                 "m": {str(k): v for k, v in mmr_t14_i.items()},
                 "p": {str(k): v for k, v in pbp_t14_i.items()},
             }
-        inline_radars = pr.compute_player_radars(
+        inline_radars = bundle.get("_player_radars") or pr.compute_player_radars(
             len(bundle["mmr_players"]), bundle["matches"], bundle.get("match_grades") or {}
         )
         packed_radars = {str(pi): r for pi, r in enumerate(inline_radars) if r}
@@ -562,7 +562,7 @@ def export_site(
     peak_elo, low_elo, cur_streak, longest_win, timelines, perfs = _precompute_player_history(
         mmr_players, matches, match_grades
     )
-    player_radars = pr.compute_player_radars(len(mmr_players), matches, match_grades)
+    player_radars = bundle.get("_player_radars") or pr.compute_player_radars(len(mmr_players), matches, match_grades)
     t_ge_hist = time.perf_counter()
 
     data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players, bundle.get("supporters"))

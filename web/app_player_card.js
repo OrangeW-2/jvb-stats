@@ -199,15 +199,24 @@
     return "all";
   }
 
+  const PC_HEX_META = [
+    ["Spiker Eff", "True Hit %", "Swings"],
+    ["Setter Eff", "Attackable %", "Sets"],
+    ["Block Eff", "Stuff %", "Blocks"],
+    ["Serve Eff", "Disrupt %", "Serves"],
+    ["Dig Eff", "Pass-to-atk", "Digs"],
+    ["Receive Eff", "Pass-to-atk", "Receives"],
+  ];
+
   function pcHexTipRows(ai, st) {
     const dash = "\u2014";
-    if (!st) return [["Blocks", "No block data"]];
-    if (ai === 0) return [["Kills / game", fmt(st[0], 1)], ["Kill %", st[1] !== null ? `${fmt(st[1], 1)}%` : dash], ["Team share", st[2] !== null ? `${st[2]}%` : dash]];
-    if (ai === 1) return [["Sets / game", fmt(st[0], 1)], ["Assists / game", fmt(st[1], 1)], ["Team share", st[2] !== null ? `${st[2]}%` : dash]];
-    if (ai === 2) return [["Blocks / game", fmt(st[0], 1)], ["Stuffs / game", fmt(st[1], 1)], ["Team share", st[2] !== null ? `${st[2]}%` : dash]];
-    if (ai === 3) return [["Aces / game", fmt(st[0], 1)], ["Ace %", st[1] !== null ? `${fmt(st[1], 1)}%` : dash], ["Fault %", st[2] !== null ? `${fmt(st[2], 1)}%` : dash]];
-    if (ai === 4) return [["Digs / game", fmt(st[0], 1)], ["Digs / 100R", fmt(st[1], 1)], ["Team share", st[2] !== null ? `${st[2]}%` : dash]];
-    return [["Receives / game", fmt(st[0], 1)], ["Rcvs / 100R", fmt(st[1], 1)], ["Team share", st[2] !== null ? `${st[2]}%` : dash]];
+    const meta = PC_HEX_META[ai] || ["Eff", "Rate", "Plays"];
+    if (!st) return [[meta[0], "No data"]];
+    return [
+      ["vs Team", st[1] !== null && st[1] !== undefined ? fmt(st[1], 1, true) : dash],
+      [meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash],
+      [meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash],
+    ];
   }
 
   function pcRoleRecs(pl, pbp) {
@@ -229,15 +238,15 @@
     const hasRcv = !!(lb && lb.sr_n > 0 && lb.sr_eff !== null);
     return [
       mk("Spiking", sp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
-        sp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["Kill %", `${fmt(sp.kill_pct, 1)}%`], ["Rank", rkTxt("spiker", sp)]] : [["Spiker", "No data"]]),
+        sp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]] : [["Spiker", "No data"]]),
       mk("Setting", st ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
         st ? [["Setter Eff", fmt(ROLE_CFG.setter.eff(st), 1, true)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]] : [["Setter", "No data"]]),
       mk("Blocking", bk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
         bk ? [["Block Eff", fmt(ROLE_CFG.blk.eff(bk), 1, true)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]] : [["Blocker", "No data"]]),
       mk("Serving", sr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
-        sr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Ace %", `${fmt(sr.ace_pct, 1)}%`], ["Rank", rkTxt("srv", sr)]] : [["Server", "No data"]]),
+        sr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]] : [["Server", "No data"]]),
       mk("Digging", hasDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
-        hasDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Digs", lb.dig_n.toLocaleString()], ["Error %", `${fmt(lb.err_pct, 1)}%`]] : [["Digs", "No data"]]),
+        hasDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]] : [["Digs", "No data"]]),
       mk("Receiving", hasRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
         hasRcv ? [["Receive Eff", fmt(lb.sr_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]] : [["Receives", "No data"]])
     ];
@@ -258,36 +267,41 @@
       const entry = rad[win] || null;
       return {
         mode: "team", hasPct, hasWins: true, win, rad, g: entry ? entry[0] : 0, empty: !entry,
-        axes: PC_HEX_LABELS.map((lbl, i) => ({
-          lbl,
-          pct: entry ? entry[1][i] : null,
-          has: !!(entry && entry[1][i] !== null),
-          rows: entry ? pcHexTipRows(i, entry[3][i]) : []
-        }))
+        axes: PC_HEX_LABELS.map((lbl, i) => {
+          const stObj = entry ? entry[3][i] : null;
+          return {
+            lbl,
+            pct: entry ? entry[1][i] : null,
+            eff: stObj ? stObj[0] : null,
+            has: !!(entry && entry[1][i] !== null),
+            rows: entry ? pcHexTipRows(i, stObj) : []
+          };
+        })
       };
     }
     if (hasPct) {
-      const rate = (n, r) => (r && r > 0) ? (100 * (n || 0)) / r : null;
-      const raw = [
-        sp ? rate(sp.att, sp.rallies) : 0,
-        st ? rate(st.act, st.rallies) : 0,
-        bk ? rate(bk.n, bk.rallies) : null,
-        sr ? Math.max(0, 50 + (ROLE_CFG.srv.eff(sr) || 0) * 8) : 0,
-        lb ? rate(lb.dig_n, lb.rallies) : 0,
-        lb ? rate(lb.sr_n, lb.rallies) : 0
+      const scaleEff = (v, sc) => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(50 + 38 * Math.tanh(v / sc)) : null;
+      const effs = [
+        sp ? ROLE_CFG.spiker.eff(sp) : null,
+        st ? ROLE_CFG.setter.eff(st) : null,
+        bk ? ROLE_CFG.blk.eff(bk) : null,
+        sr ? ROLE_CFG.srv.eff(sr) : null,
+        (lb && lb.dig_n > 0) ? lb.dig_eff : null,
+        (lb && lb.sr_n > 0) ? lb.sr_eff : null
       ];
-      const sc = pcSoftScale(raw);
+      const scs = [12, 8, 14, 9, 10, 10];
+      const sc = effs.map((v, i) => scaleEff(v, scs[i]));
       const rowsList = [
-        sp ? [["Swings", sp.att.toLocaleString()], ["Kill %", `${fmt(sp.kill_pct, 1)}%`], ["Error %", `${fmt(sp.err_pct, 1)}%`]] : [["Swings", "0"]],
-        st ? [["Sets", st.act.toLocaleString()], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["2T attacks", String(st.dumps || 0)]] : [["Sets", "0"]],
-        bk ? [["Blocks", bk.n.toLocaleString()], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`]] : [["Blocks", "No block data"]],
-        sr ? [["Serves", sr.n.toLocaleString()], ["Ace %", `${fmt(sr.ace_pct, 1)}%`], ["Fault %", `${fmt(sr.err_pct, 1)}%`]] : [["Serves", "0"]],
-        lb ? [["Digs", lb.dig_n.toLocaleString()], ["Dig Eff", fmt(lb.dig_eff, 1, true)]] : [["Digs", "0"]],
-        lb ? [["Receives", lb.sr_n.toLocaleString()], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receive Eff", fmt(lb.sr_eff, 1, true)]] : [["Receives", "0"]]
+        sp ? [["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Swings", sp.att.toLocaleString()]] : [["Spiker Eff", "No data"]],
+        st ? [["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Sets", st.act.toLocaleString()]] : [["Setter Eff", "No data"]],
+        bk ? [["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Blocks", bk.n.toLocaleString()]] : [["Block Eff", "No data"]],
+        sr ? [["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Serves", sr.n.toLocaleString()]] : [["Serve Eff", "No data"]],
+        (lb && lb.dig_n > 0) ? [["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]] : [["Dig Eff", "No data"]],
+        (lb && lb.sr_n > 0) ? [["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]] : [["Receive Eff", "No data"]]
       ];
       return {
         mode: "team", hasPct, hasWins: false, win: "all", rad: null, g: pbp ? (pbp.pbp_s || 0) : 0, empty: false,
-        axes: PC_HEX_LABELS.map((lbl, i) => ({ lbl, pct: sc[i], has: sc[i] !== null, rows: rowsList[i] }))
+        axes: PC_HEX_LABELS.map((lbl, i) => ({ lbl, pct: sc[i], eff: effs[i], has: sc[i] !== null, rows: rowsList[i] }))
       };
     }
     if (pl) {
@@ -339,8 +353,8 @@
       const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
       return [cx + R * frac * Math.cos(a), cy + R * frac * Math.sin(a)];
     };
-    const ringSteps = isPct ? [0.25, 0.5, 0.75, 1.0] : [0.2, 0.4, 0.6, 0.8, 1.0];
-    const dashLvl = isPct ? 0.5 : 0.8;
+    const ringSteps = [0.25, 0.5, 0.75, 1.0];
+    const dashLvl = 0.5;
     const rings = ringSteps.map(f => {
       const isDash = f === dashLvl;
       return `<polygon points="${axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${isDash ? "var(--ink-muted)" : "var(--line)"}" stroke-width="${isDash ? "1.1" : "1"}" stroke-opacity="${isDash ? "0.5" : "0.7"}"${isDash ? ' stroke-dasharray="3 3"' : ""}/>`;
@@ -426,7 +440,9 @@
           tip.style.left = `${Math.max(24, Math.min(76, (vx / W) * 100)).toFixed(1)}%`;
           tip.style.top = `${Math.max(16, Math.min(86, (vy / H) * 100 - 4)).toFixed(1)}%`;
           tip.style.transform = vy < 76 ? "translate(-50%, 16px)" : "translate(-50%, -100%)";
-          const valTxt = ax.has ? (isPct ? sOrd(ax.pct) : `${ax.pct}%`) : "\u2014";
+          const valTxt = ax.has
+            ? (isPct ? sOrd(ax.pct) : (ax.eff !== null && ax.eff !== undefined ? fmt(ax.eff, 1, true) : `${ax.pct}%`))
+            : "\u2014";
           tip.innerHTML = `<div class="pc-rtip-top"><span>${esc(ax.lbl)}</span><span class="tabnum" style="color:${ax.has ? accent : "var(--ink-muted)"};">${esc(valTxt)}</span></div>${ax.rows.map(([k, v]) => `<div class="pc-rtip-row"><span>${esc(k)}</span><span class="tabnum">${esc(v)}</span></div>`).join("")}`;
           tip.classList.remove("hidden");
           stage.querySelectorAll(".pc-vtx").forEach((g, gi) => {

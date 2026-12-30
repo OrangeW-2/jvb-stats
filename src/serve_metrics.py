@@ -575,6 +575,7 @@ def compute_serve_metrics(
     warm_weights: dict[str, Any] | None = None,
     weights_out: dict[str, Any] | None = None,
     full_oof_diag: bool = False,
+    radar_out: dict[str, Any] | None = None,
 ) -> tuple[list[list[Any]], dict[str, Any]]:
     """Compute equalized serve pressure (SP-Eff, SP-RAPM, Disr-RAPM, AceErr-RAPM)."""
     if not rallies and (packed is None or packed.n_r == 0):
@@ -976,22 +977,17 @@ def compute_serve_metrics(
             all_servers, sk_arr, r_ts_arr >= t14_cut,
             (tot_res,), (is_ace_arr, is_err_arr, has_rcv_arr, is_clean_att_arr),
         ))
+    if radar_out is not None:
+        radar_out["srv"] = (ri_arr, tot_res, has_rcv_arr, is_clean_att_arr, is_err_arr)
     srv_meta = {
-        "srv_events_human": n_ev,
-        "srv_snap_events": int(has_snap_arr.sum()),
+        "srv_events_human": n_ev, "srv_snap_events": int(has_snap_arr.sum()),
         "srv_sigma": round(float(np.std(tot_res)) * 100.0, 2) if n_ev else 25.0,
         "srv_qual_n": sum(1 for x in srv_items if x[0]),
         "srv_sb": _split_half_raw(sk_arr, even_ral, tot_res, n_srv, 15),
         "srv_sess_sb": _split_half_raw(sk_arr, even_sess, tot_res, n_srv, 15),
-        "srv_rapm_sb": rapm_ral_sb,
-        "srv_rapm_sess_sb": rapm_sess_sb,
-        "disr_rapm_sess_sb": disr_sess_sb,
-        "srv_disr_weight": DISR_WEIGHT,
-        "srv_ace_ref_rate": ACE_REF_RATE,
-        "srv_oof_r_won": oof_r_won,
-        "srv_oof_res_coord": oof_res_c,
-        "srv_oof_res_nocoord": oof_res_nc,
-        "srv_oof_res_snap": oof_res_snap,
-        "srv_oof_res_nosnap": oof_res_nosnap,
+        "srv_rapm_sb": rapm_ral_sb, "srv_rapm_sess_sb": rapm_sess_sb, "disr_rapm_sess_sb": disr_sess_sb,
+        "srv_disr_weight": DISR_WEIGHT, "srv_ace_ref_rate": ACE_REF_RATE,
+        "srv_oof_r_won": oof_r_won, "srv_oof_res_coord": oof_res_c, "srv_oof_res_nocoord": oof_res_nc,
+        "srv_oof_res_snap": oof_res_snap, "srv_oof_res_nosnap": oof_res_nosnap,
     }
     return [x[2] for x in srv_items], srv_meta

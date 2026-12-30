@@ -99,6 +99,7 @@ def compute_specialist_metrics(
     cached_diag: dict[str, Any] | None = None,
     warm_weights: dict[str, Any] | None = None,
     weights_out: dict[str, Any] | None = None,
+    radar_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute OOF Serve Pressure (RB-SR-Eq + M2 Serve-RAPM) and Front-Row Blocking ratings."""
     if not rallies and (packed is None or packed.n_r == 0):
@@ -109,12 +110,12 @@ def compute_specialist_metrics(
         rallies, sess_fold, mmr_key_to_idx, display_names,
         vpm_map, p_rallies, p_names, packed=packed, trends_out=srv_t14,
         diagnostics=diagnostics, cached_diag=cached_diag,
-        warm_weights=warm_weights, weights_out=weights_out,
+        warm_weights=warm_weights, weights_out=weights_out, radar_out=radar_out,
     )
     if packed is not None:
         blk_res = _compute_blockers_packed(
             rallies, packed, sess_fold, mmr_key_to_idx, display_names,
-            vpm_map, p_rallies, p_names, std_epas_flat, trends_out=blk_t14,
+            vpm_map, p_rallies, p_names, std_epas_flat, trends_out=blk_t14, radar_out=radar_out,
         )
     else:
         blk_res = _compute_blockers_unpacked(
@@ -283,6 +284,7 @@ def _compute_blockers_packed(
     p_names: dict[str, str],
     std_epas_flat: np.ndarray | None,
     trends_out: dict[str, list[int | float]] | None = None,
+    radar_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -315,6 +317,8 @@ def _compute_blockers_packed(
             for f in range(n_folds)
         ])
         db = val_b - mu_blk_f[fold_b]
+        if radar_out is not None:
+            radar_out["blk"] = (idx_b, db, is_stuff)
         bpid = p.c_pid[idx_b]
         bn = np.bincount(bpid, minlength=n_pid).astype(np.float64)
         bstuff = np.bincount(bpid, weights=is_stuff.astype(np.float64), minlength=n_pid)
