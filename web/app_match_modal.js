@@ -50,7 +50,10 @@
     if (catIdx === 0 && bx) {
       if (bx[1] === n) {
         if (bx[0]) parts.push(`${bx[0]} kill${bx[0] === 1 ? "" : "s"}`);
-        if (bx[2]) parts.push(`${bx[2]} err`);
+        if (bx[2]) {
+          const wh = bx.length > 24 ? (bx[24] || 0) : 0;
+          parts.push(`${bx[2]} err${wh ? ` (${wh} whiff)` : ""}`);
+        }
         if (bx[3]) parts.push(`${bx[3]} stuffed`);
       } else if (bx[1] === 0 && (bx[7] || 0) > 0) {
         parts.push(`${bx[7]} kill${bx[7] === 1 ? "" : "s"}`);
@@ -69,11 +72,12 @@
     } else if (catIdx === 4 && bx && bx[11] === n) {
       if (bx[10]) parts.push(`${bx[10]} ace${bx[10] === 1 ? "" : "s"}`);
       if (bx[12]) parts.push(`${bx[12]} missed`);
-    } else if (catIdx === 5 && bx && bx[15] === n) {
+    } else if (catIdx === 5 && bx && (bx[15] === n || (bx.length > 25 && bx[15] + (bx[25] || 0) === n) || (bx.length > 25 && (bx[25] || 0) > 0))) {
       if (bx[13]) parts.push(`${bx[13]} rcv`);
       if (bx[14]) parts.push(`${bx[14]} dig`);
       if (bx[16]) parts.push(`${bx[16]} lost`);
       if (bx.length > 20 && bx[20]) parts.push(`${bx[20]} open drop${bx[20] === 1 ? "" : "s"}`);
+      if (bx.length > 25 && bx[25]) parts.push(`${bx[25]} dropped ball${bx[25] === 1 ? "" : "s"}`);
     }
     return parts.join(" · ");
   }
@@ -404,26 +408,30 @@
     let errCell = `<td class="mr-dash">-</td>`;
     if (bx.length >= 20) {
       const eSrv = bx[12] || 0, eHit = bx[17] || 0, eSet = bx[18] || 0, eOth = bx[19] || 0;
-      const totErr = eSrv + eHit + eSet + eOth;
+      const eWhiff = (bx.length > 24 ? bx[24] : 0) || 0;
+      const eDrop = (bx.length > 25 ? bx[25] : 0) || 0;
+      const totErr = eSrv + eHit + eSet + eOth + eDrop;
       const eParts = [];
-      if (eHit) eParts.push(`${eHit} hit${eHit === 1 ? "" : "s"} out/net`);
+      if (eHit) eParts.push(`${eHit} hit${eHit === 1 ? "" : "s"} out/net${eWhiff ? ` (${eWhiff} whiff)` : ""}`);
       if (eSrv) eParts.push(`${eSrv} bad srv${eSrv === 1 ? "" : "s"}`);
       if (eSet) eParts.push(`${eSet} set drop/fault${eSet === 1 ? "" : "s"}`);
+      if (eDrop) eParts.push(`${eDrop} dropped ball${eDrop === 1 ? "" : "s"}`);
       if (eOth) eParts.push(`${eOth} other fault${eOth === 1 ? "" : "s"}`);
       const errTip = totErr ? eParts.join(" · ") : "0 self-inflicted errors";
       errCell = `<td class="${totErr ? "mr-berr" : "mr-dash"}" title="${esc(errTip)}">${totErr}</td>`;
     }
 
     let atkCell = `<td class="mr-dash">-</td>`;
+    const whTag = (bx.length > 24 && bx[24]) ? ` (${bx[24]} whiff)` : "";
     if (bx[5] > 0 && bx[1] > 0) {
       const totK = bx[0] + bx[4], totA = bx[1] + bx[5];
-      const tip = `2nd-touch: ${bx[4]}/${bx[5]} (${bx[6]} err/stuffed) · swings: ${bx[0]}/${bx[1]} (${bx[2]} err · ${bx[3]} stuffed)`;
+      const tip = `2nd-touch: ${bx[4]}/${bx[5]} (${bx[6]} err/stuffed) · swings: ${bx[0]}/${bx[1]} (${bx[2]} err${whTag} · ${bx[3]} stuffed)`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${totK}</span><span class="mr-bden">/${totA}</span></td>`;
     } else if (bx[5] > 0) {
       const tip = `2nd-touch: ${bx[4]} kill${bx[4] === 1 ? "" : "s"} / ${bx[5]} plays · ${bx[6]} err/stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-btag">2T</span><span class="mr-bval">${bx[4]}</span><span class="mr-bden">/${bx[5]}</span></td>`;
     } else if (bx[1] > 0) {
-      const tip = `${bx[0]} kill${bx[0] === 1 ? "" : "s"} / ${bx[1]} swings · ${bx[2]} err · ${bx[3]} stuffed`;
+      const tip = `${bx[0]} kill${bx[0] === 1 ? "" : "s"} / ${bx[1]} swings · ${bx[2]} err${whTag} · ${bx[3]} stuffed`;
       atkCell = `<td title="${esc(tip)}"><span class="mr-bval">${bx[0]}</span><span class="mr-bden">/${bx[1]}</span></td>`;
     } else if (it.ep && (it.ep[7] || 0) > 0) {
       const legA = it.ep[7], legK = bx[7] || 0;
@@ -458,8 +466,9 @@
 
     const hasSc = r.length > 19 && r[18] !== null && r[18] !== undefined && r[19] !== null && r[19] !== undefined;
     const openDropTxt = (bx.length > 20 && bx[20]) ? ` · ${bx[20]} open drop${bx[20] === 1 ? "" : "s"}` : "";
-    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} lost${openDropTxt}${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
-    const defCell = bx[15] > 0
+    const dropBlameTxt = (bx.length > 25 && bx[25]) ? ` · ${bx[25]} dropped ball${bx[25] === 1 ? "" : "s"}` : "";
+    const defTip = `${bx[13]} rcv · ${bx[14]} dig · ${bx[16]} lost${openDropTxt}${dropBlameTxt}${hasSc ? ` · ${fmt(r[19], 1)} missed` : ""}`;
+    const defCell = (bx[15] > 0 || (bx.length > 25 && bx[25] > 0))
       ? `<td title="${esc(defTip)}"><span class="mr-bval">${bx[15]}</span></td>`
       : `<td class="mr-dash">-</td>`;
 

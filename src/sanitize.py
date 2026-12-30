@@ -45,7 +45,7 @@ VBR_COORD_EVENT_KEYS: dict[str, frozenset[str]] = {
     "fsquash": frozenset({"s"}),
     "crack": frozenset({"p"}),
 }
-VBR_SNAP_KINDS: frozenset[str] = frozenset({"c", "b", "f", "s"})
+VBR_SNAP_KINDS: frozenset[str] = frozenset({"c", "b", "f", "s", "j", "o"})
 VBR_SNAP_MAX_COUNT: int = 5000
 VBR_SNAP_MAX_PLAYERS: int = 16
 VBR_SNAP_MAX_SLOT: int = 15
@@ -205,7 +205,7 @@ def vbr_richness_tuple(
     has_blk = int(meta.get("blk_attr") or 0) if isinstance(meta, dict) else 0
     snap_ver = int(meta.get("snap_ver") or 0) if isinstance(meta, dict) else 0
     has_s = snap_ver >= 2 or (bool(snaps) and any(len(x) > 1 and x[1] == "s" for x in snaps))
-    has_sp = (3 if snap_ver >= 3 else (2 if has_s else 1)) if snaps else 0
+    has_sp = (4 if snap_ver >= 4 else (3 if snap_ver >= 3 else (2 if has_s else 1))) if snaps else 0
     return (len(events), vbr_event_coord_count(events), has_sp, has_blk)
 
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (

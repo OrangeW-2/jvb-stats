@@ -10,7 +10,7 @@ import numpy as np
 
 import pbp_arrays as pa
 
-BX_LEN = 24
+BX_LEN = 26
 EP_CATS = 7
 BOX_DEF_KINDS = ("receive", "dig", "bump", "shank", "carom")
 SELF_FAULT_REASONS = {"line fault", "illegal attack on serve", "serve foul", "foot fault"}
@@ -376,6 +376,7 @@ def attach_match_box_counts_packed(
     mmr_key_to_idx: dict[str, int],
     display_names: dict[str, str],
     epas_flat: np.ndarray | None = None,
+    r_epa_xfer: np.ndarray | None = None,
 ) -> None:
     """Single-pass globalized per-match box-count and EPA-breakdown attachment over PackedRallies."""
     sess_to_id = {s: i for i, s in enumerate(p.sess_names)}
@@ -517,9 +518,15 @@ def attach_match_box_counts_packed(
             clast & c_valid_sd & (~cwon) & (~c_fault) & (~c_srv_foul_followup)
             & att_k[ck] & (c_prev_same | (ct >= 2) | c_has_rsn)
         )
+        r_stag = getattr(p, "r_serr_tag", None)
+        c_is_whiff_set = (
+            (r_stag[c_rally] == 1) & clast & (ck == set_id) & (ct == 2) & (~cwon)
+            if (r_stag is not None and r_stag.size == p.n_r)
+            else np.zeros(cidx.size, dtype=bool)
+        )
         c_err_set = (
             clast & c_valid_sd & (~cwon) & (~c_fault) & (~c_srv_foul_followup)
-            & (ck == set_id) & (c_prev_same | (ct >= 2))
+            & (ck == set_id) & (c_prev_same | (ct >= 2)) & (~c_is_whiff_set)
         )
         c_self_err = c_err_srv | c_err_hit | c_err_set | c_err_other
 
@@ -553,6 +560,20 @@ def attach_match_box_counts_packed(
         )
         if r_unattr_fault_hc.any():
             te_all += np.bincount(r_l_bin[r_unattr_fault_hc], minlength=2 * n_m).reshape(n_m, 2)
+        # Keep team self-error totals accurate for confirmed spiker whiffs and single-culprit open-drop bail-outs.
+        r_wpid = getattr(p, "r_whiff_pid", None)
+        r_dp1 = getattr(p, "r_drop_pid1", None)
+        r_dp2 = getattr(p, "r_drop_pid2", None)
+        if r_stag is not None and r_stag.size == p.n_r:
+            w_sel_m = r_stag[r_sel] == 1
+            if w_sel_m.any():
+                te_all += np.bincount(r_l_bin[w_sel_m], minlength=2 * n_m).reshape(n_m, 2)
+        if r_dp1 is not None and r_dp1.size == p.n_r:
+            d1_sel_m = (r_dp1[r_sel] >= 0) & (r_dp1[r_sel] != p.cpu_pid)
+            if r_dp2 is not None and r_dp2.size == p.n_r:
+                d1_sel_m &= (r_dp2[r_sel] < 0) | (r_dp2[r_sel] == p.cpu_pid)
+            if d1_sel_m.any():
+                te_all += np.bincount(r_l_bin[d1_sel_m], minlength=2 * n_m).reshape(n_m, 2)
 
         # Designated setter per (lm, pid) matching >=4 2T human sets and >=40% team share.
         is_set2_h = (ct == 2) & (ck == set_id) & c_hum & c_valid_sd
@@ -570,11 +591,22 @@ def attach_match_box_counts_packed(
         else:
             desig_mp_keys = np.empty(0, dtype=np.int64)
 
-        # Filter to human contacts whose (lm, pid) maps to a row in sheets[str(mi)].
+        # Filter to human contacts (plus whiff / open-drop culprits) whose (lm, pid) maps to a row in sheets[str(mi)].
         hum_idx = np.flatnonzero(c_hum)
+        mp_parts: list[np.ndarray] = []
         if hum_idx.size:
             mp_keys_h = c_lm[hum_idx].astype(np.int64) * n_pid + cpid[hum_idx]
-            u_mp_cand = pa.unique_sorted(mp_keys_h)
+            mp_parts.append(mp_keys_h)
+        else:
+            mp_keys_h = np.empty(0, dtype=np.int64)
+        for c_arr in (r_wpid, r_dp1, r_dp2):
+            if c_arr is not None and c_arr.size == p.n_r:
+                cp_r = c_arr[r_sel]
+                ok_cp = (cp_r >= 0) & (cp_r < n_pid) & pid_hum[np.clip(cp_r, 0, max(n_pid - 1, 0))]
+                if ok_cp.any():
+                    mp_parts.append(r_lm[ok_cp].astype(np.int64) * n_pid + cp_r[ok_cp])
+        if mp_parts:
+            u_mp_cand = pa.unique_sorted(np.concatenate(mp_parts))
             u_lm_c = (u_mp_cand // n_pid).astype(np.int32)
             u_pid_c = (u_mp_cand % n_pid).astype(np.int32)
             row_maps = [{(int(r[1]), str(r[0])): r for r in sheets[str(int(lm_to_mi[lm]))]} for lm in range(n_m)]
@@ -679,6 +711,56 @@ def attach_match_box_counts_packed(
                     if m_c.any():
                         ep_sums[:, col_i] = np.bincount(loc[m_c], weights=e_h[m_c], minlength=n_u)
                         ep_cnts[:, col_i] = np.bincount(loc[m_c], minlength=n_u)
+
+            # Apply transferred spiker-whiff and open-drop bail-out counts & EPA into culprit rows.
+            xfer_r = r_epa_xfer[r_sel] if (r_epa_xfer is not None and r_epa_xfer.size == p.n_r) else np.zeros(r_sel.size, dtype=np.float64)
+            if r_stag is not None and r_wpid is not None and r_wpid.size == p.n_r:
+                wp_s = r_wpid[r_sel]
+                wm = (r_stag[r_sel] == 1) & (wp_s >= 0) & (wp_s < n_pid) & pid_hum[np.clip(wp_s, 0, max(n_pid - 1, 0))]
+                if wm.any():
+                    w_mp = r_lm[wm].astype(np.int64) * n_pid + wp_s[wm]
+                    pw = np.searchsorted(u_mp, w_mp)
+                    pw_cl = np.minimum(pw, n_u - 1)
+                    ok_w = (pw < n_u) & (u_mp[pw_cl] == w_mp)
+                    if ok_w.any():
+                        lw = pw_cl[ok_w]
+                        w_cnt = np.bincount(lw, minlength=n_u)
+                        bx_mat[:, 1] += w_cnt
+                        bx_mat[:, 2] += w_cnt
+                        bx_mat[:, 17] += w_cnt
+                        bx_mat[:, 24] += w_cnt
+                        if ep_sums is not None and ep_cnts is not None:
+                            xw = xfer_r[wm][ok_w]
+                            ep_sums[:, 0] += np.bincount(lw, weights=xw, minlength=n_u)
+                            ep_cnts[:, 0] += w_cnt
+            if r_dp1 is not None and r_dp1.size == p.n_r:
+                d1_s = r_dp1[r_sel]
+                d2_s = r_dp2[r_sel] if (r_dp2 is not None and r_dp2.size == p.n_r) else np.full(r_sel.size, -1, dtype=np.int32)
+                dm = (d1_s >= 0) & (d1_s < n_pid) & pid_hum[np.clip(d1_s, 0, max(n_pid - 1, 0))]
+                if r_stag is not None:
+                    dm &= r_stag[r_sel] != 1
+                if dm.any():
+                    d_lm = r_lm[dm]
+                    d_p1 = d1_s[dm]
+                    d_p2 = d2_s[dm]
+                    has_2 = (d_p2 >= 0) & (d_p2 < n_pid) & pid_hum[np.clip(d_p2, 0, max(n_pid - 1, 0))]
+                    d_sh = xfer_r[dm] / np.where(has_2, 2.0, 1.0)
+                    for pid_v, mask_v, single_only in ((d_p1, np.ones(d_p1.size, dtype=bool), ~has_2), (d_p2, has_2, np.zeros(d_p1.size, dtype=bool))):
+                        if not mask_v.any():
+                            continue
+                        d_mp = d_lm[mask_v].astype(np.int64) * n_pid + pid_v[mask_v]
+                        pd = np.searchsorted(u_mp, d_mp)
+                        pd_cl = np.minimum(pd, n_u - 1)
+                        ok_d = (pd < n_u) & (u_mp[pd_cl] == d_mp)
+                        if not ok_d.any():
+                            continue
+                        ld = pd_cl[ok_d]
+                        so = single_only[mask_v][ok_d]
+                        if so.any():
+                            bx_mat[:, 25] += np.bincount(ld[so], minlength=n_u)
+                        if ep_sums is not None and ep_cnts is not None:
+                            ep_sums[:, 5] += np.bincount(ld, weights=d_sh[mask_v][ok_d], minlength=n_u)
+                            ep_cnts[:, 5] += np.bincount(ld, minlength=n_u)
 
         # Scatter computed bx/ep/team totals back into sheet rows.
         has_r_lm = np.zeros(n_m, dtype=bool)

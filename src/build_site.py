@@ -765,6 +765,7 @@ def build_site(
                 packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
                 role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
                 lib_threat_p=role_ctx.get("lib_threat_p"), match_to_sess=match_to_sess,
+                r_epa_xfer=pbp_res.get("r_epa_xfer"),
             )
             t_grades_done = time.perf_counter()
             spec_res = _f_spec.result()

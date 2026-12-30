@@ -83,6 +83,9 @@ _ARRAY_SPEC: tuple[tuple[str, str, str, str], ...] = (
     ("r_srv_2dive", "uint8", "bool", "r"),
     ("r_srv_move", "float32", "float64", "r"),
     ("r_serr_tag", "int8", "int8", "r"),
+    ("r_whiff_pid", "int32", "int32", "r"),
+    ("r_drop_pid1", "int32", "int32", "r"),
+    ("r_drop_pid2", "int32", "int32", "r"),
     ("c_kind", "int8", "int32", "c"),
     ("c_side", "int8", "int8", "c"),
     ("c_touch", "int8", "int32", "c"),
@@ -134,39 +137,10 @@ def compute_vbr_derived_for_rallies(
     rallies: list[dict[str, Any]],
     snaps: list[list[Any]],
     has_spatial: int,
-) -> tuple[dict[str, list[Any]], dict[str, str]]:
-    """Extract compact per-contact-time serve-snap and setter-error-tag maps from one VBR replay."""
-    import serve_snaps
-    import vbr_snaps
-
-    srv_map: dict[str, list[Any]] = {}
-    serr_map: dict[str, str] = {}
-    if not snaps or not rallies:
-        return srv_map, serr_map
-    ts_list = [float(sn[0]) for sn in snaps]
-    for r in rallies:
-        cs = r.get("contacts") or ()
-        if not cs:
-            continue
-        c0 = cs[0]
-        if c0.get("kind") == "serve" and c0.get("t") is not None:
-            tup = serve_snaps.extract_serve_snap_tuple(cs, snaps, ts_list)
-            if tup is not None:
-                mv = None if not math.isfinite(tup[2]) else round(float(tup[2]), 3)
-                srv_map[f"{float(c0['t']):.3f}"] = [int(tup[0]), int(tup[1]), mv]
-        if has_spatial >= 2 and len(cs) >= 2:
-            last = cs[-1]
-            if (
-                last.get("kind") == "set"
-                and last.get("touch_no") == 2
-                and int(last["side"]) != int(r.get("winner_side", 0))
-                and last.get("t") is not None
-                and str(r.get("reason") or "") not in pa.SET_FAULT_REASONS
-            ):
-                tag = vbr_snaps.classify_setter_err_snap(r, last, snaps, ts_list)
-                if tag is not None:
-                    serr_map[f"{float(last['t']):.3f}"] = tag
-    return srv_map, serr_map
+) -> tuple[dict[str, list[Any]], dict[str, Any]]:
+    """Extract compact per-contact-time serve-snap, setter-whiff, and open-drop bail-out maps."""
+    import vbr_drop_blame
+    return vbr_drop_blame.compute_vbr_derived_for_rallies(rallies, snaps, has_spatial)
 
 
 def upsert_vbr_derived_for_seed(
@@ -297,57 +271,9 @@ def _extract_pid_names(p: pa.PackedRallies) -> list[str]:
 
 
 def _attach_vbr_derived_arrays(p: pa.PackedRallies, derived_by_seed: dict[int, tuple[int, dict, dict]]) -> None:
-    """Populate `r_srv_snap_*` and `r_serr_tag` arrays on `PackedRallies` from `vbr_derived` map."""
-    n_r = p.n_r
-    ok = np.zeros(n_r, dtype=bool)
-    d1 = np.zeros(n_r, dtype=bool)
-    d2 = np.zeros(n_r, dtype=bool)
-    mv = np.full(n_r, np.nan, dtype=np.float64)
-    st = np.zeros(n_r, dtype=np.int8)
-    if n_r and derived_by_seed:
-        r_seed = p.r_seed
-        r_starts = p.r_starts
-        r_ends = p.r_ends
-        r_lens = p.r_lens
-        r_win = p.r_win
-        r_rid = p.r_reason_id
-        c_kind = p.c_kind
-        c_touch = p.c_touch
-        c_side = p.c_side
-        c_t = p.c_t
-        srv_id = p.kind_to_id.get("serve", -1)
-        set_id = p.kind_to_id.get("set", -1)
-        fault_rids = {i for i, rn in enumerate(p.r_reason_names) if rn in pa.SET_FAULT_REASONS}
-        for ri in np.flatnonzero(r_seed > 0).tolist():
-            dent = derived_by_seed.get(int(r_seed[ri]))
-            if dent is None:
-                continue
-            sver, srv_map, serr_map = dent
-            rl = int(r_lens[ri])
-            if rl <= 0:
-                continue
-            c0 = int(r_starts[ri])
-            if srv_map and int(c_kind[c0]) == srv_id and math.isfinite(float(c_t[c0])):
-                val = srv_map.get(f"{float(c_t[c0]):.3f}")
-                if val is not None:
-                    ok[ri] = True
-                    d1[ri] = bool(val[0])
-                    d2[ri] = bool(val[1])
-                    mv[ri] = float("nan") if val[2] is None else float(val[2])
-            if sver >= 2 and rl >= 2:
-                cl = int(r_ends[ri]) - 1
-                if int(c_kind[cl]) == set_id and int(c_touch[cl]) == 2 and int(c_side[cl]) != int(r_win[ri]):
-                    if int(r_rid[ri]) in fault_rids:
-                        st[ri] = 3
-                    elif serr_map and math.isfinite(float(c_t[cl])):
-                        tg = serr_map.get(f"{float(c_t[cl]):.3f}")
-                        if tg in _SERR_TO_ID:
-                            st[ri] = _SERR_TO_ID[tg]
-    p.r_srv_snap_ok = ok
-    p.r_srv_dive = d1
-    p.r_srv_2dive = d2
-    p.r_srv_move = mv
-    p.r_serr_tag = st
+    """Populate `r_srv_snap_*`, `r_serr_tag`, `r_whiff_pid`, `r_drop_pid1/2` on `PackedRallies`."""
+    import vbr_drop_blame
+    vbr_drop_blame.attach_vbr_derived_arrays(p, derived_by_seed)
 
 
 def _pack_rallies_for_cache(rallies: list[dict[str, Any]], derived_by_seed: dict[int, tuple[int, dict, dict]]) -> pa.PackedRallies:
@@ -422,11 +348,17 @@ def deserialize_packed_pbp(blob: bytes) -> tuple[pa.PackedRallies, dict[str, Any
     p.pid_names = list(hdr.get("pid_names") or ([""] * p.n_pid))
     pos = 12 + hdr_len
     mv = memoryview(raw)
+    seen_attrs: set[str] = set()
     for attr, st_dt, shape, nbytes in hdr["arrays"]:
         arr = np.frombuffer(mv[pos : pos + nbytes], dtype=np.dtype(st_dt)).reshape(shape)
         pos += nbytes
-        rt_dt = np.dtype(rt_map[attr])
-        setattr(p, attr, arr.astype(rt_dt, copy=True) if arr.dtype != rt_dt else arr.copy())
+        if attr in rt_map:
+            rt_dt = np.dtype(rt_map[attr])
+            setattr(p, attr, arr.astype(rt_dt, copy=True) if arr.dtype != rt_dt else arr.copy())
+            seen_attrs.add(attr)
+    for pid_attr in ("r_whiff_pid", "r_drop_pid1", "r_drop_pid2"):
+        if pid_attr not in seen_attrs:
+            setattr(p, pid_attr, np.full(p.n_r, -1, dtype=np.int32))
     p.r_has_snap = np.zeros(p.n_r, dtype=bool)
     p.c_sp_feats = np.full((p.n_c, 8), np.nan, dtype=np.float64)
     p.c_has_sp = np.zeros(p.n_c, dtype=bool)
@@ -495,6 +427,9 @@ def _merge_packed_delta(
     add_r_rid = rn_lut[add_p.r_reason_id]
     add_c_kind = k_lut[add_p.c_kind] if add_p.n_c else add_p.c_kind
     add_c_pid = np.where(add_p.c_pid >= 0, p_lut[np.maximum(add_p.c_pid, 0)], -1).astype(np.int32)
+    add_r_wpid = np.where(add_p.r_whiff_pid >= 0, p_lut[np.maximum(add_p.r_whiff_pid, 0)], -1).astype(np.int32)
+    add_r_dp1 = np.where(add_p.r_drop_pid1 >= 0, p_lut[np.maximum(add_p.r_drop_pid1, 0)], -1).astype(np.int32)
+    add_r_dp2 = np.where(add_p.r_drop_pid2 >= 0, p_lut[np.maximum(add_p.r_drop_pid2, 0)], -1).astype(np.int32)
     max_m = max(base.tp_pad.shape[1], add_p.tp_pad.shape[1])
 
     def _pad_w(arr: np.ndarray, fill: int) -> np.ndarray:
@@ -506,7 +441,10 @@ def _merge_packed_delta(
 
     base.tp_pad = np.vstack([_pad_w(base.tp_pad, base.cpu_pid), _pad_w(p_lut[add_p.tp_pad], base.cpu_pid)])
     base.tn_pad = np.vstack([_pad_w(base.tn_pad, base.cpu_pid), _pad_w(p_lut[add_p.tn_pad], base.cpu_pid)])
-    overrides = {"r_sess": add_r_sess, "r_reason_id": add_r_rid, "c_kind": add_c_kind, "c_pid": add_c_pid}
+    overrides = {
+        "r_sess": add_r_sess, "r_reason_id": add_r_rid, "c_kind": add_c_kind, "c_pid": add_c_pid,
+        "r_whiff_pid": add_r_wpid, "r_drop_pid1": add_r_dp1, "r_drop_pid2": add_r_dp2,
+    }
     for attr, _st, _rt, _sc in _ARRAY_SPEC:
         if attr in ("tp_pad", "tn_pad"):
             continue
@@ -574,6 +512,10 @@ def _relink_packed_identities(p: pa.PackedRallies, sid_latest: dict[str, str], n
     if p.n_r:
         p.tp_pad = lut[p.tp_pad]
         p.tn_pad = lut[p.tn_pad]
+        for pid_attr in ("r_whiff_pid", "r_drop_pid1", "r_drop_pid2"):
+            arr = getattr(p, pid_attr, None)
+            if arr is not None:
+                setattr(p, pid_attr, np.where(arr >= 0, lut[np.maximum(arr, 0)], -1).astype(np.int32))
     if p.n_c:
         m = p.c_pid >= 0
         p.c_pid = np.where(m, lut[np.maximum(p.c_pid, 0)], -1).astype(np.int32)
@@ -696,9 +638,24 @@ def _attach_sidecar_to_packed(
                     if str(r.get("reason") or "") in pa.SET_FAULT_REASONS:
                         p.r_serr_tag[ri] = 3
                     else:
-                        tg = vbr_snaps.classify_setter_err_snap(r, last, snaps, ts_list)
+                        import vbr_drop_blame
+                        s2k = {int(sl): str(val[0]) for sl, val in (r.get("_slot_map") or {}).items()}
+                        tg, culp = vbr_drop_blame.classify_setter_err_detail(r, last, snaps, ts_list, s2k)
                         if tg in _SERR_TO_ID:
                             p.r_serr_tag[ri] = _SERR_TO_ID[tg]
+                        if tg == "whiff" and culp and culp in p.key_to_pid and getattr(p, "r_whiff_pid", None) is not None:
+                            p.r_whiff_pid[ri] = int(p.key_to_pid[culp])
+            if cs and getattr(p, "r_drop_pid1", None) is not None and int(p.r_drop_pid1[ri]) < 0:
+                last = cs[-1]
+                if last["kind"] in ("receive", "dig", "bump", "shank", "carom") and last["touch_no"] == 1 and int(last["side"]) != int(r["winner_side"]):
+                    import vbr_drop_blame
+                    s2k = {int(sl): str(val[0]) for sl, val in (r.get("_slot_map") or {}).items()}
+                    od_k = vbr_drop_blame.classify_open_drop_bailout(r, last, snaps, ts_list, s2k)
+                    pids = [int(p.key_to_pid[k]) for k in od_k if k in p.key_to_pid]
+                    if pids:
+                        p.r_drop_pid1[ri] = pids[0]
+                        if len(pids) > 1:
+                            p.r_drop_pid2[ri] = pids[1]
     p.r_has_snap = r_has_snap
     p.snapped_rallies = snapped_map
     if stats["matched_contacts"]:

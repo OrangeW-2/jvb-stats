@@ -1,9 +1,12 @@
 # What's New
 
-## 2026-12-30 — New Hexagon Playstyle Chart
+## 2026-12-30 — Hexagon Chart, Spiker Whiffs & Dropped Balls
 
 - **Team-relative hexagon chart on every Player Card:** Replaced the old 5-role pentagon with a 6-sided hexagon covering **Spiking, Setting, Blocking, Serving, Digging, and Receiving**. Instead of grading you against only the top grinders on the server (which squished average players into a tiny dot), the shape now compares how you contribute alongside your own teammates each match and scales cleanly so every player can see what they bring to the court.
 - **7d / 14d / 1m / all windows, team vs. global toggle & clean hover stats:** Switch between your last **7 days**, **14 days**, **1 month**, or **all-time** games right in the chart header, or flip from **team** (gold) to **pct** (blue) whenever you want to see your global rank across all six skills. Hover (or tap on mobile) any point for straightforward match averages, rates, and your share of team touches.
+- **Confirmed spiker whiffs move from the setter to the spiker:** On new replay uploads, Match Recaps now catch both right-on-time whiffs and mistimed or mis-approached jumps on hittable sets. When a spiker jumps and whiffs a hittable set, the setter no longer takes a Match EPA penalty or a set error; instead, the missed swing and error move onto the whiffing spiker's **Attacks** and **Err** line.
+- **High open-net pops no longer punish the passer:** When a passer pops up a high, playable first ball in bounds and teammates let it drop untouched, the passer now takes zero Match EPA penalty instead of half the blame. On replays with court snapshots, when a healthy teammate steps right under the ball and backs off or watches it hit the floor, that lost point moves onto that teammate (shown as a **dropped ball**), while teammates who hustled from far away are never penalized.
+- **Cleaner long-match replays:** Fixed a browser replay bug where very long 3-set matches (past ~19.5 minutes) could attach a late block or deflection to the wrong player using an earlier frame.
 
 ## 2026-12-29 — Match Recap Roles, Serve Aces, Setter & Burnout Drops
 

@@ -230,7 +230,8 @@ class PackedRallies:
         "r_z_flip", "r_hw", "r_hl", "r_has_floor", "r_fx", "r_fz",
         "c_sp_feats", "c_has_sp",
         "r_has_snap", "r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move",
-        "r_serr_tag", "r_seed", "r_orig_idx", "snapped_rallies", "pid_names",
+        "r_serr_tag", "r_whiff_pid", "r_drop_pid1", "r_drop_pid2",
+        "r_seed", "r_orig_idx", "snapped_rallies", "pid_names",
     )
 
 
@@ -619,6 +620,9 @@ def pack_rallies(
     p.r_srv_2dive = None
     p.r_srv_move = None
     p.r_serr_tag = None
+    p.r_whiff_pid = None
+    p.r_drop_pid1 = None
+    p.r_drop_pid2 = None
     p.snapped_rallies = None
     p.pid_names = None
     if include_spatial and n_c and bool(r_has_snap.any()):
@@ -818,7 +822,7 @@ def slice_packed_rallies(
     p.r_fz = src.r_fz[r_sel]
     p.r_has_floor = src.r_has_floor[r_sel]
     p.r_has_snap = src.r_has_snap[r_sel] if getattr(src, "r_has_snap", None) is not None else np.zeros(n_r, dtype=bool)
-    for opt_a in ("r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move", "r_serr_tag"):
+    for opt_a in ("r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move", "r_serr_tag", "r_whiff_pid", "r_drop_pid1", "r_drop_pid2"):
         ov = getattr(src, opt_a, None)
         setattr(p, opt_a, ov[r_sel] if ov is not None else None)
     p.snapped_rallies = None

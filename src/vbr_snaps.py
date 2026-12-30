@@ -22,7 +22,7 @@ CLAMP_DUR_TOL_S = 0.05
 FLOOR_DEDUP_S = 0.04
 OWN_BURST_WIN_S = 0.005
 SNAP_VER_SETTER = 2
-SNAP_VER_CURRENT = 3
+SNAP_VER_CURRENT = 4
 
 _HDR_FLOATS = 10
 _PLY_FLOATS = 26
@@ -36,15 +36,20 @@ _F24_STAMINA_MASK = 0x3F
 _PLY_GETUP_T = 20
 _HDR_SPIN = 9
 
-# Shared JS/Python 's' snap scan constants (must stay identical to web/app_vbr_frames.js).
+# Shared JS/Python 's'/'j'/'o' snap scan constants (must stay identical to web/app_vbr_frames.js).
 SET_SNAP_MIN_DT = 0.25
 SET_SNAP_T1_MIN_DT = 1.00
-SET_SNAP_MAX_DT = 2.20
+SET_SNAP_MAX_DT = 2.40
 SET_SNAP_BIG_WIN_S = 0.05
 SET_SNAP_MAX_BVY = 1.5
 SET_SNAP_MIN_BY = 3.2
 SET_SNAP_MAX_BY = 6.5
 SET_SNAP_FALLBACK_Y = 5.2
+JUMP_MIN_PEAK_Y = 1.20
+JUMP_MAX_XZ_ERR = 3.0
+JUMP_MAX_DT_ERR = 0.65
+DROP_BAIL_MAX_D = 2.20
+DROP_BAIL_MIN_REM_S = 0.20
 
 # Confirmed airborne spiker whiff box (calibrated against 60 fps .vbtsess + 30 fps .vbr).
 WHIFF_MAX_HD = 2.15
@@ -116,9 +121,9 @@ def collect_snap_triggers(events: list[dict]) -> list[tuple[float, str]]:
     return raw
 
 
-def collect_setter_snap_targets(events: list[dict]) -> list[tuple[float, int, float]]:
-    """Return `(t_contact, slot, t_point)` for terminal 2T sets and high 1T open-net drops."""
-    targets: list[tuple[float, int, float]] = []
+def collect_setter_snap_targets(events: list[dict]) -> list[tuple[float, int, float, int]]:
+    """Return `(t_contact, slot, t_point, touch_no)` for terminal 2T sets and high 1T open-net drops."""
+    targets: list[tuple[float, int, float, int]] = []
     cur: list[dict] = []
     for ev in events:
         if not isinstance(ev, dict):
@@ -146,7 +151,7 @@ def collect_setter_snap_targets(events: list[dict]) -> list[tuple[float, int, fl
                             for x in cur
                         )
                         if not has_big and t_pt > t_set + min_dt:
-                            targets.append((t_set, s_raw, t_pt))
+                            targets.append((t_set, s_raw, t_pt, int(n_val)))
             cur = []
         else:
             cur.append(ev)
@@ -201,45 +206,64 @@ def _scan_setter_snap(
     t_set: float,
     setter_slot: int,
     t_pt: float,
-) -> list[Any] | None:
+    touch_no: int = 2,
+) -> list[list[Any]]:
+    out_snaps: list[list[Any]] = []
     if setter_slot < 0 or setter_slot >= n_slots:
-        return None
+        return out_snaps
     fi_set = _est_frame_idx(read_frame, n_frames, t0, fps, t_set)
     fr_set = read_frame(fi_set)
     set_pz = fr_set[_HDR_FLOATS + _PLY_FLOATS * setter_slot + 2]
     if not math.isfinite(set_pz):
-        return None
+        return out_snaps
     own_sgn = 1.0 if set_pz >= 0.0 else -1.0
+    hw_court = 7.3 if n_slots >= 10 else 7.0
 
     t_lo = t_set + SET_SNAP_MIN_DT
     t_hi = min(t_pt, t_set + SET_SNAP_MAX_DT)
     if t_hi <= t_lo:
-        return None
+        return out_snaps
     fi_lo = _est_frame_idx(read_frame, n_frames, t0, fps, t_lo)
     fi_hi = _est_frame_idx(read_frame, n_frames, t0, fps, t_hi)
     if fi_hi < fi_lo:
-        return None
+        return out_snaps
 
     best_air_fi = -1
     best_air_sc = 1e18
     desc_fi = -1
     apex_fi = -1
     apex_y = -1e18
+    fi_floor = fi_hi
+    t_floor = t_pt
+    floor_lx = math.nan
+    floor_lz = math.nan
+    hit_win: list[tuple[float, float, float]] = []
 
     for fi in range(fi_lo, fi_hi + 1):
         fr = read_frame(fi)
+        tf = fr[0]
         bx, by, bz = fr[2], fr[3], fr[4]
         bvy = fr[6]
         if by < BALL_HIDE_Y or not (math.isfinite(bx) and math.isfinite(by) and math.isfinite(bz) and math.isfinite(bvy)):
-            continue
+            fi_floor = fi
+            t_floor = tf
+            break
+        if tf > t_set + 0.35 and by <= 0.38 and bvy < 0.0:
+            fi_floor = fi
+            t_floor = tf
+            floor_lx, floor_lz = bx, bz
+            break
+        floor_lx, floor_lz = bx, bz
+        t_floor = tf
         if by > apex_y:
             apex_y = by
             apex_fi = fi
         if desc_fi < 0 and bvy < 0.0 and by <= SET_SNAP_FALLBACK_Y:
             desc_fi = fi
-        if bvy > SET_SNAP_MAX_BVY or by < SET_SNAP_MIN_BY or by > SET_SNAP_MAX_BY:
-            continue
-        if bz * own_sgn < -0.2:
+        z_own = bz * own_sgn
+        if touch_no == 2 and 3.5 <= by <= 6.3 and 0.15 <= z_own <= 2.2 and abs(bx) <= hw_court - 0.15:
+            hit_win.append((tf, bx, bz))
+        if bvy > SET_SNAP_MAX_BVY or by < SET_SNAP_MIN_BY or by > SET_SNAP_MAX_BY or z_own < -0.2:
             continue
         for s in range(n_slots):
             if s == setter_slot:
@@ -265,10 +289,98 @@ def _scan_setter_snap(
                 best_air_fi = fi
 
     pick_fi = best_air_fi if best_air_fi >= 0 else (desc_fi if desc_fi >= 0 else apex_fi)
-    if pick_fi < 0:
-        return None
-    fr_pick = read_frame(pick_fi)
-    return _encode_frame_snap(fr_pick, fr_pick[0], "s", n_slots)
+    if pick_fi >= 0:
+        fr_pick = read_frame(pick_fi)
+        out_snaps.append(_encode_frame_snap(fr_pick, fr_pick[0], "s", n_slots))
+
+    # For terminal 2T sets, emit a 'j' jump-peak snap when a teammate jumps near the hitting window at a different frame.
+    if touch_no == 2 and hit_win:
+        fi_start = max(0, fi_set - 5)
+        pre_fr = read_frame(max(0, fi_start - 1))
+        was_air = [pre_fr[_HDR_FLOATS + _PLY_FLOATS * s + 1] > 0.20 for s in range(n_slots)]
+        t_to = [-1.0] * n_slots
+        pk_y = [-1.0] * n_slots
+        pk_fi = [-1] * n_slots
+        pk_t = [0.0] * n_slots
+        pk_x = [0.0] * n_slots
+        pk_z = [0.0] * n_slots
+        best_j_fi = -1
+        best_j_xz = JUMP_MAX_XZ_ERR + 1e-6
+
+        def _eval_ep(sl: int) -> None:
+            nonlocal best_j_fi, best_j_xz
+            if t_to[sl] < 0.0 or pk_fi[sl] < 0 or pk_y[sl] < JUMP_MIN_PEAK_Y:
+                return
+            if not (t_set - 0.15 <= t_to[sl] <= t_floor - 0.10):
+                return
+            min_xz = 1e18
+            dt_hit = 1e18
+            for h_t, h_x, h_z in hit_win:
+                xz = math.hypot(h_x - pk_x[sl], h_z - pk_z[sl])
+                if xz < min_xz:
+                    min_xz = xz
+                    dt_hit = abs(pk_t[sl] - h_t)
+            if min_xz <= best_j_xz and dt_hit <= JUMP_MAX_DT_ERR:
+                best_j_xz = min_xz
+                best_j_fi = pk_fi[sl]
+
+        for fi in range(fi_start, fi_floor + 1):
+            fr = read_frame(fi)
+            tf = fr[0]
+            for s in range(n_slots):
+                if s == setter_slot:
+                    continue
+                off = _HDR_FLOATS + _PLY_FLOATS * s
+                px, py, pz = fr[off], fr[off + 1], fr[off + 2]
+                if py <= SNAP_HIDE_Y or pz * own_sgn < -0.2:
+                    continue
+                if py > 0.20:
+                    if t_to[s] < 0.0 and not was_air[s]:
+                        t_to[s] = tf
+                    if t_to[s] >= 0.0 and py > pk_y[s]:
+                        pk_y[s], pk_fi[s], pk_t[s], pk_x[s], pk_z[s] = py, fi, tf, px, pz
+                else:
+                    was_air[s] = False
+                    if t_to[s] >= 0.0:
+                        _eval_ep(s)
+                        t_to[s], pk_y[s], pk_fi[s] = -1.0, -1.0, -1
+        for s in range(n_slots):
+            if t_to[s] >= 0.0:
+                _eval_ep(s)
+        if best_j_fi >= 0 and (pick_fi < 0 or abs(best_j_fi - pick_fi) >= 2):
+            fr_j = read_frame(best_j_fi)
+            out_snaps.append(_encode_frame_snap(fr_j, fr_j[0], "j", n_slots))
+
+    # For terminal 1T drops, emit an 'o' snap at the closest healthy teammate approach (>= 0.20 s before floor).
+    if touch_no == 1 and math.isfinite(floor_lx) and math.isfinite(floor_lz):
+        best_o_fi = -1
+        best_o_d = DROP_BAIL_MAX_D + 1e-6
+        for fi in range(fi_set + 4, fi_floor + 1):
+            fr = read_frame(fi)
+            tf = fr[0]
+            if t_floor - tf < DROP_BAIL_MIN_REM_S:
+                break
+            if tf < t_set + 0.15:
+                continue
+            for s in range(n_slots):
+                if s == setter_slot:
+                    continue
+                off = _HDR_FLOATS + _PLY_FLOATS * s
+                px, py, pz = fr[off], fr[off + 1], fr[off + 2]
+                if py <= SNAP_HIDE_Y or pz * own_sgn < -0.2:
+                    continue
+                f24 = int(fr[off + 24])
+                if (f24 & _F24_DIVE_BURNOUT) or fr[off + _PLY_GETUP_T] > 0.05:
+                    continue
+                d = math.hypot(px - floor_lx, pz - floor_lz)
+                if d < best_o_d:
+                    best_o_d = d
+                    best_o_fi = fi
+        if best_o_fi >= 0:
+            fr_o = read_frame(best_o_fi)
+            out_snaps.append(_encode_frame_snap(fr_o, fr_o[0], "o", n_slots))
+
+    return out_snaps
 
 
 def extract_snaps_from_frames(
@@ -305,14 +417,14 @@ def extract_snaps_from_frames(
         if best_dt > MAX_SNAP_DT_S:
             continue
         snaps.append(_encode_frame_snap(read_frame(best_fi), t_ev, kind, n_slots))
-    for t_set, s_slot, t_pt in set_targets:
+    for t_set, s_slot, t_pt, touch_no in set_targets:
         if len(snaps) >= 5000:
             break
         if duration > CLAMP_DUR_MIN_S and abs(t_set - duration) < CLAMP_DUR_TOL_S:
             continue
-        s_sn = _scan_setter_snap(read_frame, n_frames, n_slots, t0, fps, t_set, s_slot, t_pt)
-        if s_sn is not None:
-            snaps.append(s_sn)
+        for s_sn in _scan_setter_snap(read_frame, n_frames, n_slots, t0, fps, t_set, s_slot, t_pt, touch_no):
+            if len(snaps) < 5000:
+                snaps.append(s_sn)
     if set_targets:
         snaps.sort(key=lambda x: x[0])
     return snaps
@@ -347,58 +459,9 @@ def classify_setter_err_snap(
     snaps: list[list[Any]],
     ts_list: list[float],
 ) -> str | None:
-    """Classify a terminal 2nd-touch set error using its 's' snap: `'whiff'`, `'bad'`, or `None`."""
-    t_raw = last.get("t")
-    if t_raw is None or not snaps:
-        return None
-    t_set = float(t_raw)
-    s_sn = _find_s_snap_after(snaps, ts_list, t_set)
-    if s_sn is None or len(s_sn) < 10 or s_sn[2] is None or s_sn[3] is None or s_sn[4] is None:
-        return None
-    c_sn = _find_snap_near(snaps, ts_list, t_set, "c", _C_SNAP_MAX_DT)
-    ref_p = last.get("p")
-    if not (isinstance(ref_p, (list, tuple)) and len(ref_p) == 3):
-        ref_p = s_sn[2:5] if (c_sn is None or c_sn[2] is None) else c_sn[2:5]
-    rx, rz = float(ref_p[0]), float(ref_p[2])
-    setter_slot = -1
-    own_sgn = 1.0 if rz >= 0.0 else -1.0
-    if c_sn is not None and len(c_sn) >= 10:
-        best_d2 = 1e18
-        for pl in c_sn[9]:
-            px, pz = float(pl[1]), float(pl[3])
-            if abs(rz) > 0.5 and (pz >= 0.0) != (rz >= 0.0):
-                continue
-            d2 = (px - rx) ** 2 + (pz - rz) ** 2
-            if d2 < best_d2:
-                best_d2 = d2
-                setter_slot = int(pl[0])
-                own_sgn = 1.0 if pz >= 0.0 else -1.0
-
-    bx, by, bz = float(s_sn[2]), float(s_sn[3]), float(s_sn[4])
-    z_own = bz * own_sgn
-    x_abs = abs(bx)
-    hw = float(r.get("half_w") or (7.3 if len(r.get("team_pos") or ()) == 5 else 7.0))
-    if (
-        WHIFF_MIN_BY <= by <= WHIFF_MAX_BY
-        and WHIFF_MIN_Z_OWN <= z_own <= WHIFF_MAX_Z_OWN
-        and x_abs <= hw - WHIFF_SIDELINE_MARGIN
-    ):
-        for pl in s_sn[9]:
-            sl = int(pl[0])
-            if sl == setter_slot:
-                continue
-            if not (int(pl[4]) & SNAP_FLAG_AIR):
-                continue
-            px, py, pz = float(pl[1]), float(pl[2]), float(pl[3])
-            if pz * own_sgn < -0.2:
-                continue
-            hd = math.hypot(bx - px, bz - pz)
-            dy = by - py
-            if (hd <= WHIFF_MAX_HD and WHIFF_MIN_DY <= dy <= WHIFF_MAX_DY) or (
-                hd <= WHIFF_LATE_MAX_HD and py >= WHIFF_LATE_MIN_PY and WHIFF_MIN_DY <= dy <= WHIFF_LATE_MAX_DY
-            ):
-                return "whiff"
-    return "bad"
+    """Classify a terminal 2nd-touch set error using its 's'/'j' snaps: `'whiff'`, `'bad'`, or `None`."""
+    import vbr_drop_blame
+    return vbr_drop_blame.classify_setter_err_detail(r, last, snaps, ts_list)[0]
 
 
 def attach_setter_err_tags(rallies: list[dict], db_path: pathlib.Path | None) -> dict[str, int]:
@@ -465,10 +528,13 @@ def attach_setter_err_tags(rallies: list[dict], db_path: pathlib.Path | None) ->
                             stats["from_db"] += 1
                         else:
                             t_key = f"{float(last['t']):.3f}"
-                            tag = tmap.get(t_key)
-                            if tag is not None:
+                            raw_tg = tmap.get(t_key)
+                            tag = raw_tg[0] if isinstance(raw_tg, list) and raw_tg else raw_tg
+                            if isinstance(tag, str):
                                 r["_serr_tag"] = tag
                                 stats["from_db"] += 1
+                                if tag == "whiff" and isinstance(raw_tg, list) and len(raw_tg) > 1 and raw_tg[1]:
+                                    r["_whiff_key"] = raw_tg[1]
         if rem_db:
             cols = {row[1] for row in con.execute("PRAGMA table_info(vbr_replays)")}
             if "snaps_json" in cols and "has_spatial" in cols:

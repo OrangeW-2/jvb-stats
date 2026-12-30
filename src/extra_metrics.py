@@ -379,12 +379,14 @@ def compute_match_grade_sheets(
     role_delta: np.ndarray | None = None,
     lib_threat_p: dict[tuple[int, int], float] | None = None,
     match_to_sess: dict[int, int] | None = None,
+    r_epa_xfer: np.ndarray | None = None,
 ) -> dict[str, list[list[Any]]]:
     """Link PBP sessions to chronological MMR matches and build per-match player grade sheets."""
     if packed is not None:
         return _compute_match_grade_sheets_packed(
             matches, packed, epas_flat, rally_role_deltas, mmr_key_to_idx, display_names,
             role_code, role_delta, lib_threat_p=lib_threat_p, match_to_sess=match_to_sess,
+            r_epa_xfer=r_epa_xfer,
         )
     sess_rallies: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     sess_info: dict[str, dict[str, Any]] = {}
@@ -673,6 +675,7 @@ def _compute_match_grade_sheets_packed(
     role_delta: np.ndarray | None = None,
     lib_threat_p: dict[tuple[int, int], float] | None = None,
     match_to_sess: dict[int, int] | None = None,
+    r_epa_xfer: np.ndarray | None = None,
 ) -> dict[str, list[list[Any]]]:
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -735,6 +738,38 @@ def _compute_match_grade_sheets_packed(
         contact_count = np.zeros(uk.size, dtype=np.int64)
         blk_sums = np.zeros(uk.size, dtype=np.float64)
         blk_cnts = np.zeros(uk.size, dtype=np.int64)
+    if r_epa_xfer is not None and r_epa_xfer.size == p.n_r and np.any(r_epa_xfer != 0.0):
+        r_m = m_idx_for_sess[p.r_sess]
+        r_stag = getattr(p, "r_serr_tag", None)
+        r_wpid = getattr(p, "r_whiff_pid", None)
+        r_dp1 = getattr(p, "r_drop_pid1", None)
+        r_dp2 = getattr(p, "r_drop_pid2", None)
+
+        def _add_m_xfer(mi_v: np.ndarray, pid_v: np.ndarray, val_v: np.ndarray) -> None:
+            if not mi_v.size:
+                return
+            mk = mi_v.astype(np.int64) * n_pid + pid_v
+            pi = np.searchsorted(uk, mk)
+            pi_cl = np.minimum(pi, uk.size - 1)
+            ok = (pi < uk.size) & (uk[pi_cl] == mk)
+            if ok.any():
+                epa_sum[:] += np.bincount(pi_cl[ok], weights=val_v[ok], minlength=uk.size)
+
+        if r_stag is not None and r_wpid is not None and r_wpid.size == p.n_r:
+            wm = (r_m >= 0) & (r_epa_xfer != 0.0) & (r_stag == 1) & (r_wpid >= 0) & (r_wpid < n_pid) & pid_hum[np.clip(r_wpid, 0, max(n_pid - 1, 0))]
+            if wm.any():
+                _add_m_xfer(r_m[wm], r_wpid[wm], r_epa_xfer[wm])
+        if r_dp1 is not None and r_dp1.size == p.n_r:
+            dm = (r_m >= 0) & (r_epa_xfer != 0.0) & (r_dp1 >= 0) & (r_dp1 < n_pid) & pid_hum[np.clip(r_dp1, 0, max(n_pid - 1, 0))]
+            if r_stag is not None:
+                dm &= r_stag != 1
+            if dm.any():
+                p2 = r_dp2[dm] if (r_dp2 is not None and r_dp2.size == p.n_r) else np.full(int(dm.sum()), -1, dtype=np.int32)
+                has_2 = (p2 >= 0) & (p2 < n_pid) & pid_hum[np.clip(p2, 0, max(n_pid - 1, 0))]
+                sh = r_epa_xfer[dm] / np.where(has_2, 2.0, 1.0)
+                _add_m_xfer(r_m[dm], r_dp1[dm], sh)
+                if has_2.any():
+                    _add_m_xfer(r_m[dm][has_2], p2[has_2], sh[has_2])
     code_map = {"lib": 1, "set": 2, "spk": 3}
     if role_code is None or role_delta is None:
         role_code = np.zeros(p.n_c, dtype=np.int8)
@@ -862,6 +897,6 @@ def _compute_match_grade_sheets_packed(
     vbr_snaps.attach_match_setter_err_ctx(sheets, m2s_names, p.rallies, mmr_key_to_idx, display_names, packed=p)
     attach_match_box_counts_packed(
         sheets, m2s_names, matches, p, mmr_key_to_idx, display_names,
-        epas_flat=epas_flat,
+        epas_flat=epas_flat, r_epa_xfer=r_epa_xfer,
     )
     return sheets

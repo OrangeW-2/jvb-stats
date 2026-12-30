@@ -164,10 +164,16 @@ def compute_pbp_and_rapm(
         epas_raw_all[va_m] = ep_va
 
     epas_adj_base = epas_raw_all.copy()
+    r_epa_xfer = np.zeros(n_r, dtype=np.float64)
     if n_c:
+        import match_box
         set_id_m = kind_to_id.get("set", -1)
         bump_id_m = kind_to_id.get("bump", -1)
         blk_id_m = kind_to_id.get("block", -1)
+        def_k_m = np.zeros(n_k, dtype=bool)
+        for kn in match_box.BOX_DEF_KINDS:
+            if kn in kind_to_id:
+                def_k_m[kind_to_id[kn]] = True
         n_rsn = len(p.r_reason_names)
         rsn_inb = np.array([rn == "" for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
         rsn_sflt = np.array([rn in pa.SET_FAULT_REASONS for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
@@ -176,13 +182,52 @@ def compute_pbp_and_rapm(
         c_sflt_m = rsn_sflt[c_rsn_id]
         term_loss = c_is_last & (c_won == 0.0)
         fc_m = (~c_is_first) & (~c_same_prev) & (c_kind != blk_id_m)
-        soft_drop = term_loss & (
-            ((p.c_touch == 2) & (c_kind == set_id_m) & (~c_sflt_m))
-            | (fc_m & (c_kind == set_id_m) & (~c_sflt_m))
-            | (fc_m & (c_kind == bump_id_m) & c_inb_m)
-        )
-        if soft_drop.any():
-            epas_adj_base[soft_drop] += UNTOUCHED_DROP_EPA_CREDIT
+        has_coord_all = p.c_has_coord if (p.c_has_coord is not None and p.c_has_coord.size == n_c) else np.zeros(n_c, dtype=bool)
+
+        # 1. Terminal 1st-touch defensive/set drops: full neutralization (0.0 EPA) on coord-verified 4.0m+ in-bounds pops.
+        fc_cand_m = term_loss & fc_m & (def_k_m[c_kind] | ((c_kind == set_id_m) & (~c_sflt_m)))
+        open_coord_m = np.zeros(n_c, dtype=bool)
+        open_noc_m = np.zeros(n_c, dtype=bool)
+        if fc_cand_m.any():
+            fc_idx = np.flatnonzero(fc_cand_m)
+            od_sub = match_box._open_def_drop_mask_packed(
+                p, fc_idx, c_rally[fc_idx], c_kind[fc_idx], bump_id_m, ~c_inb_m[fc_idx]
+            )
+            fc_hc = has_coord_all[fc_idx]
+            open_coord_m[fc_idx[od_sub & fc_hc]] = True
+            open_noc_m[fc_idx[od_sub & (~fc_hc)]] = True
+            # Non-coord 1T set drops without clear open-drop coords keep +0.25 softening.
+            open_noc_m[fc_idx[(c_kind[fc_idx] == set_id_m) & (~(od_sub & fc_hc))]] = True
+
+        # 2. Terminal 2nd-touch set drops: full neutralization on confirmed spiker whiffs, full penalty on confirmed bad sets.
+        set2_drop_m = term_loss & (p.c_touch == 2) & (c_kind == set_id_m) & (~c_sflt_m)
+        r_stag = getattr(p, "r_serr_tag", None)
+        c_stag = r_stag[c_rally] if (r_stag is not None and r_stag.size == n_r) else np.zeros(n_c, dtype=np.int8)
+        whiff_set_m = set2_drop_m & (c_stag == 1)
+        unsnap_set_m = set2_drop_m & (c_stag == 0)
+
+        full_neut_m = open_coord_m | whiff_set_m
+        soft_m = (open_noc_m | unsnap_set_m) & (~full_neut_m)
+        if full_neut_m.any():
+            epas_adj_base[full_neut_m] = 0.0
+        if soft_m.any():
+            epas_adj_base[soft_m] += UNTOUCHED_DROP_EPA_CREDIT
+
+        # Record lost-point EPA to transfer onto identified whiffing spikers and open-drop bail-out teammates.
+        r_wpid = getattr(p, "r_whiff_pid", None)
+        if whiff_set_m.any() and r_wpid is not None and r_wpid.size == n_r:
+            w_ci = np.flatnonzero(whiff_set_m)
+            w_ri = c_rally[w_ci]
+            ok_w = (r_wpid[w_ri] >= 0) & (r_wpid[w_ri] != p.cpu_pid) & (r_wpid[w_ri] != p.c_pid[w_ci])
+            if ok_w.any():
+                r_epa_xfer[w_ri[ok_w]] = epas_raw_all[w_ci[ok_w]]
+        r_dp1 = getattr(p, "r_drop_pid1", None)
+        if open_coord_m.any() and r_dp1 is not None and r_dp1.size == n_r:
+            d_ci = np.flatnonzero(open_coord_m)
+            d_ri = c_rally[d_ci]
+            ok_d = (r_dp1[d_ri] >= 0) & (r_dp1[d_ri] != p.cpu_pid) & (r_dp1[d_ri] != p.c_pid[d_ci])
+            if ok_d.any():
+                r_epa_xfer[d_ri[ok_d]] = epas_raw_all[d_ci[ok_d]]
 
     c_vbr_b = p.r_is_vbr[c_rally].astype(np.int32) if n_c else np.empty(0, dtype=np.int32)
     c_bsrc = (c_bidx * 2 + c_vbr_b) if n_c else np.empty(0, dtype=np.int32)
@@ -346,6 +391,58 @@ def compute_pbp_and_rapm(
     p_sess_cnt = np.bincount((pair_sess // n_sess).astype(np.int32), minlength=n_pid)
 
     pair_epa = np.bincount(c_uidx, weights=epa_h, minlength=len(uniq_pair))
+    # Apply transferred EPA from confirmed spiker whiffs and open-drop bail-outs.
+    if np.any(r_epa_xfer != 0.0) and len(uniq_pair):
+        r_wpid = getattr(p, "r_whiff_pid", None)
+        r_dp1 = getattr(p, "r_drop_pid1", None)
+        r_dp2 = getattr(p, "r_drop_pid2", None)
+        r_stag = getattr(p, "r_serr_tag", None)
+
+        def _apply_xfer(ri_arr: np.ndarray, pid_arr: np.ndarray, vals: np.ndarray, is_whiff: bool) -> None:
+            if not ri_arr.size:
+                return
+            pk_arr = ri_arr.astype(np.int64) * n_pid + pid_arr
+            pos_u = np.searchsorted(uniq_pair, pk_arr)
+            pos_cl = np.minimum(pos_u, len(uniq_pair) - 1)
+            ok = (pos_u < len(uniq_pair)) & (uniq_pair[pos_cl] == pk_arr)
+            if not ok.any():
+                return
+            ui = pos_cl[ok]
+            pi = pid_arr[ok]
+            vi = vals[ok]
+            ri_ok = ri_arr[ok]
+            idx2 = pi * 2 + u_parity[ui]
+            acc2["tot"] += np.bincount(idx2, weights=vi, minlength=n_pid2)
+            acc2["o" if is_whiff else "d"] += np.bincount(idx2, weights=vi, minlength=n_pid2)
+            if is_whiff:
+                ones_x = np.ones(vi.size, dtype=np.float64)
+                acc2["t"] += np.bincount(idx2, weights=ones_x, minlength=n_pid2)
+                acc2["att"] += np.bincount(idx2, weights=ones_x, minlength=n_pid2)
+                acc2["dae"] += np.bincount(idx2, weights=ones_x, minlength=n_pid2)
+                p_rec_t[:] += np.bincount(pi, weights=r_is_rec[ri_ok].astype(np.float64), minlength=n_pid)
+            p_rec_tot[:] += np.bincount(pi, weights=vi * r_is_rec[ri_ok], minlength=n_pid)
+            pair_epa[:] += np.bincount(ui, weights=vi, minlength=len(uniq_pair))
+
+        if r_wpid is not None and r_stag is not None:
+            wm = (r_epa_xfer != 0.0) & (r_stag == 1) & (r_wpid >= 0) & (r_wpid != p.cpu_pid)
+            if wm.any():
+                w_ri = np.flatnonzero(wm)
+                _apply_xfer(w_ri, r_wpid[w_ri], r_epa_xfer[w_ri], True)
+        if r_dp1 is not None:
+            dm = (r_epa_xfer != 0.0) & (r_dp1 >= 0) & (r_dp1 != p.cpu_pid)
+            if r_stag is not None:
+                dm &= r_stag != 1
+            if dm.any():
+                d_ri = np.flatnonzero(dm)
+                has_p2 = (
+                    (r_dp2[d_ri] >= 0) & (r_dp2[d_ri] != p.cpu_pid)
+                    if r_dp2 is not None
+                    else np.zeros(d_ri.size, dtype=bool)
+                )
+                share = r_epa_xfer[d_ri] / np.where(has_p2, 2.0, 1.0)
+                _apply_xfer(d_ri, r_dp1[d_ri], share, False)
+                if has_p2.any():
+                    _apply_xfer(d_ri[has_p2], r_dp2[d_ri[has_p2]], share[has_p2], False)
     sig_r = float(np.std(pair_epa * 100.0)) if len(pair_epa) else 35.0
 
     acc_full: dict[str, np.ndarray] = {}
@@ -797,7 +894,7 @@ def compute_pbp_and_rapm(
     return {
         "k_epa": round(k_epa, 4), "w_epa": w_epa, "repl_vpm": round(repl_vpm, 3), "n_qual": len(qual_keys),
         "pbp_rows": rows_out, "raw_epas": raw_epas, "adj_epas": adj_epas,
-        "raw_epas_flat": epas_raw_all, "adj_epas_flat": epas_adj_all,
+        "raw_epas_flat": epas_raw_all, "adj_epas_flat": epas_adj_all, "r_epa_xfer": r_epa_xfer,
         "markov_kinds": markov_kinds, "markov_states": markov_states, "cv_bench": cv_bench, "reliability": reliability,
         "_timings": {
             "prep": round(t_pm_prep - t_pm0, 3),

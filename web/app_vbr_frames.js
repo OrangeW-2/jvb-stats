@@ -8,12 +8,17 @@ const __jvbVbrFrames = (() => {
     const PLY_HIDE_Y = -10.0;
     const SET_SNAP_MIN_DT = 0.25;
     const SET_SNAP_T1_MIN_DT = 1.00;
-    const SET_SNAP_MAX_DT = 2.20;
+    const SET_SNAP_MAX_DT = 2.40;
     const SET_SNAP_BIG_WIN_S = 0.05;
     const SET_SNAP_MAX_BVY = 1.5;
     const SET_SNAP_MIN_BY = 3.2;
     const SET_SNAP_MAX_BY = 6.5;
     const SET_SNAP_FALLBACK_Y = 5.2;
+    const JUMP_MIN_PEAK_Y = 1.20;
+    const JUMP_MAX_XZ_ERR = 3.0;
+    const JUMP_MAX_DT_ERR = 0.65;
+    const DROP_BAIL_MAX_D = 2.20;
+    const DROP_BAIL_MIN_REM_S = 0.20;
 
     const numVal = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
     const r2 = v => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; };
@@ -204,7 +209,7 @@ const __jvbVbrFrames = (() => {
               const tSet = numVal(lc.t), tPt = numVal(e.t);
               const minDt = dd.n === 2 ? SET_SNAP_MIN_DT : SET_SNAP_T1_MIN_DT;
               const hasBig = rEvs.some(x => x.k === "bigspike" && Math.abs(numVal(x.t) - tSet) <= SET_SNAP_BIG_WIN_S);
-              if (!hasBig && tPt > tSet + minDt) setTargets.push([tSet, dd.s, tPt]);
+              if (!hasBig && tPt > tSet + minDt) setTargets.push([tSet, dd.s, tPt, dd.n]);
             }
             rEvs = [];
           } else if (e.k !== "seat") {
@@ -227,29 +232,39 @@ const __jvbVbrFrames = (() => {
           snapsOut.push(encodeFrameSnap(fdv, tEv, sk, nSlots));
         }
         for (let ti = 0; ti < setTargets.length && snapsOut.length < 5000; ti++) {
-          const [tSet, sSlot, tPt] = setTargets[ti];
+          const [tSet, sSlot, tPt, touchNo] = setTargets[ti];
           if (isClampedT(tSet)) continue;
           const fiSet = await estIdx(tSet); if (fiSet < 0) continue;
           const setDv = await readFrame(fiSet); if (!setDv) continue;
           const setPz = setDv.getFloat32((10 + 26 * sSlot) * 4 + 8, true);
           if (!Number.isFinite(setPz)) continue;
           const ownSgn = setPz >= 0 ? 1 : -1;
+          const hwCourt = nSlots >= 10 ? 7.3 : 7.0;
           const fiLo = await estIdx(tSet + SET_SNAP_MIN_DT);
           const fiHi = await estIdx(Math.min(tPt, tSet + SET_SNAP_MAX_DT));
           if (fiLo < 0 || fiHi < fiLo) continue;
           let bestAirFi = -1, bestAirSc = Infinity, descFi = -1, apexFi = -1, apexY = -Infinity;
+          let fiFloor = fiHi, floorLx = NaN, floorLz = NaN, tFloor = tPt;
+          const hitWin = [];
           for (let fi = fiLo; fi <= fiHi; fi++) {
             const fdv = await readFrame(fi); if (!fdv) break;
+            const tf = fdv.getFloat32(0, true);
             const bx = fdv.getFloat32(8, true), by = fdv.getFloat32(12, true), bz = fdv.getFloat32(16, true), bvy = fdv.getFloat32(24, true);
-            if (by < -50.0 || !Number.isFinite(by)) continue;
+            if (by < BALL_HIDE_Y || !Number.isFinite(by)) { fiFloor = fi; tFloor = tf; break; }
+            if (tf > tSet + 0.35 && by <= 0.38 && bvy < 0) { fiFloor = fi; tFloor = tf; floorLx = bx; floorLz = bz; break; }
+            floorLx = bx; floorLz = bz; tFloor = tf;
             if (by > apexY) { apexY = by; apexFi = fi; }
             if (descFi < 0 && bvy < 0 && by <= SET_SNAP_FALLBACK_Y) descFi = fi;
-            if (bvy > SET_SNAP_MAX_BVY || by < SET_SNAP_MIN_BY || by > SET_SNAP_MAX_BY || bz * ownSgn < -0.2) continue;
+            const zOwn = bz * ownSgn;
+            if (touchNo === 2 && by >= 3.5 && by <= 6.3 && zOwn >= 0.15 && zOwn <= 2.2 && Math.abs(bx) <= hwCourt - 0.15) {
+              hitWin.push([tf, bx, bz]);
+            }
+            if (bvy > SET_SNAP_MAX_BVY || by < SET_SNAP_MIN_BY || by > SET_SNAP_MAX_BY || zOwn < -0.2) continue;
             for (let s = 0; s < nSlots; s++) {
               if (s === sSlot) continue;
               const bOff = (10 + 26 * s) * 4;
               const px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
-              if (py <= -10.0 || pz * ownSgn < 0) continue;
+              if (py <= PLY_HIDE_Y || pz * ownSgn < 0) continue;
               const f11 = Math.trunc(fdv.getFloat32(bOff + 44, true));
               if (!(py > 0.05 || !(f11 & 4))) continue;
               const hd = Math.hypot(bx - px, bz - pz), dy = by - py;
@@ -261,6 +276,78 @@ const __jvbVbrFrames = (() => {
           if (pickFi >= 0) {
             const pDv = await readFrame(pickFi);
             if (pDv) snapsOut.push(encodeFrameSnap(pDv, pDv.getFloat32(0, true), "s", nSlots));
+          }
+          // For terminal 2T sets, emit a 'j' jump-peak snap if a teammate jumped near the hitting window at a different frame.
+          if (touchNo === 2 && hitWin.length > 0 && snapsOut.length < 5000) {
+            const fiStart = Math.max(0, fiSet - 5);
+            const preDv = await readFrame(Math.max(0, fiStart - 1));
+            const wasAir = new Uint8Array(nSlots);
+            if (preDv) {
+              for (let s = 0; s < nSlots; s++) wasAir[s] = preDv.getFloat32((10 + 26 * s) * 4 + 4, true) > 0.20 ? 1 : 0;
+            }
+            const tTakeoff = new Float64Array(nSlots).fill(-1);
+            const pkY = new Float64Array(nSlots).fill(-1);
+            const pkFi = new Int32Array(nSlots).fill(-1);
+            const pkT = new Float64Array(nSlots);
+            const pkX = new Float64Array(nSlots);
+            const pkZ = new Float64Array(nSlots);
+            let bestJFi = -1, bestJXz = JUMP_MAX_XZ_ERR + 1e-6;
+            const evalEp = s => {
+              if (tTakeoff[s] < 0 || pkFi[s] < 0 || pkY[s] < JUMP_MIN_PEAK_Y) return;
+              if (tTakeoff[s] < tSet - 0.15 || tTakeoff[s] > tFloor - 0.10) return;
+              let minXz = Infinity, dtHit = Infinity;
+              for (let h = 0; h < hitWin.length; h++) {
+                const xz = Math.hypot(hitWin[h][1] - pkX[s], hitWin[h][2] - pkZ[s]);
+                if (xz < minXz) { minXz = xz; dtHit = Math.abs(pkT[s] - hitWin[h][0]); }
+              }
+              if (minXz <= bestJXz && dtHit <= JUMP_MAX_DT_ERR) { bestJXz = minXz; bestJFi = pkFi[s]; }
+            };
+            for (let fi = fiStart; fi <= fiFloor; fi++) {
+              const fdv = await readFrame(fi); if (!fdv) break;
+              const tf = fdv.getFloat32(0, true);
+              for (let s = 0; s < nSlots; s++) {
+                if (s === sSlot) continue;
+                const bOff = (10 + 26 * s) * 4;
+                const px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
+                if (py <= PLY_HIDE_Y || pz * ownSgn < -0.2) continue;
+                if (py > 0.20) {
+                  if (tTakeoff[s] < 0 && !wasAir[s]) tTakeoff[s] = tf;
+                  if (tTakeoff[s] >= 0 && py > pkY[s]) { pkY[s] = py; pkFi[s] = fi; pkT[s] = tf; pkX[s] = px; pkZ[s] = pz; }
+                } else {
+                  wasAir[s] = 0;
+                  if (tTakeoff[s] >= 0) { evalEp(s); tTakeoff[s] = -1; pkY[s] = -1; pkFi[s] = -1; }
+                }
+              }
+            }
+            for (let s = 0; s < nSlots; s++) { if (tTakeoff[s] >= 0) evalEp(s); }
+            if (bestJFi >= 0 && (pickFi < 0 || Math.abs(bestJFi - pickFi) >= 2)) {
+              const jDv = await readFrame(bestJFi);
+              if (jDv) snapsOut.push(encodeFrameSnap(jDv, jDv.getFloat32(0, true), "j", nSlots));
+            }
+          }
+          // For terminal 1T drops, emit an 'o' snap at the closest healthy teammate approach to landing (>= 0.20 s before floor).
+          if (touchNo === 1 && Number.isFinite(floorLx) && Number.isFinite(floorLz) && snapsOut.length < 5000) {
+            let bestOFi = -1, bestOD = DROP_BAIL_MAX_D + 1e-6;
+            for (let fi = fiSet + 4; fi <= fiFloor; fi++) {
+              const fdv = await readFrame(fi); if (!fdv) break;
+              const tf = fdv.getFloat32(0, true);
+              if (tFloor - tf < DROP_BAIL_MIN_REM_S) break;
+              if (tf < tSet + 0.15) continue;
+              for (let s = 0; s < nSlots; s++) {
+                if (s === sSlot) continue;
+                const bOff = (10 + 26 * s) * 4;
+                const px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
+                if (py <= PLY_HIDE_Y || pz * ownSgn < -0.2) continue;
+                const p20 = fdv.getFloat32(bOff + 80, true), f24 = Math.trunc(fdv.getFloat32(bOff + 96, true));
+                if ((f24 & 32) || p20 > 0.05) continue;
+                const d = Math.hypot(px - floorLx, pz - floorLz);
+                if (d < bestOD) { bestOD = d; bestOFi = fi; }
+              }
+            }
+            if (bestOFi >= 0) {
+              const oDv = await readFrame(bestOFi);
+              if (oDv) snapsOut.push(encodeFrameSnap(oDv, oDv.getFloat32(0, true), "o", nSlots));
+            }
           }
         }
         if (setTargets.length) snapsOut.sort((a, b) => a[0] - b[0]);
