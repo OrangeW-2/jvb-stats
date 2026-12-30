@@ -1,0 +1,351 @@
+  // PLAYER CARD 6-AXIS HEXAGON RADAR MODULE
+
+  const PC_RAD_WINS = [["7d", "7d"], ["14d", "14d"], ["30d", "1m"], ["all", "all"]];
+  const PC_HEX_LABELS = ["Spiking", "Setting", "Blocking", "Serving", "Digging", "Receiving"];
+  const PC_SRV_EFF_SHRINK = 40;
+  const _libSrEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.sr_eff !== null).map(r => r.sr_eff));
+  const _libDigEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.dig_eff !== null).map(r => r.dig_eff));
+  const _srvSpEffRef = sortedNums(ROLE_STORE.srv.sorted.map(r => (100 * r.sum_d) / (r.n + PC_SRV_EFF_SHRINK)));
+  const PC_PCT_REFS = [ROLE_STORE.spiker.vals, ROLE_STORE.setter.vals, ROLE_STORE.blk.vals, _srvSpEffRef, _libDigEffRef, _libSrEffRef];
+  let _pcRadPid = -2;
+  let _pcRadWin = "auto";
+  let _pcRadMode = "team";
+  let _pcRadGradSeq = 0;
+
+  function pcSoftScale(rawVals) {
+    const pres = rawVals.filter(v => v !== null && v !== undefined && Number.isFinite(v));
+    if (!pres.length) return rawVals.map(() => null);
+    const mn = Math.min(...pres), mx = Math.max(...pres), sp = mx - mn;
+    if (sp < 1e-6) return rawVals.map(v => (v !== null && v !== undefined && Number.isFinite(v)) ? 50 : null);
+    const hs = Math.min(30, Math.max(10, sp * 0.6));
+    const lo = 50 - hs, hi = 50 + hs;
+    return rawVals.map(v => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(lo + ((v - mn) / sp) * (hi - lo)) : null);
+  }
+
+  function pcResolveRadWin(rad) {
+    if (!rad) return "all";
+    if (_pcRadWin !== "auto") return _pcRadWin;
+    for (const w of ["14d", "30d", "all"]) if (rad[w] && rad[w][0] >= 3) return w;
+    for (const w of ["7d", "14d", "30d", "all"]) if (rad[w] && rad[w][0] >= 1) return w;
+    return "all";
+  }
+
+  const PC_HEX_META = [
+    ["Spiker Eff", "True Hit %", "Swings"],
+    ["Setter Eff", "Attackable %", "Sets"],
+    ["Block Eff", "Stuff %", "Blocks"],
+    ["Serve Eff", "Disrupt %", "Serves"],
+    ["Dig Eff", "Pass-to-atk", "Digs"],
+    ["Receive Eff", "Pass-to-atk", "Receives"],
+  ];
+
+  function pcHexTipRows(ai, st, allSt) {
+    const dash = "\u2014";
+    const meta = PC_HEX_META[ai] || ["Eff", "Rate", "Plays"];
+    if (!st) return [[meta[0], "No data"]];
+    const rows = [
+      ["vs Team", st[1] !== null && st[1] !== undefined ? fmt(st[1], 1, true) : dash],
+      [meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash],
+      [meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash],
+    ];
+    if (allSt && allSt[0] !== null && allSt[0] !== undefined && st[0] !== null && st[0] !== undefined) {
+      rows.splice(1, 0, ["vs all", fmt(st[0] - allSt[0], 1, true)]);
+    }
+    return rows;
+  }
+
+  function pcPctWinAxes(entry, allEntry) {
+    const dash = "\u2014";
+    return PC_HEX_LABELS.map((lbl, i) => {
+      const meta = PC_HEX_META[i];
+      const st = entry ? entry[3][i] : null;
+      const ref = PC_PCT_REFS[i];
+      if (!st || st[0] === null || st[0] === undefined || !ref || !ref.length) {
+        return { lbl, pct: null, has: false, rows: [[meta[0], "No data"]] };
+      }
+      const pct = sPct(st[0], ref);
+      const allSt = allEntry ? allEntry[3][i] : null;
+      const allPct = (allSt && allSt[0] !== null && allSt[0] !== undefined) ? sPct(allSt[0], ref) : null;
+      const rows = [[meta[0], fmt(st[0], 1, true)]];
+      if (allPct !== null) {
+        const dp = Math.round(pct - allPct);
+        rows.push(["vs all", `${dp >= 0 ? "+" : ""}${dp} pct (${fmt(st[0] - allSt[0], 1, true)})`]);
+      }
+      rows.push([meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash]);
+      rows.push([meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash]);
+      return { lbl, pct, has: true, rows };
+    });
+  }
+
+  function pcRoleRecs(pl, pbp) {
+    const key = pbp ? pKey(pbp.name, pbp.id) : (pl ? pKey(pl.name, pl.id) : "");
+    const mIdx = pl ? pl.idx : -1;
+    const getR = k => (key && ROLE_STORE[k].byKey.get(key)) || (mIdx >= 0 ? ROLE_STORE[k].byMmr.get(mIdx) : null);
+    return { key, sp: getR("spiker"), st: getR("setter"), bk: getR("blk"), sr: getR("srv"), lb: getR("libero") };
+  }
+
+  function pcPctHexModel(recs) {
+    const { key, sp, st, bk, sr, lb } = recs;
+    const rkTxt = (roleK, rec) => {
+      if (!rec) return null;
+      const rk = ROLE_STORE[roleK].rankByKey.get(key);
+      return (rec.qualified && rk) ? `#${rk} of ${ROLE_STORE[roleK].sorted.length}` : "Small sample";
+    };
+    const mk = (lbl, pct, rows) => ({ lbl, pct, has: pct !== null, rows });
+    const hasDig = !!(lb && lb.dig_n > 0 && lb.dig_eff !== null);
+    const hasRcv = !!(lb && lb.sr_n > 0 && lb.sr_eff !== null);
+    return [
+      mk("Spiking", sp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
+        sp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]] : [["Spiker", "No data"]]),
+      mk("Setting", st ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
+        st ? [["Setter Eff", fmt(ROLE_CFG.setter.eff(st), 1, true)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]] : [["Setter", "No data"]]),
+      mk("Blocking", bk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
+        bk ? [["Block Eff", fmt(ROLE_CFG.blk.eff(bk), 1, true)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]] : [["Blocker", "No data"]]),
+      mk("Serving", sr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
+        sr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]] : [["Server", "No data"]]),
+      mk("Digging", hasDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
+        hasDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]] : [["Digs", "No data"]]),
+      mk("Receiving", hasRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
+        hasRcv ? [["Receive Eff", fmt(lb.sr_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]] : [["Receives", "No data"]])
+    ];
+  }
+
+  function pcRadarModel(pl, pbp) {
+    const rad = pl && pl._rad ? pl._rad : null;
+    const recs = pcRoleRecs(pl, pbp);
+    const { sp, st, bk, sr, lb } = recs;
+    const hasPct = !!(sp || st || bk || sr || lb || rad);
+    const mode = (_pcRadMode === "pct" && hasPct) ? "pct" : "team";
+
+    if (mode === "pct") {
+      if (rad) {
+        const win = pcResolveRadWin(rad);
+        const allEntry = rad.all || null;
+        if (win === "all") {
+          const careerAxes = (sp || st || bk || sr || lb) ? pcPctHexModel(recs) : pcPctWinAxes(allEntry, null);
+          return { mode: "pct", hasPct, hasWins: true, win: "all", rad, g: allEntry ? allEntry[0] : 0, empty: false, ghost: null, axes: careerAxes };
+        }
+        const entry = rad[win] || null;
+        const ghost = allEntry
+          ? PC_HEX_LABELS.map((_, i) => {
+            const ast = allEntry[3][i], ref = PC_PCT_REFS[i];
+            return (ast && ast[0] !== null && ast[0] !== undefined && ref && ref.length) ? sPct(ast[0], ref) : null;
+          })
+          : null;
+        return {
+          mode: "pct", hasPct, hasWins: true, win, rad, g: entry ? entry[0] : 0, empty: !entry, ghost,
+          axes: entry ? pcPctWinAxes(entry, allEntry) : PC_HEX_LABELS.map(lbl => ({ lbl, pct: null, has: false, rows: [] }))
+        };
+      }
+      return { mode: "pct", hasPct, hasWins: false, win: "all", rad: null, g: 0, empty: false, ghost: null, axes: pcPctHexModel(recs) };
+    }
+    if (rad) {
+      const win = pcResolveRadWin(rad);
+      const entry = rad[win] || null;
+      const allEntry = (win !== "all" && rad.all) ? rad.all : null;
+      return {
+        mode: "team", hasPct, hasWins: true, win, rad, g: entry ? entry[0] : 0, empty: !entry,
+        ghost: allEntry ? allEntry[1] : null,
+        axes: PC_HEX_LABELS.map((lbl, i) => {
+          const stObj = entry ? entry[3][i] : null;
+          return {
+            lbl,
+            pct: entry ? entry[1][i] : null,
+            eff: stObj ? stObj[0] : null,
+            has: !!(entry && entry[1][i] !== null),
+            rows: entry ? pcHexTipRows(i, stObj, allEntry ? allEntry[3][i] : null) : []
+          };
+        })
+      };
+    }
+    if (hasPct) {
+      const scaleEff = (v, sc) => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(50 + 38 * Math.tanh(v / sc)) : null;
+      const effs = [sp ? ROLE_CFG.spiker.eff(sp) : null, st ? ROLE_CFG.setter.eff(st) : null, bk ? ROLE_CFG.blk.eff(bk) : null, sr ? ROLE_CFG.srv.eff(sr) : null, (lb && lb.dig_n > 0) ? lb.dig_eff : null, (lb && lb.sr_n > 0) ? lb.sr_eff : null];
+      const sc = effs.map((v, i) => scaleEff(v, [12, 8, 14, 9, 10, 10][i]));
+      const rowsList = [
+        sp ? [["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Swings", sp.att.toLocaleString()]] : [["Spiker Eff", "No data"]],
+        st ? [["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Sets", st.act.toLocaleString()]] : [["Setter Eff", "No data"]],
+        bk ? [["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Blocks", bk.n.toLocaleString()]] : [["Block Eff", "No data"]],
+        sr ? [["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Serves", sr.n.toLocaleString()]] : [["Serve Eff", "No data"]],
+        (lb && lb.dig_n > 0) ? [["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]] : [["Dig Eff", "No data"]],
+        (lb && lb.sr_n > 0) ? [["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]] : [["Receive Eff", "No data"]]
+      ];
+      return {
+        mode: "team", hasPct, hasWins: false, win: "all", rad: null, g: pbp ? (pbp.pbp_s || 0) : 0, empty: false, ghost: null,
+        axes: PC_HEX_LABELS.map((lbl, i) => ({ lbl, pct: sc[i], eff: effs[i], has: sc[i] !== null, rows: rowsList[i] }))
+      };
+    }
+    if (pl) {
+      const sc = pcSoftScale([sPct(pl.bt_mmr, sMmrVals), pl.win_pct, sPct(pl.peak_elo, sMmrVals), Math.min(99, Math.max(10, pl.longest_win * 10))]);
+      return {
+        mode: "team", hasPct: false, hasWins: false, win: "all", rad: null, g: pl.gp, empty: false, ghost: null,
+        axes: [
+          { lbl: "Rating", pct: sc[0], has: true, rows: [["Skill rating", Math.round(pl.bt_mmr).toLocaleString()], ["Rank", `#${pl.rank}`]] },
+          { lbl: "Win rate", pct: sc[1], has: true, rows: [["Win %", `${pl.win_pct.toFixed(1)}%`], ["Record", `${pl.w}W - ${pl.l}L`]] },
+          { lbl: "Peak Elo", pct: sc[2], has: true, rows: [["Peak Elo", Math.round(pl.peak_elo).toLocaleString()]] },
+          { lbl: "Streak", pct: sc[3], has: true, rows: [["Best win streak", String(pl.longest_win)]] }
+        ]
+      };
+    }
+    return { mode: "team", hasPct: false, hasWins: false, win: "all", rad: null, g: 0, empty: true, ghost: null, axes: PC_HEX_LABELS.map(lbl => ({ lbl, pct: null, has: false, rows: [] })) };
+  }
+
+  function pcRadarHeaderHtml(title, model) {
+    const isPct = model.mode === "pct";
+    const activeCls = isPct ? " is-blue" : " is-gold";
+    let ctrls = "";
+    if (model.hasWins) {
+      const winsHtml = PC_RAD_WINS.map(([k, lbl]) => {
+        const on = k === model.win;
+        const gN = model.rad[k] ? model.rad[k][0] : 0;
+        return `<button type="button" class="pc-rad-btn${on ? activeCls : ""}${gN === 0 ? " is-empty" : ""}" aria-pressed="${on}" data-rad-win="${k}">${lbl}</button>`;
+      }).join("");
+      ctrls += `<div class="pc-rad-pills" role="group" aria-label="Time window">${winsHtml}</div>`;
+    } else if (isPct) {
+      ctrls += `<span class="pc-rad-tag">career</span>`;
+    }
+    if (model.hasPct) {
+      ctrls += `<div class="pc-rad-pills" role="group" aria-label="Radar mode">
+        <button type="button" class="pc-rad-btn${!isPct ? " is-gold" : ""}" aria-pressed="${!isPct}" data-rad-mode="team">team</button>
+        <button type="button" class="pc-rad-btn${isPct ? " is-blue" : ""}" aria-pressed="${isPct}" data-rad-mode="pct">pct</button>
+      </div>`;
+    }
+    return `<div class="pc-rad-hdr"><h3>${esc(title)}</h3>${ctrls ? `<div class="pc-rad-ctrls">${ctrls}</div>` : ""}</div>`;
+  }
+
+  function pcRadarBoxInnerHtml(model) {
+    const W = 320, H = 248, cx = 160, cy = 124, R = 82, axes = model.axes, n = axes.length;
+    const isPct = model.mode === "pct";
+    const accent = isPct ? "var(--accent)" : "var(--rad-gold)";
+    const pt = (i, frac) => {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+      return [cx + R * frac * Math.cos(a), cy + R * frac * Math.sin(a)];
+    };
+    const ringSteps = [0.25, 0.5, 0.75, 1.0];
+    const dashLvl = 0.5;
+    const rings = ringSteps.map(f => {
+      const isDash = f === dashLvl;
+      return `<polygon points="${axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${isDash ? "var(--ink-muted)" : "var(--line)"}" stroke-width="${isDash ? "1.1" : "1"}" stroke-opacity="${isDash ? "0.5" : "0.7"}"${isDash ? ' stroke-dasharray="3 3"' : ""}/>`;
+    }).join("");
+    const spokes = axes.map((_, i) => {
+      const [x, y] = pt(i, 1);
+      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-opacity="0.7"/>`;
+    }).join("");
+
+    let bodySvg = "";
+    if (model.empty) {
+      const labels = axes.map((ax, i) => {
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
+        const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
+        return `<text x="${(cx + (R + 16) * cos).toFixed(1)}" y="${(cy + (R + 16) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4)).toFixed(1)}" text-anchor="${anchor}" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}</text>`;
+      }).join("");
+      const winLbl = (PC_RAD_WINS.find(x => x[0] === model.win) || ["", model.win])[1];
+      bodySvg = `${labels}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">No matches in ${esc(winLbl)}</text>`;
+    } else {
+      const floorPct = isPct ? 12 : 20;
+      const fracs = axes.map(ax => Math.max(floorPct, ax.has ? ax.pct : floorPct) / 100);
+      const polyPts = fracs.map((f, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ");
+      let ghostSvg = "";
+      if (Array.isArray(model.ghost) && model.ghost.length === n && model.ghost.some(v => v !== null && v !== undefined)) {
+        const gPts = model.ghost.map((v, i) => pt(i, Math.max(floorPct, (v !== null && v !== undefined) ? v : floorPct) / 100).map(x => x.toFixed(1)).join(",")).join(" ");
+        ghostSvg = `<polygon points="${gPts}" fill="none" stroke="${accent}" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.48" stroke-linejoin="round" pointer-events="none"/>`;
+      }
+      const gradId = `pc-rg-${++_pcRadGradSeq}`;
+      const defs = `<defs><radialGradient id="${gradId}" cx="50%" cy="50%" r="60%"><stop offset="0%" stop-color="${accent}" stop-opacity="0.09"/><stop offset="100%" stop-color="${accent}" stop-opacity="0.33"/></radialGradient></defs>`;
+      const verts = axes.map((ax, i) => {
+        const [x, y] = pt(i, fracs[i]);
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
+        const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
+        const lx = cx + (R + 15) * cos;
+        const ly = cy + (R + 15) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4);
+        const dot = ax.has
+          ? `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="var(--ink)" stroke="${accent}" stroke-width="1.8"/>`
+          : `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--surface-subtle)" stroke="var(--ink-muted)" stroke-width="1.4" stroke-dasharray="2 1.5"/>`;
+        const numSpan = (isPct && ax.has) ? ` <tspan fill="${accent}" font-weight="700">${Math.round(ax.pct)}</tspan>` : "";
+        return `<g class="pc-vtx" data-vi="${i}" tabindex="0" role="button" aria-label="${esc(ax.lbl)}${ax.has ? `: ${isPct ? sOrd(ax.pct) : `${ax.pct}%`}` : ""}">
+          <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="15" fill="transparent"/>
+          ${dot}
+          <text class="pc-vtx-lbl" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="${ax.has ? "var(--ink)" : "var(--ink-muted)"}" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}${numSpan}</text>
+        </g>`;
+      }).join("");
+      bodySvg = `${defs}${ghostSvg}<polygon points="${polyPts}" fill="url(#${gradId})" stroke="${accent}" stroke-width="2.2" stroke-linejoin="round"/>${verts}`;
+    }
+
+    return `<div class="pc-radar-stage"><svg viewBox="0 0 ${W} ${H}" class="pc-radar-svg" role="img" aria-label="Player hexagon radar">${rings}${spokes}${bodySvg}</svg><div class="pc-radar-tip hidden"></div></div>`;
+  }
+
+  function pcRadarSectionHtml(title, pl, pbp) {
+    const pid = pl ? pl.idx : -1;
+    if (pid !== _pcRadPid) { _pcRadPid = pid; _pcRadWin = "auto"; _pcRadMode = "team"; }
+    const model = pcRadarModel(pl, pbp);
+    return `<div class="pc-rad-wrap" data-pc-rad="${esc(title)}">${pcRadarHeaderHtml(title, model)}<div class="pc-radar-box">${pcRadarBoxInnerHtml(model)}</div></div>`;
+  }
+
+  function bindPcRadars(root, pl, pbp) {
+    root.querySelectorAll("[data-pc-rad]").forEach(wrap => {
+      const title = wrap.dataset.pcRad || "overview";
+      const mount = () => {
+        const model = pcRadarModel(pl, pbp);
+        const isPct = model.mode === "pct";
+        const accent = isPct ? "var(--accent)" : "var(--rad-gold)";
+        wrap.innerHTML = `${pcRadarHeaderHtml(title, model)}<div class="pc-radar-box">${pcRadarBoxInnerHtml(model)}</div>`;
+        wrap.querySelectorAll("[data-rad-win]").forEach(btn => {
+          btn.addEventListener("click", () => { _pcRadWin = btn.dataset.radWin; mount(); });
+        });
+        wrap.querySelectorAll("[data-rad-mode]").forEach(btn => {
+          btn.addEventListener("click", () => { _pcRadMode = btn.dataset.radMode; mount(); });
+        });
+        if (model.empty) return;
+        const box = wrap.querySelector(".pc-radar-box");
+        const stage = wrap.querySelector(".pc-radar-stage");
+        const tip = wrap.querySelector(".pc-radar-tip");
+        if (!stage || !tip) return;
+        const W = 320, H = 248, cx = 160, cy = 124, R = 82, n = model.axes.length;
+        const floorPct = isPct ? 12 : 20;
+        let pinnedIdx = -1;
+
+        const showTip = i => {
+          const ax = model.axes[i];
+          if (!ax) return;
+          const frac = Math.max(floorPct, ax.has ? ax.pct : floorPct) / 100;
+          const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
+          const vx = cx + R * frac * Math.cos(a), vy = cy + R * frac * Math.sin(a);
+          tip.style.left = `${Math.max(24, Math.min(76, (vx / W) * 100)).toFixed(1)}%`;
+          tip.style.top = `${Math.max(16, Math.min(86, (vy / H) * 100 - 4)).toFixed(1)}%`;
+          tip.style.transform = vy < 76 ? "translate(-50%, 16px)" : "translate(-50%, -100%)";
+          const valTxt = ax.has
+            ? (isPct ? sOrd(ax.pct) : (ax.eff !== null && ax.eff !== undefined ? fmt(ax.eff, 1, true) : `${ax.pct}%`))
+            : "\u2014";
+          tip.innerHTML = `<div class="pc-rtip-top"><span>${esc(ax.lbl)}</span><span class="tabnum" style="color:${ax.has ? accent : "var(--ink-muted)"};">${esc(valTxt)}</span></div>${ax.rows.map(([k, v]) => `<div class="pc-rtip-row"><span>${esc(k)}</span><span class="tabnum">${esc(v)}</span></div>`).join("")}`;
+          tip.classList.remove("hidden");
+          stage.querySelectorAll(".pc-vtx").forEach((g, gi) => {
+            const dot = g.querySelector(".pc-vtx-dot"), lbl = g.querySelector(".pc-vtx-lbl");
+            if (dot) dot.setAttribute("r", gi === i ? "6" : (model.axes[gi].has ? "4.2" : "3.4"));
+            if (lbl) lbl.setAttribute("fill", gi === i ? accent : (model.axes[gi].has ? "var(--ink)" : "var(--ink-muted)"));
+          });
+        };
+        const hideTip = () => {
+          pinnedIdx = -1;
+          tip.classList.add("hidden");
+          stage.querySelectorAll(".pc-vtx").forEach((g, gi) => {
+            const dot = g.querySelector(".pc-vtx-dot"), lbl = g.querySelector(".pc-vtx-lbl");
+            if (dot) dot.setAttribute("r", model.axes[gi].has ? "4.2" : "3.4");
+            if (lbl) lbl.setAttribute("fill", model.axes[gi].has ? "var(--ink)" : "var(--ink-muted)");
+          });
+        };
+        stage.querySelectorAll(".pc-vtx").forEach(g => {
+          const i = Number(g.dataset.vi);
+          g.addEventListener("mouseenter", () => showTip(i));
+          g.addEventListener("focus", () => showTip(i));
+          g.addEventListener("click", e => {
+            e.stopPropagation();
+            if (pinnedIdx === i) hideTip();
+            else { pinnedIdx = i; showTip(i); }
+          });
+        });
+        stage.addEventListener("mouseleave", () => { if (pinnedIdx < 0) hideTip(); });
+        if (box) box.addEventListener("click", () => { if (pinnedIdx >= 0) hideTip(); });
+      };
+      mount();
+    });
+  }

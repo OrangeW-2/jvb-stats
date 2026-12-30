@@ -45,6 +45,7 @@ CORE_JS_FILES: tuple[str, ...] = (
     "app_about.js",
     "app_pin.js",
     "app_trends.js",
+    "app_player_radar.js",
     "app_player_card.js",
     "app_match_modal.js",
     "app_router.js",
