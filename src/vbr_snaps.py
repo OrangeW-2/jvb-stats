@@ -17,6 +17,8 @@ SNAP_FLAG_BURNOUT = 16
 SNAP_HIDE_Y = -10.0
 BALL_HIDE_Y = -50.0
 MAX_SNAP_DT_S = 0.15
+CLAMP_DUR_MIN_S = 100.0
+CLAMP_DUR_TOL_S = 0.05
 FLOOR_DEDUP_S = 0.04
 OWN_BURST_WIN_S = 0.005
 SNAP_VER_SETTER = 2
@@ -289,6 +291,8 @@ def extract_snaps_from_frames(
     fps = ((n_frames - 1) / span) if span > 1.0 else ((n_frames / duration) if duration > 1.0 else 30.0)
     snaps: list[list[Any]] = []
     for t_ev, kind in triggers:
+        if duration > CLAMP_DUR_MIN_S and abs(t_ev - duration) < CLAMP_DUR_TOL_S:
+            continue
         est = _est_frame_idx(read_frame, n_frames, t0, fps, t_ev)
         best_fi = est
         best_dt = abs(read_frame(est)[0] - t_ev)
@@ -304,6 +308,8 @@ def extract_snaps_from_frames(
     for t_set, s_slot, t_pt in set_targets:
         if len(snaps) >= 5000:
             break
+        if duration > CLAMP_DUR_MIN_S and abs(t_set - duration) < CLAMP_DUR_TOL_S:
+            continue
         s_sn = _scan_setter_snap(read_frame, n_frames, n_slots, t0, fps, t_set, s_slot, t_pt)
         if s_sn is not None:
             snaps.append(s_sn)

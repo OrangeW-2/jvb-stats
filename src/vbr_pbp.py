@@ -25,6 +25,8 @@ import ingest as _ing
 from pbp_arrays import normalize_t2_sets
 
 VBR_PBP_SRC = "vbr"
+CLAMP_DUR_MIN_S = 100.0
+CLAMP_DUR_TOL_S = 0.05
 
 # Event kinds the collector keeps in `v1.1` `vbr_replays.json` (and the ones this
 # module can consume from a raw `.vbr` replay).
@@ -354,7 +356,12 @@ def _classify(
     return "bump", False, 0.2
 
 
-def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: bool) -> list[dict]:
+def _standalone_contacts(
+    buf: list[dict],
+    own_t: float | None,
+    is_preceding: bool,
+    clamped_dur: float | None = None,
+) -> list[dict]:
     """Extract non-combo contacts (block / carom) from `burst` events in a buffer."""
     out: list[dict] = []
     own_burst = -1
@@ -377,6 +384,8 @@ def _standalone_contacts(buf: list[dict], own_t: float | None, is_preceding: boo
         ed = ev.get("d")
         raw_hint = ed.get("slot") if isinstance(ed, dict) else None
         hint_slot = int(raw_hint) if isinstance(raw_hint, (int, float)) and not isinstance(raw_hint, bool) and int(raw_hint) >= 0 else -1
+        if clamped_dur is not None and abs(bt - clamped_dur) < CLAMP_DUR_TOL_S:
+            hint_slot = -1
         if "block_break" in sfxs:
             # A broken block emits 2+ bursts (break marker + continuation spike) sharing one sfx.
             bb_idxs = [
@@ -446,7 +455,11 @@ def _slot_contact(slot: int, active_slots: dict[int, dict], last_side: int | Non
     return {"key": None, "name": None, "side": 0, "slot": slot}
 
 
-def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list[dict]:
+def build_rally_contacts(
+    raw: list[dict],
+    active_slots: dict[int, dict],
+    clamped_dur: float | None = None,
+) -> list[dict]:
     """Turn one rally's events (excluding the `point` event) into classified contacts."""
     segs, tail = _combo_segments(raw)
     ordered: list[dict] = []
@@ -454,10 +467,10 @@ def build_rally_contacts(raw: list[dict], active_slots: dict[int, dict]) -> list
         # The events in front of the first combo are debris from the previous
         # rally (the ball landing after the point event), never a real contact.
         if seg_idx > 0:
-            for st in _standalone_contacts(seg["buf"], seg["ev"]["t"], True):
+            for st in _standalone_contacts(seg["buf"], seg["ev"]["t"], True, clamped_dur=clamped_dur):
                 ordered.append(st)
         ordered.append({"slot": int(_num(seg["ev"]["d"].get("s", -1), -1)), "combo": seg["ev"], "buf": seg["buf"]})
-    for st in _standalone_contacts(tail, None, False):
+    for st in _standalone_contacts(tail, None, False, clamped_dur=clamped_dur):
         ordered.append(st)
 
     contacts: list[dict] = []
@@ -836,6 +849,13 @@ def reconstruct_with_stats(
     first_pt_t = pts[0]["t"]
     dur = float(_num(meta.get("duration", 0.0), 0.0))
     pruned = first_pt_t >= _ing.VBR_PRUNE_CHUNK_S and (dur <= 0.0 or dur >= 900.0)
+    # Ring-buffer-pruned replays clamp late event timestamps to `duration`, which
+    # causes pre-fix browser uploads to attribute late blocks/caroms to a stale frame.
+    clamped_dur = (
+        dur
+        if dur > CLAMP_DUR_MIN_S and sum(1 for p in pts if abs(p["t"] - dur) < CLAMP_DUR_TOL_S) >= 2
+        else None
+    )
     tot_sets = int(_num(meta.get("home_sets", 0), 0)) + int(_num(meta.get("away_sets", 0), 0))
     set_pts = int(_num(meta.get("set_points", 0), 0))
     set0 = _ing.infer_vbr_start_set([(p["t"], p["d"]) for p in pts], dur, total_sets=tot_sets, set_points=set_pts)
@@ -918,7 +938,7 @@ def reconstruct_with_stats(
         if not any(k and k != _ing.CPU_KEY for k in team_pos) or not any(k and k != _ing.CPU_KEY for k in team_neg):
             stats["skipped_no_humans"] += 1
             continue
-        contacts = build_rally_contacts(raw, active_slots)
+        contacts = build_rally_contacts(raw, active_slots, clamped_dur=clamped_dur)
         if not contacts:
             continue
         if pruned and rally_idx == 0:

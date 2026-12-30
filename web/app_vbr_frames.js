@@ -1,6 +1,11 @@
 const __jvbVbrFrames = (() => {
   function createVbrFramesCore() {
     const MAX_VBR_UNCOMP_BYTES = 32 * 1024 * 1024;
+    const CLAMP_DUR_MIN_S = 100.0;
+    const CLAMP_DUR_TOL_S = 0.05;
+    const MAX_SNAP_DT_S = 0.15;
+    const BALL_HIDE_Y = -50.0;
+    const PLY_HIDE_Y = -10.0;
     const SET_SNAP_MIN_DT = 0.25;
     const SET_SNAP_T1_MIN_DT = 1.00;
     const SET_SNAP_MAX_DT = 2.20;
@@ -152,6 +157,7 @@ const __jvbVbrFrames = (() => {
       if (!fEnd) return false;
       const t0 = f0.getFloat32(0, true), tEnd = fEnd.getFloat32(0, true), span = tEnd - t0;
       const fps = span > 1 ? (nFrames - 1) / span : (duration > 1 ? nFrames / duration : 30);
+      const isClampedT = tEv => duration > CLAMP_DUR_MIN_S && Math.abs(tEv - duration) < CLAMP_DUR_TOL_S;
       const estIdx = async tEv => {
         let est = Math.max(0, Math.min(nFrames - 1, Math.round((tEv - t0) * fps)));
         let dv = await readFrame(est); if (!dv) return -1;
@@ -161,16 +167,20 @@ const __jvbVbrFrames = (() => {
       };
       for (let ti = 0; ti < targets.length; ti++) {
         const [ev, kind, oppSide] = targets[ti], tEv = numVal(ev.t);
+        if (isClampedT(tEv)) continue;
         let est = await estIdx(tEv); if (est < 0) return false;
         const dv0 = await readFrame(est); if (!dv0) return false;
         if (est < nFrames - 1 && dv0.getFloat32(0, true) < tEv) est++;
         let bestSlot = -1, bestScore = Infinity;
         for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est); fi <= hi; fi++) {
           const fdv = await readFrame(fi); if (!fdv) return false;
+          if (Math.abs(fdv.getFloat32(0, true) - tEv) > MAX_SNAP_DT_S) continue;
           const bx = fdv.getFloat32(8, true), by = fdv.getFloat32(12, true), bz = fdv.getFloat32(16, true);
+          if (by < BALL_HIDE_Y || !Number.isFinite(by)) continue;
           for (let s = 0; s < nSlots; s++) {
             if (oppSide && slotSides[s] !== oppSide) continue;
             const bOff = (10 + 26 * s) * 4, px = fdv.getFloat32(bOff, true), py = fdv.getFloat32(bOff + 4, true), pz = fdv.getFloat32(bOff + 8, true);
+            if (py <= PLY_HIDE_Y || !Number.isFinite(py)) continue;
             const dx = px - bx, dz = pz - bz;
             const score = kind === "carom" ? dx * dx + dz * dz : Math.sqrt(dx * dx + (py + 1.8 - by) ** 2 + dz * dz) - (fdv.getFloat32(bOff + 88, true) > 0 && py > 0.25 ? 1.0 : 0.0);
             if (score < bestScore) { bestScore = score; bestSlot = s; }
@@ -204,17 +214,21 @@ const __jvbVbrFrames = (() => {
         for (let i = 0; i < targets.length; i++) addReq(targets[i][0].t, "b");
         sReqs.sort((a, b) => a[0] - b[0]);
         for (let i = 0; i < sReqs.length && snapsOut.length < 5000; i++) {
-          const [tEv, sk] = sReqs[i], est = await estIdx(tEv); if (est < 0) break;
+          const [tEv, sk] = sReqs[i];
+          if (isClampedT(tEv)) continue;
+          const est = await estIdx(tEv); if (est < 0) break;
           let bestFi = est, bestDt = Infinity;
           for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est + 1); fi <= hi; fi++) {
             const ndv = await readFrame(fi); if (!ndv) continue;
             const dt = Math.abs(ndv.getFloat32(0, true) - tEv); if (dt < bestDt) { bestDt = dt; bestFi = fi; }
           }
+          if (bestDt > MAX_SNAP_DT_S) continue;
           const fdv = await readFrame(bestFi); if (!fdv) break;
           snapsOut.push(encodeFrameSnap(fdv, tEv, sk, nSlots));
         }
         for (let ti = 0; ti < setTargets.length && snapsOut.length < 5000; ti++) {
           const [tSet, sSlot, tPt] = setTargets[ti];
+          if (isClampedT(tSet)) continue;
           const fiSet = await estIdx(tSet); if (fiSet < 0) continue;
           const setDv = await readFrame(fiSet); if (!setDv) continue;
           const setPz = setDv.getFloat32((10 + 26 * sSlot) * 4 + 8, true);
