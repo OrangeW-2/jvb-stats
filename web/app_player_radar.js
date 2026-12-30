@@ -4,6 +4,7 @@
   const PC_HEX_LABELS = ["Spiking", "Setting", "Blocking", "Serving", "Digging", "Receiving"];
   const PC_RAD_W = 356, PC_RAD_H = 248, PC_RAD_CX = 178, PC_RAD_CY = 124, PC_RAD_R = 78;
   const PC_RAD_FLOOR = 12;
+  const PC_PCT_MIN_N = [20, 35, 10, 20, 20, 20];
   const PC_SRV_EFF_SHRINK = 40;
   const _libSrEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.sr_eff !== null).map(r => r.sr_eff));
   const _libDigEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.dig_eff !== null).map(r => r.dig_eff));
@@ -58,25 +59,36 @@
     return rows;
   }
 
-  function pcPctWinAxes(entry, allEntry) {
+  function pcPctWinAxes(entry, allEntry, careerAxes) {
     const dash = "\u2014";
     return PC_HEX_LABELS.map((lbl, i) => {
       const meta = PC_HEX_META[i];
+      const minN = PC_PCT_MIN_N[i];
       const st = entry ? entry[3][i] : null;
       const ref = PC_PCT_REFS[i];
       if (!st || st[0] === null || st[0] === undefined || !ref || !ref.length) {
         return { lbl, pct: null, has: false, rows: [[meta[0], "No data"]] };
       }
+      const n = Number(st[3] || 0);
+      if (n < minN) {
+        return { lbl, pct: null, has: false, rows: [[meta[2], `${n.toLocaleString()} (min ${minN})`]] };
+      }
       const pct = sPct(st[0], ref);
       const allSt = allEntry ? allEntry[3][i] : null;
-      const allPct = (allSt && allSt[0] !== null && allSt[0] !== undefined) ? sPct(allSt[0], ref) : null;
+      const cAx = careerAxes && careerAxes[i] && careerAxes[i].has ? careerAxes[i] : null;
+      const allPct = cAx
+        ? cAx.pct
+        : ((allSt && allSt[0] !== null && allSt[0] !== undefined && Number(allSt[3] || 0) >= minN) ? sPct(allSt[0], ref) : null);
       const rows = [[meta[0], fmt(st[0], 1, true)]];
       if (allPct !== null) {
         const dp = Math.round(pct - allPct);
-        rows.push(["vs all", `${dp >= 0 ? "+" : ""}${dp} pct (${fmt(st[0] - allSt[0], 1, true)})`]);
+        const effDiff = (allSt && allSt[0] !== null && allSt[0] !== undefined && Number(allSt[3] || 0) >= minN)
+          ? ` (${fmt(st[0] - allSt[0], 1, true)})`
+          : "";
+        rows.push(["vs all", `${dp >= 0 ? "+" : ""}${dp} pct${effDiff}`]);
       }
       rows.push([meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash]);
-      rows.push([meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash]);
+      rows.push([meta[2], n.toLocaleString()]);
       return { lbl, pct, has: true, rows };
     });
   }
@@ -96,21 +108,32 @@
       return (rec.qualified && rk) ? `#${rk} of ${ROLE_STORE[roleK].sorted.length}` : "Small sample";
     };
     const mk = (lbl, pct, rows) => ({ lbl, pct, has: pct !== null, rows });
-    const hasDig = !!(lb && lb.dig_n > 0 && lb.dig_eff !== null);
-    const hasRcv = !!(lb && lb.sr_n > 0 && lb.sr_eff !== null);
+    const smallRow = (i, n) => [[PC_HEX_META[i][2], `${Number(n).toLocaleString()} (min ${PC_PCT_MIN_N[i]})`]];
+    const okSp = !!(sp && sp.att >= PC_PCT_MIN_N[0]);
+    const okSt = !!(st && st.act >= PC_PCT_MIN_N[1]);
+    const okBk = !!(bk && bk.n >= PC_PCT_MIN_N[2]);
+    const okSr = !!(sr && sr.n >= PC_PCT_MIN_N[3]);
+    const okDig = !!(lb && lb.dig_n >= PC_PCT_MIN_N[4] && lb.dig_eff !== null);
+    const okRcv = !!(lb && lb.sr_n >= PC_PCT_MIN_N[5] && lb.sr_eff !== null);
     return [
-      mk("Spiking", sp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
-        sp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]] : [["Spiker", "No data"]]),
-      mk("Setting", st ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
-        st ? [["Setter Eff", fmt(ROLE_CFG.setter.eff(st), 1, true)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]] : [["Setter", "No data"]]),
-      mk("Blocking", bk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
-        bk ? [["Block Eff", fmt(ROLE_CFG.blk.eff(bk), 1, true)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]] : [["Blocker", "No data"]]),
-      mk("Serving", sr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
-        sr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]] : [["Server", "No data"]]),
-      mk("Digging", hasDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
-        hasDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]] : [["Digs", "No data"]]),
-      mk("Receiving", hasRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
-        hasRcv ? [["Receive Eff", fmt(lb.sr_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]] : [["Receives", "No data"]])
+      mk("Spiking", okSp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
+        okSp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]]
+          : (sp && sp.att > 0 ? smallRow(0, sp.att) : [["Spiker", "No data"]])),
+      mk("Setting", okSt ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
+        okSt ? [["Setter Eff", fmt(ROLE_CFG.setter.eff(st), 1, true)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]]
+          : (st && st.act > 0 ? smallRow(1, st.act) : [["Setter", "No data"]])),
+      mk("Blocking", okBk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
+        okBk ? [["Block Eff", fmt(ROLE_CFG.blk.eff(bk), 1, true)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]]
+          : (bk && bk.n > 0 ? smallRow(2, bk.n) : [["Blocker", "No data"]])),
+      mk("Serving", okSr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
+        okSr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]]
+          : (sr && sr.n > 0 ? smallRow(3, sr.n) : [["Server", "No data"]])),
+      mk("Digging", okDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
+        okDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]]
+          : (lb && lb.dig_n > 0 ? smallRow(4, lb.dig_n) : [["Digs", "No data"]])),
+      mk("Receiving", okRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
+        okRcv ? [["Receive Eff", fmt(lb.sr_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]]
+          : (lb && lb.sr_n > 0 ? smallRow(5, lb.sr_n) : [["Receives", "No data"]]))
     ];
   }
 
@@ -125,20 +148,15 @@
       if (rad) {
         const win = pcResolveRadWin(rad);
         const allEntry = rad.all || null;
+        const careerAxes = (sp || st || bk || sr || lb) ? pcPctHexModel(recs) : pcPctWinAxes(allEntry, null, null);
         if (win === "all") {
-          const careerAxes = (sp || st || bk || sr || lb) ? pcPctHexModel(recs) : pcPctWinAxes(allEntry, null);
           return { mode: "pct", hasPct, hasWins: true, win: "all", rad, g: allEntry ? allEntry[0] : 0, empty: false, ghost: null, axes: careerAxes };
         }
         const entry = rad[win] || null;
-        const ghost = allEntry
-          ? PC_HEX_LABELS.map((_, i) => {
-            const ast = allEntry[3][i], ref = PC_PCT_REFS[i];
-            return (ast && ast[0] !== null && ast[0] !== undefined && ref && ref.length) ? sPct(ast[0], ref) : null;
-          })
-          : null;
+        const ghost = careerAxes.map(a => a.has ? a.pct : null);
         return {
           mode: "pct", hasPct, hasWins: true, win, rad, g: entry ? entry[0] : 0, empty: !entry, ghost,
-          axes: entry ? pcPctWinAxes(entry, allEntry) : PC_HEX_LABELS.map(lbl => ({ lbl, pct: null, has: false, rows: [] }))
+          axes: entry ? pcPctWinAxes(entry, allEntry, careerAxes) : PC_HEX_LABELS.map(lbl => ({ lbl, pct: null, has: false, rows: [] }))
         };
       }
       return { mode: "pct", hasPct, hasWins: false, win: "all", rad: null, g: 0, empty: false, ghost: null, axes: pcPctHexModel(recs) };

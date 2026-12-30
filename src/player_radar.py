@@ -23,10 +23,10 @@ RADAR_WINDOWS: tuple[tuple[str, int | None], ...] = (
     ("30d", 30),
     ("all", None),
 )
-# Empirical-Bayes prior counts (n), empirical vs-teammate efficiency stds, and
-# volume-share smoothing priors per axis.
-AXIS_PRIOR_N: tuple[float, ...] = (12.0, 12.0, 6.0, 12.0, 10.0, 10.0)
-AXIS_EFF_STD: tuple[float, ...] = (5.0, 2.2, 6.0, 4.2, 2.6, 2.4)
+# Empirical-Bayes prior counts (n) matching role leaderboard shrinkage, empirical
+# vs-teammate efficiency stds under those priors, and volume-share smoothing priors.
+AXIS_PRIOR_N: tuple[float, ...] = (40.0, 80.0, 60.0, 40.0, 50.0, 50.0)
+AXIS_EFF_STD: tuple[float, ...] = (3.8, 1.6, 3.2, 3.3, 1.8, 1.7)
 AXIS_VOL_PRIOR: tuple[float, ...] = (3.0, 3.0, 1.5, 3.0, 3.0, 3.0)
 SERVE_AXIS_IDX = 3
 ROLE_EFF_WEIGHT = 0.45
