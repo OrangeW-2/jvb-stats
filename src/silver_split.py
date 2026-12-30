@@ -81,6 +81,93 @@ def _init_cold_shard(path: pathlib.Path) -> sqlite3.Connection:
     return conn
 
 
+def _read_packed_sess_sigs(blob: bytes) -> dict[str, list[int]]:
+    import struct
+    import zstandard as zstd
+
+    dctx = zstd.ZstdDecompressor()
+    with dctx.stream_reader(blob) as reader:
+        prefix = reader.read(12)
+        if len(prefix) < 12 or not prefix.startswith(pbp_packed_io._PACK_MAGIC):
+            raise ValueError("Invalid pbp_packed_v1 magic header")
+        hdr_len = struct.unpack("<I", prefix[8:12])[0]
+        buf = bytearray()
+        while len(buf) < hdr_len:
+            chunk = reader.read(hdr_len - len(buf))
+            if not chunk:
+                raise ValueError("Truncated pbp_packed_v1 header")
+            buf.extend(chunk)
+    hdr = json.loads(buf.decode("utf-8"))
+    if hdr.get("ver") != pbp_packed_io._PACK_VER:
+        raise ValueError(f"Unsupported pbp_packed version: {hdr.get('ver')!r}")
+    return dict(hdr.get("sess_sigs") or {})
+
+
+def _sync_packed_before_strip(conn: sqlite3.Connection, strip_sks: set[str]) -> None:
+    """Ensure every session in `strip_sks` is packed in `pbp_packed_v1` before deleting `pbp_rallies`."""
+    if not strip_sks:
+        return
+    row = conn.execute(
+        "SELECT blob FROM corpus_cache WHERE key = ?", (pbp_packed_io._PACK_VER,)
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Missing corpus_cache['pbp_packed_v1'] before stripping pbp_rallies")
+    blob = bytes(row[0])
+    old_sigs = _read_packed_sess_sigs(blob)
+    cur_sigs = {
+        str(sk): [int(rc or 0), int(ac) if ac is not None else -1, int(bk) if bk is not None else -1]
+        for sk, rc, ac, bk in conn.execute(
+            "SELECT session_key, rally_count, allowed_count, block_ok FROM pbp_sessions"
+        ).fetchall()
+    }
+    stale = sorted(sk for sk in strip_sks if sk in cur_sigs and old_sigs.get(sk) != cur_sigs[sk])
+    if not stale:
+        return
+    p_cand, hdr = pbp_packed_io.deserialize_packed_pbp(blob)
+    old_sigs = dict(hdr.get("sess_sigs") or {})
+    old_sk_by_nm = dict(hdr.get("sess_key_by_name") or {})
+    drop_sks = set(stale)
+    drop_nms = {nm for nm, sk in old_sk_by_nm.items() if sk in drop_sks}
+    sess_key_by_name = {nm: sk for nm, sk in old_sk_by_nm.items() if sk not in drop_sks}
+    derived_by_seed, _ = pbp_packed_io._load_vbr_derived_map(conn)
+    hdr_derived_sig = str(hdr.get("derived_sig") or "")
+    add_rs: list[dict[str, Any]] = []
+    seen_rc: dict[str, int] = {}
+    for off in range(0, len(stale), pbp_packed_io._SQL_CHUNK):
+        ch = stale[off : off + pbp_packed_io._SQL_CHUNK]
+        ph = ",".join("?" * len(ch))
+        for sk, rj in conn.execute(
+            f"SELECT session_key, rally_json FROM pbp_rallies WHERE session_key IN ({ph}) ORDER BY session_key, rally_idx",
+            ch,
+        ).fetchall():
+            sk_s = str(sk)
+            seen_rc[sk_s] = seen_rc.get(sk_s, 0) + 1
+            r = json.loads(rj)
+            if pbp_packed_io._is_allowed_rally(r):
+                add_rs.append(r)
+                sess_key_by_name[str(r["session"])] = sk_s
+    miss = [sk for sk in stale if cur_sigs[sk][0] > 0 and seen_rc.get(sk, 0) != cur_sigs[sk][0]]
+    if miss:
+        raise RuntimeError(
+            f"Refusing to strip pbp_rallies: {len(miss)} session(s) missing/incomplete for pbp_packed_v1 (e.g. {miss[:5]})"
+        )
+    add_rs.sort(key=lambda r: (float(r["ts"]), str(r["session"]), pbp_packed_io._rid_num(str(r["rally_id"]))))
+    add_p = pbp_packed_io._pack_rallies_for_cache(add_rs, derived_by_seed) if add_rs else None
+    p_upd = pbp_packed_io._merge_packed_delta(p_cand, drop_nms, add_p)
+    for sk in stale:
+        old_sigs[sk] = cur_sigs[sk]
+    new_blob = pbp_packed_io.serialize_packed_pbp(p_upd, old_sigs, sess_key_by_name, hdr_derived_sig)
+    meta_j = pbp_packed_io._dumps({"n_r": p_upd.n_r, "n_c": p_upd.n_c, "n_sess": len(old_sigs), "updated_utc": corpus_db._utc_now_iso()})
+    conn.execute(
+        "INSERT OR REPLACE INTO corpus_cache (key, ver, meta_json, blob) VALUES (?, ?, ?, ?)",
+        (pbp_packed_io._PACK_VER, pbp_packed_io._PACK_VER, meta_j, sqlite3.Binary(new_blob)),
+    )
+    conn.commit()
+    still_bad = [sk for sk in strip_sks if sk in cur_sigs and old_sigs.get(sk) != cur_sigs[sk]]
+    if still_bad:
+        raise RuntimeError(f"Refusing to strip pbp_rallies: pbp_packed_v1 still stale for {still_bad[:5]}")
+
+
 def archive_and_strip_to_hot(
     client: Any,
     conn: sqlite3.Connection,
@@ -130,6 +217,9 @@ def archive_and_strip_to_hot(
     ]
     if extra_sks:
         pbp_by_month.setdefault("unknown", []).extend(extra_sks)
+    strip_sks = {sk for sks in pbp_by_month.values() for sk in sks}
+    if strip_sks:
+        _sync_packed_before_strip(conn, strip_sks)
 
     months = sorted(set(vbr_by_month) | set(pbp_by_month))
     shards_uploaded = 0
@@ -261,8 +351,9 @@ def stream_download_zst_db(
     t0 = time.perf_counter()
     if getattr(client, "mode", None) == "s3" and hasattr(client, "_s3"):
         resp = client._s3.get_object(Bucket=client.bucket, Key=key)
-        etag_raw = resp.get("ETag")
-        etag = str(etag_raw).strip().strip('"') if etag_raw else None
+        import r2_sync
+
+        etag = r2_sync._normalize_etag(resp.get("ETag"))
         body = resp["Body"]
         db_path.parent.mkdir(parents=True, exist_ok=True)
         zst_path.parent.mkdir(parents=True, exist_ok=True)

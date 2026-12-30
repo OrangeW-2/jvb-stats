@@ -790,6 +790,7 @@ def load_or_update_packed_pbp(
                     drop_nms = {nm for nm, sk in old_sk_by_nm.items() if sk in drop_sks}
                     sess_key_by_name = {nm: sk for nm, sk in old_sk_by_nm.items() if sk not in drop_sks}
                     add_rs: list[dict[str, Any]] = []
+                    seen_rc: dict[str, int] = {}
                     for off in range(0, len(added_or_mod), _SQL_CHUNK):
                         ch = added_or_mod[off : off + _SQL_CHUNK]
                         ph = ",".join("?" * len(ch))
@@ -797,10 +798,17 @@ def load_or_update_packed_pbp(
                             f"SELECT session_key, rally_json FROM pbp_rallies WHERE session_key IN ({ph}) ORDER BY session_key, rally_idx",
                             ch,
                         ).fetchall():
+                            sk_s = str(sk)
+                            seen_rc[sk_s] = seen_rc.get(sk_s, 0) + 1
                             r = json.loads(rj)
                             if _is_allowed_rally(r):
                                 add_rs.append(r)
-                                sess_key_by_name[str(r["session"])] = str(sk)
+                                sess_key_by_name[str(r["session"])] = sk_s
+                    miss_sks = [sk for sk in added_or_mod if cur_sigs[sk][0] > 0 and seen_rc.get(sk, 0) != cur_sigs[sk][0]]
+                    if miss_sks:
+                        raise RuntimeError(
+                            f"pbp_packed_v1 out of sync with pbp_sessions; {len(miss_sks)} session(s) missing/incomplete in pbp_rallies (e.g. {miss_sks[:5]})"
+                        )
                     add_rs.sort(key=lambda r: (float(r["ts"]), str(r["session"]), _rid_num(str(r["rally_id"]))))
                     add_p = _pack_rallies_for_cache(add_rs, derived_by_seed) if add_rs else None
                     p_raw = _merge_packed_delta(p_cand, drop_nms, add_p)
@@ -810,7 +818,7 @@ def load_or_update_packed_pbp(
                     info["cache_hit"] = True
                     info["incr_sess"] = n_chg
                     dirty_cache = True
-            except Exception:
+            except (ValueError, KeyError, TypeError, struct.error, zstd.ZstdError, json.JSONDecodeError):
                 p_raw = None
 
         if p_raw is None:
