@@ -600,7 +600,7 @@
         ["EPA", "Expected Points Added", "How much a player's touches improve their team's odds of winning a rally. Shown per 100 rallies (EPA / 100R) on leaderboards or as a single-game total in match recaps."],
         ["RAPM", "Team Impact (+/-)", "Measures whether a team wins more rallies with this player on the court, adjusted for how strong their teammates and opponents are."],
         ["Peak Elo", "Highest Match Rating", "Highest sequential match-by-match rating a player has reached. Unlike MMR, Elo updates one match at a time in chronological order."],
-        ["Percentiles", "0-99 Rank Scale", "Shows how a player compares to other qualified players (90th pct = top 10%). Skill bars and the role radar use percentiles so different stats share one scale."]
+        ["Percentiles", "0-99 Rank Scale", "Shows how a player compares to other qualified players (90th pct = top 10%). Skill bars and the compare radar use percentiles so different stats share one scale."]
       ]
     },
     {

@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-30 — New Hexagon Playstyle Chart
+
+- **Team-relative hexagon chart on every Player Card:** Replaced the old 5-role pentagon with a 6-sided hexagon covering **Spiking, Setting, Blocking, Serving, Digging, and Receiving**. Instead of grading you against only the top grinders on the server (which squished average players into a tiny dot), the shape now compares how you contribute alongside your own teammates each match and scales cleanly so every player can see what they bring to the court.
+- **7d / 14d / 1m / all windows, team vs. global toggle & clean hover stats:** Switch between your last **7 days**, **14 days**, **1 month**, or **all-time** games right in the chart header, or flip from **team** (gold) to **pct** (blue) whenever you want to see your global rank across all six skills. Hover (or tap on mobile) any point for straightforward match averages, rates, and your share of team touches.
+
 ## 2026-12-29 — Match Recap Roles, Serve Aces, Setter & Burnout Drops
 
 ![Team roles and complete simple box score in Match Recaps](changelog-2026-12-29-roles.svg)

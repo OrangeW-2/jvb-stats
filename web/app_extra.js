@@ -73,11 +73,13 @@
           pl._perf = perfMap;
           pl._hist = entry.hist || null;
           pl._t14 = entry.t14 || null;
+          pl._rad = entry.rad || null;
         }
         for (let pi = b; pi < mmrPlayers.length; pi += nBuckets) {
           if (mmrPlayers[pi].timeline === null) {
             mmrPlayers[pi].timeline = [];
             mmrPlayers[pi]._perf = new Map();
+            mmrPlayers[pi]._rad = null;
           }
         }
         return raw;

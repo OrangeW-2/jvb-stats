@@ -45,7 +45,8 @@
       win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
       peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
       is_supporter: isSup, is_owner: isOwner,
-      timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null
+      timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null,
+      _rad: (!IS_SPLIT_DATA && SITE_DATA.player_radars) ? (SITE_DATA.player_radars[String(i)] || null) : null
     };
   });
   const rankedMmrPlayers = Array.isArray(SITE_DATA.ranked_mmr_players)

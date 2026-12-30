@@ -211,6 +211,7 @@
       --role-libero-ink: #15803d;
       --role-server: #be185d;
       --role-blocker: #475569;
+      --rad-gold: #d97706;
     }
     [data-theme="dark"] {
       --discord: #5865f2;
@@ -224,6 +225,7 @@
       --role-libero-ink: #4ade80;
       --role-server: #f472b6;
       --role-blocker: #94a3b8;
+      --rad-gold: #ffd426;
     }
 
     .mode-switch { padding: 3px; }
@@ -648,14 +650,39 @@
     .pc-pg-dots { color: var(--ink-muted); font-weight: 700; padding: 0 2px; }
 
     /* Overview Sidebar */
+    .pc-rad-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .pc-rad-hdr { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+    .pc-rad-ctrls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .pc-rad-pills { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9999px; background: var(--surface-subtle); border: 1px solid var(--line-subtle); }
+    .pc-rad-btn {
+      appearance: none; border: 0; background: transparent; color: var(--ink-muted);
+      font-family: var(--font-display); font-weight: 700; font-size: 0.73rem; padding: 3px 8px;
+      border-radius: 9999px; cursor: pointer; transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    }
+    .pc-rad-btn:hover { color: var(--ink); }
+    .pc-rad-btn.is-gold { background: var(--brand-yellow); color: var(--brand-yellow-ink); }
+    .pc-rad-btn.is-blue { background: var(--accent); color: var(--accent-ink); }
+    .pc-rad-btn.is-empty:not(.is-gold):not(.is-blue) { opacity: 0.45; }
+    .pc-rad-tag { font-size: 0.72rem; font-weight: 700; color: var(--ink-muted); padding: 0 3px; }
     .pc-radar-box {
       background: var(--surface-subtle); border: 1px solid var(--line-subtle); border-radius: 16px;
-      padding: 6px; display: flex; align-items: center; justify-content: center; cursor: default;
-      transition: border-color 140ms var(--ease);
+      padding: 6px 8px; display: flex; align-items: center; justify-content: center;
     }
-    .pc-radar-box.is-clickable { cursor: pointer; }
-    .pc-radar-box.is-clickable:hover { border-color: var(--accent); }
-    .pc-radar-svg { width: 100%; max-width: 280px; height: auto; display: block; }
+    .pc-radar-stage { position: relative; width: 100%; max-width: 310px; }
+    .pc-radar-svg { width: 100%; height: auto; display: block; }
+    .pc-vtx { cursor: pointer; outline: none; }
+    .pc-radar-tip {
+      position: absolute; z-index: 20; pointer-events: none; min-width: 158px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16); padding: 8px 10px; font-size: 0.75rem;
+    }
+    .pc-rtip-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      font-family: var(--font-display); font-weight: 700; color: var(--ink);
+      padding-bottom: 5px; margin-bottom: 5px; border-bottom: 1px solid var(--line-subtle);
+    }
+    .pc-rtip-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; line-height: 1.5; color: var(--ink-muted); }
+    .pc-rtip-row span:last-child { font-weight: 700; color: var(--ink); }
 
     /* Visual Role Cards */
     .pc-rcards { display: flex; flex-direction: column; gap: 9px; flex: 1; justify-content: space-between; }

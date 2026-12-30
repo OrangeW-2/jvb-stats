@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import match_box as mb
+import player_radar as pr
 
 ELO_START = 1500.0
 ELO_K = 32.0
@@ -513,6 +514,12 @@ def export_site(
                 "m": {str(k): v for k, v in mmr_t14_i.items()},
                 "p": {str(k): v for k, v in pbp_t14_i.items()},
             }
+        inline_radars = pr.compute_player_radars(
+            len(bundle["mmr_players"]), bundle["matches"], bundle.get("match_grades") or {}
+        )
+        packed_radars = {str(pi): r for pi, r in enumerate(inline_radars) if r}
+        if packed_radars:
+            inline_bundle["player_radars"] = packed_radars
         site_literal = _escape_inline_json(inline_bundle)
         head_assets = f"<script>\n{_THEME_INIT_JS}\n</script>\n  <style>\n{css_text}\n  </style>"
         body_scripts = (
@@ -555,6 +562,7 @@ def export_site(
     peak_elo, low_elo, cur_streak, longest_win, timelines, perfs = _precompute_player_history(
         mmr_players, matches, match_grades
     )
+    player_radars = pr.compute_player_radars(len(mmr_players), matches, match_grades)
     t_ge_hist = time.perf_counter()
 
     data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players, bundle.get("supporters"))
@@ -630,6 +638,8 @@ def export_site(
             entry["hist"] = mmr_hist[pi]
         if pi in mmr_t14:
             entry["t14"] = mmr_t14[pi]
+        if player_radars[pi]:
+            entry["rad"] = player_radars[pi]
         p_buckets[pi % player_buckets][str(pi)] = entry
 
     m_buckets: list[dict[str, dict[str, Any]]] = [{} for _ in range(match_buckets)]

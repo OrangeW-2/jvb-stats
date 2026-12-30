@@ -362,7 +362,7 @@
       const cur = state.pcTab || "matches";
       const tabDesc = {
         matches: "Match history with filters and clickable full Match Recaps.",
-        roles: "Pentagon radar and plain visual bars across every role.",
+        roles: "Team-relative hexagon radar and plain visual bars across every role.",
         duos: "Your most frequent teammates and head-to-head opponents.",
       };
       return `<div class="tour-pop-extra">
@@ -452,7 +452,7 @@
       const noteEl = document.getElementById("tour-pctab-note");
       const tabDesc = {
         matches: "Match history with filters and clickable full Match Recaps.",
-        roles: "Pentagon radar and plain visual bars across every role.",
+        roles: "Team-relative hexagon radar and plain visual bars across every role.",
         duos: "Your most frequent teammates and head-to-head opponents.",
       };
       tourPopoverEl.querySelectorAll("[data-tour-pctab]").forEach(btn => btn.addEventListener("click", () => {
