@@ -657,7 +657,7 @@ const __jvbVbrParser = (() => {
           cleanMeta.blk_attr = 1;
         }
         const summary = { file: file.name, mtime_utc: mtimeUtc, format_version: formatVer, meta: cleanMeta, slots, events };
-        if (snaps.length) { cleanMeta.snap_ver = 4; summary.snaps = snaps; }
+        if (snaps.length) { cleanMeta.snap_ver = 5; summary.snaps = snaps; }
         return opts && opts.asJson ? JSON.stringify(summary) : summary;
       } finally {
         outBufPool.push(slot);

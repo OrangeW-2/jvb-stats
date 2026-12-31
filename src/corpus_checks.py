@@ -114,7 +114,7 @@ def backfill_compat_columns(conn: sqlite3.Connection) -> dict[str, int]:
 
     ensure_compat_columns(conn)
     vbr_rows = conn.execute(
-        "SELECT replay_key, events_json, snaps_json, match_events_json, coord_count, has_spatial "
+        "SELECT replay_key, meta_json, events_json, snaps_json, match_events_json, coord_count, has_spatial "
         "FROM vbr_replays WHERE match_events_json IS NULL OR coord_count IS NULL OR has_spatial IS NULL"
     ).fetchall()
     sess_bo_rows = conn.execute(
@@ -127,11 +127,16 @@ def backfill_compat_columns(conn: sqlite3.Connection) -> dict[str, int]:
         return {"vbr_backfilled": 0, "sess_backfilled": 0}
 
     vbr_updates = []
-    for rk, ej, sj, mej, cc, hs in vbr_rows:
+    for rk, mj, ej, sj, mej, cc, hs in vbr_rows:
         evs = json.loads(ej) if (mej is None or cc is None) else None
         new_mej = mej if mej is not None else cdb._dumps_compact(filter_match_events(evs))
         new_cc = cc if cc is not None else sanitize.vbr_event_coord_count(evs)
-        new_hs = hs if hs is not None else int(bool(sj and sj != "[]"))
+        if hs is not None:
+            new_hs = int(hs)
+        elif sj and sj != "[]":
+            new_hs = sanitize.vbr_spatial_tier(json.loads(mj) if mj else None, json.loads(sj))
+        else:
+            new_hs = 0
         vbr_updates.append((new_mej, int(new_cc), int(new_hs), rk))
     sess_updates: list[tuple[int, str]] = []
     if sess_bo_rows:
@@ -767,7 +772,9 @@ def fetch_existing_vbr_richness(
         chunk = keys[i : i + chunk_size]
         ph = ",".join("?" * len(chunk))
         for rk, ev_n, cc, hs, b_attr in conn.execute(
-            f"SELECT replay_key, event_count, COALESCE(coord_count, 0), COALESCE(has_spatial, 0), "
+            f"SELECT replay_key, event_count, COALESCE(coord_count, 0), "
+            f"MAX(COALESCE(has_spatial, 0), CASE WHEN snaps_json IS NOT NULL AND snaps_json != '[]' "
+            f"THEN COALESCE(CAST(json_extract(meta_json, '$.snap_ver') AS INTEGER), 1) ELSE 0 END), "
             f"json_extract(meta_json, '$.blk_attr') FROM vbr_replays WHERE replay_key IN ({ph})",
             chunk,
         ):

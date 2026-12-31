@@ -12,7 +12,8 @@ import tempfile
 from typing import Any
 
 GRAVITY = -11.0
-BALL_FLOOR_Y = 0.30
+BALL_FLOOR_Y = 0.26
+PHYSICS_DT = 1.0 / 60.0
 GUST_Y = 0.06
 NET_LOW_Y = 2.48
 DEFAULT_COURT_HW = {3: 5.6, 4: 7.0, 5: 7.3}
@@ -57,13 +58,30 @@ def _vec3_r2(val: Any) -> list[float] | None:
     return [round(x, 2), round(y, 2), round(z, 2)] if (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)) else None
 
 
-TIP_GRAVITY_RAMP = 80.0
-TIP_GRAVITY_CAP = -28.0
-FLOAT_DRAG_C = 0.032
+# Exact decomp ball physics constants (game/ball/ball_physics.gd & ball.gd).
+TIP_DROP_BLEND = 4.0; TIP_DROP_GRAVITY = 2.8
+FLOAT_BRAKE_FROM = 10.5; FLOAT_BRAKE_RATE = 1.4
+FLOAT_HANG_G = 0.3; FLOAT_DROP_G = 4.0; FLOAT_DROP_H = 2.6; FLOAT_DROP_BLEND = 0.35
+CURVE_REF_SPEED = 13.0; CURVE_DECAY_TIME = 0.5
+SERVE_TIME_SLOW = 1.30; SERVE_TIME_FAST = 0.55
+SERVE_POWER_SLOW = 0.35; SERVE_POWER_FAST = 1.35; SERVE_DIVE_MAX = 2.6
 DOUBLE_COMBO_WINDOW_S = 0.10
-UNDERHAND_SERVE_MAX_PY = 2.35
-UNDERHAND_SERVE_MAX_SPD = 15.5
+UNDERHAND_SERVE_MAX_PY = 2.35; UNDERHAND_SERVE_MAX_SPD = 15.5
 FLOOR_P_MIN_Y = 0.04
+
+
+def _smoothstep(e0: float, e1: float, x: float) -> float:
+    t = 0.0 if x <= e0 else (1.0 if x >= e1 else (x - e0) / (e1 - e0))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def estimate_serve_dive_g(py: float, vy: float, power: float | None) -> float:
+    """Invert `Ball.solve_serve` to recover exact gravity multiplier `dive_g` in `[1.0, 2.6]`."""
+    if power is None or power <= 0.0 or not (math.isfinite(py) and math.isfinite(vy) and math.isfinite(power)):
+        return 1.0
+    k = max(0.0, min(1.0, (power - SERVE_POWER_SLOW) / (SERVE_POWER_FAST - SERVE_POWER_SLOW)))
+    t_nom = SERVE_TIME_SLOW + (SERVE_TIME_FAST - SERVE_TIME_SLOW) * k
+    return max(1.0, min(SERVE_DIVE_MAX, (vy * t_nom + py) / (0.5 * (-GRAVITY) * t_nom * t_nom)))
 
 
 def is_valid_floor_p(fp: Any, ref_z: float | None = None, hw: float | None = None, hl: float | None = None, oob_margin: float = 0.5) -> bool:
@@ -81,38 +99,62 @@ def is_valid_floor_p(fp: Any, ref_z: float | None = None, hw: float | None = Non
     return (hw is None or abs(fx) <= hw + oob_margin) and (hl is None or abs(fz) <= hl + oob_margin)
 
 
-def predict_landing_xz(px: float, py: float, pz: float, vx: float, vy: float, vz: float, target_y: float = BALL_FLOOR_Y, g: float = GRAVITY, kind: str | None = None, is_float: bool = False) -> tuple[float, float, float] | None:
-    """Ballistic landing `(x, z, t_flight)` calibrated by contact physics mode."""
+def predict_landing_xz(
+    px: float, py: float, pz: float, vx: float, vy: float, vz: float,
+    target_y: float = BALL_FLOOR_Y, g: float = GRAVITY, kind: str | None = None,
+    is_float: bool = False, curve: float = 0.0, power: float | None = None, float_charge: float | None = None,
+) -> tuple[float, float, float] | None:
+    """Exact 60 Hz semi-implicit Euler ballistic landing `(x, z, t_flight)` matching `ball.gd`."""
     if not all(math.isfinite(v) for v in (px, py, pz, vx, vy, vz)):
         return None
-    if kind in ("tip", "dump"):
-        x, y, z, cvx, cvy, cvz, dt, t_neg = px, py, pz, vx, vy, vz, 0.005, 0.0
-        for step in range(1, 801):
-            if cvy < 0.0:
-                t_neg += dt
-                ay = max(TIP_GRAVITY_CAP, g - TIP_GRAVITY_RAMP * t_neg)
+    dt = PHYSICS_DT
+    is_tip = kind in ("tip", "dump")
+    is_flt_srv = kind == "serve" and is_float
+    ge = g * (estimate_serve_dive_g(py, vy, power) if (kind == "serve" and not is_float) else 1.0)
+    c_val = curve if (kind in ("attack", "serve") and math.isfinite(curve) and abs(curve) > 1e-4) else 0.0
+    if not is_tip and not is_flt_srv and c_val == 0.0:
+        # Exact closed-form equivalent of 60 Hz semi-implicit Euler: y(t) = py + (vy + 0.5*ge*dt)*t + 0.5*ge*t^2.
+        vy_e = vy + 0.5 * ge * dt; a = 0.5 * ge
+        disc = vy_e * vy_e - 4.0 * a * (py - target_y)
+        if disc < 0.0:
+            return None
+        t = (-vy_e - math.sqrt(disc)) / (2.0 * a)
+        return (px + vx * t, pz + vz * t, t) if (t > 0.0 and math.isfinite(t)) else None
+    if is_flt_srv:
+        spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+        ch = (0.0 if (py < UNDERHAND_SERVE_MAX_PY and spd < UNDERHAND_SERVE_MAX_SPD) else 1.0) if float_charge is None else max(0.0, min(1.0, float_charge))
+    else:
+        ch = 1.0
+    x, y, z, cvx, cvy, cvz = px, py, pz, vx, vy, vz
+    decay = math.exp(-dt / CURVE_DECAY_TIME) if c_val != 0.0 else 1.0
+    brake_keep = max(1.0 - FLOAT_BRAKE_RATE * dt, 0.0)
+    for step in range(1, 601):
+        if is_tip:
+            gm = 1.0 + (TIP_DROP_GRAVITY - 1.0) * _smoothstep(0.0, TIP_DROP_BLEND, -cvy) if cvy < 0.0 else 1.0
+            cvy += g * gm * dt
+        elif is_flt_srv:
+            if ch < 1.0 and cvy < 0.0:
+                hi = _smoothstep(FLOAT_DROP_H - FLOAT_DROP_BLEND, FLOAT_DROP_H + FLOAT_DROP_BLEND, y)
+                gm = 1.0 + ((FLOAT_DROP_G + (FLOAT_HANG_G - FLOAT_DROP_G) * hi) - 1.0) * (1.0 - ch)
             else:
-                ay = g
-            cvy += ay * dt; x += cvx * dt; y += cvy * dt; z += cvz * dt
-            if y <= target_y:
-                return (x, z, step * dt)
-        return None
-    spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-    if kind == "serve" and is_float and not (py < UNDERHAND_SERVE_MAX_PY and spd < UNDERHAND_SERVE_MAX_SPD):
-        x, y, z, cvx, cvy, cvz, dt = px, py, pz, vx, vy, vz, 0.005
-        for step in range(1, 801):
-            vh = math.hypot(cvx, cvz)
-            cvx -= FLOAT_DRAG_C * vh * cvx * dt; cvz -= FLOAT_DRAG_C * vh * cvz * dt; cvy += g * dt
-            x += cvx * dt; y += cvy * dt; z += cvz * dt
-            if y <= target_y:
-                return (x, z, step * dt)
-        return None
-    a = 0.5 * g
-    disc = vy * vy - 4.0 * a * (py - target_y)
-    if disc < 0.0:
-        return None
-    t = (-vy - math.sqrt(disc)) / (2.0 * a)
-    return (px + vx * t, pz + vz * t, t) if (t > 0.0 and math.isfinite(t)) else None
+                gm = 1.0
+            cvy += g * gm * dt
+            s = math.hypot(cvx, cvz)
+            if s > FLOAT_BRAKE_FROM:
+                k = (FLOAT_BRAKE_FROM + (s - FLOAT_BRAKE_FROM) * brake_keep) / s
+                cvx *= k; cvz *= k
+        else:
+            cvy += ge * dt
+            if c_val != 0.0:
+                if math.hypot(cvx, cvz) > 1.0:
+                    fac = c_val * (1.0 / CURVE_REF_SPEED) * dt
+                    cvx, cvz = cvx + cvz * fac, cvz - cvx * fac
+                c_val *= decay
+        x += cvx * dt; y += cvy * dt; z += cvz * dt
+        if y <= target_y and cvy < 0.0:
+            u = max(0.0, min(dt, (target_y - y) / (-cvy)))
+            return (x - cvx * u, z - cvz * u, step * dt - u)
+    return None
 
 
 def compact_replay_rallies(
@@ -179,7 +221,7 @@ def compact_replay_rallies(
             pending_hv = d["hv"]
         elif k == "gust":
             gp = _vec3_r2(d.get("p"))
-            if gp is not None:
+            if gp is not None and gp[1] >= FLOOR_P_MIN_Y:
                 cur_floor = gp
         elif k == "crack":
             cp = _vec3_r2(d.get("p"))
@@ -555,9 +597,13 @@ def threat_spatial_info(
     vx, vy, vz = float(cd[0]), float(cd[1]), float(cd[2])
     ckind = str(c.get("kind") or "")
     is_flt = bool(c.get("is_float"))
-    pred = predict_landing_xz(px, py, pz, vx, vy, vz, target_y=BALL_FLOOR_Y, kind=ckind, is_float=is_flt)
-    fp = r.get("floor_p")
     spin = float(sn[8] or 0.0)
+    fchg = (0.0 if c.get("tier") is None else 1.0) if (ckind == "serve" and is_flt) else None
+    pred = predict_landing_xz(
+        px, py, pz, vx, vy, vz, target_y=BALL_FLOOR_Y, kind=ckind, is_float=is_flt,
+        curve=spin, power=c.get("power"), float_charge=fchg,
+    )
+    fp = r.get("floor_p")
     hw = float(r.get("half_w") or DEFAULT_COURT_HW.get(5 if r.get("mode") == "5v5" else 4, 7.0))
     hl = float(r.get("half_l") or DEFAULT_COURT_HL.get(5 if r.get("mode") == "5v5" else 4, 12.8))
     has_fp = use_floor_p and is_valid_floor_p(fp, ref_z=pz)
@@ -574,7 +620,8 @@ def threat_spatial_info(
         return None
     def_side = -int(c["side"])
     elig: list[tuple[str, float, float]] = []
-    for s_idx, sx, _sy, sz, flags, _stam in sn[9]:
+    for pl in sn[9]:
+        s_idx, sx, _sy, sz, flags, _stam = pl[:6]
         info = smap.get(s_idx)
         if not info or info[1] != def_side:
             continue
@@ -603,7 +650,8 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
     isfinite = math.isfinite
     ci_l: list[int] = []; px_l: list[float] = []; py_l: list[float] = []; pz_l: list[float] = []
     vx_l: list[float] = []; vy_l: list[float] = []; vz_l: list[float] = []
-    hw_l: list[float] = []; hl_l: list[float] = []; mode_l: list[int] = []  # 0=quad, 1=tip/dump, 2=float_srv
+    hw_l: list[float] = []; hl_l: list[float] = []; mode_l: list[int] = []  # 0=quad, 1=tip/dump, 2=float_srv, 3=curved
+    ge_l: list[float] = []; crv_l: list[float] = []; fchg_l: list[float] = []
     d_gid: list[int] = []; d_sx: list[float] = []; d_sz: list[float] = []
     r_iter = rallies.items() if isinstance(rallies, dict) else enumerate(rallies)
     for ri, r in r_iter:
@@ -631,20 +679,27 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
                 continue
             def_side = -int(c["side"])
             ti = len(ci_l); d0 = len(d_gid)
-            for s_idx, sx, _sy, sz, flags, _stam in sn[9]:
+            for pl in sn[9]:
+                s_idx, sx, _sy, sz, flags, _stam = pl[:6]
                 info = smap.get(s_idx)
                 if info and info[1] == def_side and not (flags & SNAP_FLAG_AIR):
                     d_gid.append(ti); d_sx.append(float(sx)); d_sz.append(float(sz))
             if len(d_gid) == d0:
                 continue
+            spin = float(sn[8] or 0.0)
+            use_c = spin if (ck in ("attack", "serve") and isfinite(spin) and abs(spin) > 1e-4) else 0.0
+            ge = GRAVITY; fchg = 1.0
             if ck in ("tip", "dump"):
                 md = 1
-            elif ck == "serve" and bool(c.get("is_float")) and not (py < UNDERHAND_SERVE_MAX_PY and math.sqrt(vx * vx + vy * vy + vz * vz) < UNDERHAND_SERVE_MAX_SPD):
-                md = 2
+            elif ck == "serve" and bool(c.get("is_float")):
+                md = 2; fchg = 0.0 if c.get("tier") is None else 1.0
             else:
-                md = 0
+                if ck == "serve":
+                    ge = GRAVITY * estimate_serve_dive_g(py, vy, c.get("power"))
+                md = 3 if use_c != 0.0 else 0
             ci_l.append(base + j); px_l.append(px); py_l.append(py); pz_l.append(pz)
-            vx_l.append(vx); vy_l.append(vy); vz_l.append(vz); hw_l.append(hw); hl_l.append(hl); mode_l.append(md)
+            vx_l.append(vx); vy_l.append(vy); vz_l.append(vz); hw_l.append(hw); hl_l.append(hl)
+            mode_l.append(md); ge_l.append(ge); crv_l.append(use_c); fchg_l.append(fchg)
     n_th = len(ci_l)
     if n_th == 0:
         return feats, mask
@@ -652,45 +707,73 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
     px_a = np.asarray(px_l, dtype=np.float64); py_a = np.asarray(py_l, dtype=np.float64); pz_a = np.asarray(pz_l, dtype=np.float64)
     vx_a = np.asarray(vx_l, dtype=np.float64); vy_a = np.asarray(vy_l, dtype=np.float64); vz_a = np.asarray(vz_l, dtype=np.float64)
     hw_a = np.asarray(hw_l, dtype=np.float64); hl_a = np.asarray(hl_l, dtype=np.float64); md_a = np.asarray(mode_l, dtype=np.int8)
+    ge_a = np.asarray(ge_l, dtype=np.float64); crv_a = np.asarray(crv_l, dtype=np.float64); fchg_a = np.asarray(fchg_l, dtype=np.float64)
     lx_a = np.full(n_th, np.nan, dtype=np.float64); lz_a = np.full(n_th, np.nan, dtype=np.float64); tf_a = np.full(n_th, np.nan, dtype=np.float64)
+    dt = PHYSICS_DT
     m0 = md_a == 0
     if np.any(m0):
-        a = 0.5 * GRAVITY
-        disc = vy_a[m0] * vy_a[m0] - 4.0 * a * (py_a[m0] - BALL_FLOOR_Y)
+        idx0 = np.flatnonzero(m0)
+        ge0 = ge_a[idx0]
+        vye = vy_a[idx0] + 0.5 * ge0 * dt
+        a0 = 0.5 * ge0
+        disc = vye * vye - 4.0 * a0 * (py_a[idx0] - BALL_FLOOR_Y)
         ok = disc >= 0.0
-        idx0 = np.flatnonzero(m0)[ok]
-        t0 = (-vy_a[idx0] - np.sqrt(disc[ok])) / (2.0 * a)
+        idx0 = idx0[ok]
+        t0 = (-vye[ok] - np.sqrt(disc[ok])) / (2.0 * a0[ok])
         good = (t0 > 0.0) & np.isfinite(t0)
         idx0 = idx0[good]; t0 = t0[good]
         lx_a[idx0] = px_a[idx0] + vx_a[idx0] * t0; lz_a[idx0] = pz_a[idx0] + vz_a[idx0] * t0; tf_a[idx0] = t0
-    for md_v in (1, 2):
+    decay_c = math.exp(-dt / CURVE_DECAY_TIME)
+    brake_keep = max(1.0 - FLOAT_BRAKE_RATE * dt, 0.0)
+    fl_lo = FLOAT_DROP_H - FLOAT_DROP_BLEND; fl_span = 2.0 * FLOAT_DROP_BLEND
+    for md_v in (1, 2, 3):
         idx_e = np.flatnonzero(md_a == md_v)
         if not idx_e.size:
             continue
         x = px_a[idx_e].copy(); y = py_a[idx_e].copy(); z = pz_a[idx_e].copy()
         cvx = vx_a[idx_e].copy(); cvy = vy_a[idx_e].copy(); cvz = vz_a[idx_e].copy()
-        t_neg = np.zeros(idx_e.size, dtype=np.float64) if md_v == 1 else None
+        c_e = crv_a[idx_e].copy() if md_v == 3 else None
+        ge_e = ge_a[idx_e].copy() if md_v == 3 else None
+        ch_e = fchg_a[idx_e].copy() if md_v == 2 else None
         alive = np.ones(idx_e.size, dtype=bool)
-        dt = 0.005
-        for step in range(1, 801):
+        for step in range(1, 601):
             if idx_e.size == 0:
                 break
             if md_v == 1:
-                neg = cvy < 0.0
-                if np.any(neg):
-                    t_neg[neg] += dt
-                    ay = np.where(neg, np.maximum(TIP_GRAVITY_CAP, GRAVITY - TIP_GRAVITY_RAMP * t_neg), GRAVITY)
+                u = np.clip(-cvy / TIP_DROP_BLEND, 0.0, 1.0)
+                gm = np.where(cvy < 0.0, 1.0 + (TIP_DROP_GRAVITY - 1.0) * (u * u * (3.0 - 2.0 * u)), 1.0)
+                cvy += (GRAVITY * gm) * dt
+            elif md_v == 2:
+                neg_c = (ch_e < 1.0) & (cvy < 0.0)
+                if np.any(neg_c):
+                    u = np.clip((y[neg_c] - fl_lo) / fl_span, 0.0, 1.0)
+                    hi = u * u * (3.0 - 2.0 * u)
+                    g_low = FLOAT_DROP_G + (FLOAT_HANG_G - FLOAT_DROP_G) * hi
+                    gm = np.ones_like(cvy)
+                    gm[neg_c] = 1.0 + (g_low - 1.0) * (1.0 - ch_e[neg_c])
+                    cvy += (GRAVITY * gm) * dt
                 else:
-                    ay = GRAVITY
-                cvy += ay * dt
+                    cvy += GRAVITY * dt
+                s = np.hypot(cvx, cvz)
+                fast = s > FLOAT_BRAKE_FROM
+                if np.any(fast):
+                    k = (FLOAT_BRAKE_FROM + (s[fast] - FLOAT_BRAKE_FROM) * brake_keep) / s[fast]
+                    cvx[fast] *= k; cvz[fast] *= k
             else:
-                vh = np.hypot(cvx, cvz)
-                cvx -= FLOAT_DRAG_C * vh * cvx * dt; cvz -= FLOAT_DRAG_C * vh * cvz * dt; cvy += GRAVITY * dt
+                cvy += ge_e * dt
+                sp = np.hypot(cvx, cvz)
+                mov = sp > 1.0
+                if np.any(mov):
+                    fac = c_e[mov] * (1.0 / CURVE_REF_SPEED) * dt
+                    ovx = cvx[mov]; ovz = cvz[mov]
+                    cvx[mov] = ovx + ovz * fac; cvz[mov] = ovz - ovx * fac
+                c_e *= decay_c
             x += cvx * dt; y += cvy * dt; z += cvz * dt
-            hit = alive & (y <= BALL_FLOOR_Y)
+            hit = alive & (y <= BALL_FLOOR_Y) & (cvy < 0.0)
             if np.any(hit):
                 ht = idx_e[hit]
-                lx_a[ht] = x[hit]; lz_a[ht] = z[hit]; tf_a[ht] = step * dt
+                u = np.clip((BALL_FLOOR_Y - y[hit]) / (-cvy[hit]), 0.0, dt)
+                lx_a[ht] = x[hit] - cvx[hit] * u; lz_a[ht] = z[hit] - cvz[hit] * u; tf_a[ht] = step * dt - u
                 alive[hit] = False
                 n_al = int(alive.sum())
                 if n_al == 0:
@@ -698,8 +781,10 @@ def pack_threat_spatial_arrays(rallies: list[dict], r_starts: Any, n_c: int):
                 if n_al * 4 <= idx_e.size * 3 or (step & 31) == 0:
                     idx_e = idx_e[alive]; x = x[alive]; y = y[alive]; z = z[alive]
                     cvx = cvx[alive]; cvy = cvy[alive]; cvz = cvz[alive]
-                    if t_neg is not None:
-                        t_neg = t_neg[alive]
+                    if c_e is not None:
+                        c_e = c_e[alive]; ge_e = ge_e[alive]
+                    if ch_e is not None:
+                        ch_e = ch_e[alive]
                     alive = np.ones(n_al, dtype=bool)
     ok_th = np.isfinite(tf_a)
     if not np.any(ok_th):

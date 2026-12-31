@@ -483,8 +483,9 @@ test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hid
     writeF(fi, 0, fi * 0.5 + 0.5);
     writeF(fi, 2, 1.234); writeF(fi, 3, 3.456); writeF(fi, 4, -5.678);
     writeF(fi, 5, 2.0); writeF(fi, 6, -4.5); writeF(fi, 7, 11.2); writeF(fi, 9, fi === 1 ? 8.254 : 0.0);
-    // slot 0: airborne (py=1.2, f11=32 block_hit), stamina=42, dive_lock=b5(32), block_hit_ot=b15(32768)
+    // slot 0: airborne (py=1.2, f11=32 block_hit), aim=(-7.40, 13.20) on fi=1, stamina=42, dive_lock=b5(32), block_hit_ot=b15(32768)
     writeF(fi, 10, 0.5); writeF(fi, 11, 1.2); writeF(fi, 12, 2.5);
+    writeF(fi, 10 + 7, fi === 1 ? -7.404 : 1.25); writeF(fi, 10 + 8, fi === 1 ? 13.196 : -2.5);
     writeF(fi, 10 + 11, 32); writeF(fi, 10 + 24, (42 << 6) | 32 | 32768); writeF(fi, 10 + 25, 99.5);
     // slot 1: hidden off-court (py=-100)
     writeF(fi, 36 + 1, -100.0);
@@ -498,9 +499,9 @@ test("parseVbrFile extracts compact v10 snaps with derived flags/stamina and hid
   for (let i = 0; i < blocks.length; i++) tbl.writeUInt32LE(blocks[i].length, i * 4);
   const parsed = await api.parseVbrFile(makeMockFile("v10.vbr", Buffer.concat([hdr, tbl, ...blocks])));
   assert.equal(parsed.meta.blk_attr, 1);
-  assert.equal(parsed.meta.snap_ver, 4);
+  assert.equal(parsed.meta.snap_ver, 5);
   assert.equal(parsed.snaps.length, 2); // gust + fsquash deduped at t=1.5
-  assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 31, 42]]]);
+  assert.deepEqual(parsed.snaps[0], [1, "c", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 8.25, [[0, 0.5, 1.2, 2.5, 31, 42, -7.4, 13.2]]]);
   assert.deepEqual(parsed.snaps[1], [1.5, "f", 1.23, 3.46, -5.68, 2, -4.5, 11.2, 0, [[0, 0.5, 1.2, 2.5, 31, 42]]]);
 });
 

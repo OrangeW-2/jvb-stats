@@ -52,8 +52,8 @@ BURNOUT_CF_STAM = 63
 STAGE1_LAM_ID = 8.0
 STAGE2_LAM_TM = 15.0
 MIN_GROUP_TRAIN = 25
-TRAJ_DT = 0.015
-TRAJ_MAX_STEPS = 240
+TRAJ_DT = 1.0 / 60.0
+TRAJ_MAX_STEPS = 220
 _SNAP_MATCH_MAX_DT = 0.08
 
 
@@ -275,9 +275,11 @@ def extract_all_threats_batch(
 ) -> dict[str, Any] | None:
     """Vectorized batch Tier A v2 biomechanical feature extraction across all snapped threats."""
     from vbr_spatial import (
-        BALL_FLOOR_Y, DEFAULT_COURT_HL, DEFAULT_COURT_HW, FLOAT_DRAG_C, GRAVITY,
-        SNAP_FLAG_AIR, SNAP_FLAG_BURNOUT, SNAP_FLAG_DIVE_LOCK, TIP_GRAVITY_CAP, TIP_GRAVITY_RAMP,
-        UNDERHAND_SERVE_MAX_PY, UNDERHAND_SERVE_MAX_SPD,
+        BALL_FLOOR_Y, CURVE_DECAY_TIME, CURVE_REF_SPEED, DEFAULT_COURT_HL, DEFAULT_COURT_HW,
+        FLOAT_BRAKE_FROM, FLOAT_BRAKE_RATE, FLOAT_DROP_BLEND, FLOAT_DROP_G, FLOAT_DROP_H,
+        FLOAT_HANG_G, GRAVITY, SERVE_DIVE_MAX, SERVE_POWER_FAST, SERVE_POWER_SLOW,
+        SERVE_TIME_FAST, SERVE_TIME_SLOW, SNAP_FLAG_AIR, SNAP_FLAG_BURNOUT, SNAP_FLAG_DIVE_LOCK,
+        TIP_DROP_BLEND, TIP_DROP_GRAVITY,
     )
 
     cos_sh_thresh = math.cos(math.radians(SHADOW_HALF_ANGLE_DEG))
@@ -295,6 +297,7 @@ def extract_all_threats_batch(
     th_px: list[float] = []; th_py: list[float] = []; th_pz: list[float] = []
     th_vx: list[float] = []; th_vy: list[float] = []; th_vz: list[float] = []
     th_kind: list[int] = []; th_flt: list[bool] = []; th_pow: list[float] = []
+    th_fchg: list[float] = []; th_curve: list[float] = []
     th_hs: list[float] = []; th_treact: list[float] = []; th_spin_flag: list[float] = []
     th_def_side: list[int] = []; th_zsgn: list[float] = []; th_hw: list[float] = []; th_hl: list[float] = []
     th_nblk: list[float] = []; th_def_counts: list[int] = []
@@ -349,7 +352,8 @@ def extract_all_threats_batch(
                 def_side = -int(c["side"])
                 players_sn = sn[9]
                 net_blks: list[tuple[float, float]] = []
-                for s_idx, sx, sy, sz, fl, _stam in players_sn:
+                for pl in players_sn:
+                    s_idx, sx, sy, sz, fl, _stam = pl[:6]
                     si = smap.get(s_idx)
                     if si and si[1] == def_side and (fl & SNAP_FLAG_AIR) and float(sy) > AIR_PROXY_MIN_Y and abs(float(sz)) < NET_BLK_Z_MAX:
                         net_blks.append((float(sx), float(sz)))
@@ -357,7 +361,8 @@ def extract_all_threats_batch(
                 d_start = len(def_gid)
                 t_idx = -1
                 is_att = kcode == 1
-                for s_idx, sx, sy, sz, fl, stam in players_sn:
+                for pl in players_sn:
+                    s_idx, sx, sy, sz, fl, stam = pl[:6]
                     si = smap.get(s_idx)
                     if not si or si[1] != def_side:
                         continue
@@ -407,6 +412,8 @@ def extract_all_threats_batch(
                 th_px.append(px); th_py.append(py); th_pz.append(pz)
                 th_vx.append(vx); th_vy.append(vy); th_vz.append(vz)
                 th_kind.append(kcode); th_flt.append(is_flt); th_pow.append(power)
+                th_fchg.append(0.0 if c.get("tier") is None else 1.0)
+                th_curve.append(spin if (kcode <= 1 and isfinite(spin) and abs(spin) > 1e-4) else 0.0)
                 th_hs.append(t_hs); th_treact.append(t_react)
                 th_spin_flag.append(1.0 if abs(spin) >= 1.0 else 0.0)
                 th_def_side.append(def_side); th_zsgn.append(z_pos_sgn)
@@ -433,12 +440,14 @@ def extract_all_threats_batch(
     spd = np.sqrt(vx * vx + vy * vy + vz * vz); vh = np.hypot(vx, vz); flat = vy / np.maximum(vh, 1e-4)
 
     is_srv = kcode == 0; is_tip_dump = kcode >= 2
-    true_float = is_flt & ~((py < UNDERHAND_SERVE_MAX_PY) & (spd < UNDERHAND_SERVE_MAX_SPD))
-    is_srv_float = is_srv & true_float
-    z_g = 0.55 * vy - 0.14 * (spd - 27.0) + 1.8 * (power - 1.15) + 0.35 * (py - 4.5)
-    frac_g = 1.0 / (1.0 + np.exp(-np.clip(z_g, -12.0, 12.0)))
-    g_srv = np.where((power < 0.85) | (py < 2.6), -11.0, -11.0 * (1.0 + 1.60 * frac_g))
-    g_base = np.where(is_srv & (~true_float), g_srv, GRAVITY)
+    is_srv_float = is_srv & is_flt
+    fchg = np.asarray(th_fchg, dtype=np.float64)
+    curve_arr = np.asarray(th_curve, dtype=np.float64)
+    k_srv = np.clip((power - SERVE_POWER_SLOW) / (SERVE_POWER_FAST - SERVE_POWER_SLOW), 0.0, 1.0)
+    t_srv = SERVE_TIME_SLOW + (SERVE_TIME_FAST - SERVE_TIME_SLOW) * k_srv
+    dg_srv = np.clip((vy * t_srv + py) / (0.5 * (-GRAVITY) * t_srv * t_srv), 1.0, SERVE_DIVE_MAX)
+    g_srv = np.where(power > 0.0, GRAVITY * dg_srv, GRAVITY)
+    g_base = np.where(is_srv & (~is_flt), g_srv, GRAVITY)
 
     gid = np.asarray(def_gid, dtype=np.int32)
     sx = np.asarray(def_sx, dtype=np.float64); sz = np.asarray(def_sz, dtype=np.float64)
@@ -457,7 +466,11 @@ def extract_all_threats_batch(
     dt = TRAJ_DT
     x = px.copy(); y = py.copy(); z = pz.copy()
     cvx = vx.copy(); cvy = vy.copy(); cvz = vz.copy()
-    t_neg = np.zeros(n_th, dtype=np.float64)
+    crv = curve_arr.copy()
+    decay_c = math.exp(-dt / CURVE_DECAY_TIME)
+    brake_keep = max(1.0 - FLOAT_BRAKE_RATE * dt, 0.0)
+    fl_lo = FLOAT_DROP_H - FLOAT_DROP_BLEND
+    fl_span = 2.0 * FLOAT_DROP_BLEND
     side_sgn = z_pos_sgn * def_side
     lxa = np.empty(n_th, dtype=np.float64); lza = np.empty(n_th, dtype=np.float64)
     t_la = np.full(n_th, TRAJ_MAX_STEPS * dt, dtype=np.float64)
@@ -486,15 +499,35 @@ def extract_all_threats_batch(
         if np.any(ak):
             neg_vy = ak & (cvy < 0.0)
             if np.any(neg_vy):
-                t_neg[neg_vy] += dt
-                ay[neg_vy] = np.maximum(TIP_GRAVITY_CAP, GRAVITY - TIP_GRAVITY_RAMP * t_neg[neg_vy])
+                u = np.clip(-cvy[neg_vy] / TIP_DROP_BLEND, 0.0, 1.0)
+                ay[neg_vy] = GRAVITY * (1.0 + (TIP_DROP_GRAVITY - 1.0) * (u * u * (3.0 - 2.0 * u)))
             ay[ak & (~neg_vy)] = GRAVITY
         if np.any(af):
-            vh_f = np.hypot(cvx[af], cvz[af])
-            cvx[af] -= FLOAT_DRAG_C * vh_f * cvx[af] * dt
-            cvz[af] -= FLOAT_DRAG_C * vh_f * cvz[af] * dt
+            ch_af = fchg[act_th]
+            neg_f = af & (ch_af < 1.0) & (cvy < 0.0)
             ay[af] = GRAVITY
+            if np.any(neg_f):
+                u = np.clip((y[neg_f] - fl_lo) / fl_span, 0.0, 1.0)
+                hi = u * u * (3.0 - 2.0 * u)
+                g_low = FLOAT_DROP_G + (FLOAT_HANG_G - FLOAT_DROP_G) * hi
+                ay[neg_f] = GRAVITY * (1.0 + (g_low - 1.0) * (1.0 - ch_af[neg_f]))
+            s_af = np.hypot(cvx[af], cvz[af])
+            fast_f = s_af > FLOAT_BRAKE_FROM
+            if np.any(fast_f):
+                af_idx = np.flatnonzero(af)[fast_f]
+                k_f = (FLOAT_BRAKE_FROM + (s_af[fast_f] - FLOAT_BRAKE_FROM) * brake_keep) / s_af[fast_f]
+                cvx[af_idx] *= k_f; cvz[af_idx] *= k_f
         cvy += ay * dt
+        ac = np.abs(crv) > 1e-4
+        if np.any(ac):
+            sp_c = np.hypot(cvx[ac], cvz[ac])
+            mov_c = sp_c > 1.0
+            if np.any(mov_c):
+                c_idx = np.flatnonzero(ac)[mov_c]
+                fac = crv[c_idx] * (1.0 / CURVE_REF_SPEED) * dt
+                ovx = cvx[c_idx]; ovz = cvz[c_idx]
+                cvx[c_idx] = ovx + ovz * fac; cvz[c_idx] = ovz - ovx * fac
+            crv[ac] *= decay_c
         x += cvx * dt; y += cvy * dt; z += cvz * dt
 
         in_win = alive & ((z * side_sgn[act_th]) > 0.0) & (y >= 0.25) & (y <= 2.25)
@@ -543,7 +576,7 @@ def extract_all_threats_batch(
                 act_th = act_th[alive]
                 x = x[alive]; y = y[alive]; z = z[alive]
                 cvx = cvx[alive]; cvy = cvy[alive]; cvz = cvz[alive]
-                t_neg = t_neg[alive]
+                crv = crv[alive]
                 d_new = new_pos[d_to_act]
                 d_keep = d_new >= 0
                 act_def = act_def[d_keep]; d_to_act = d_new[d_keep]

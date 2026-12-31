@@ -462,18 +462,15 @@ OWN_BURST_WINDOW_S = 0.005
 FRAME_VER_SUPPORTED = 10
 FRAME_HEADER_FLOATS = 10
 FRAME_PLAYER_FLOATS = 26
-# Calibrated v10 frame layout (uploads remain restricted to contact coords only;
-# these constants document the local-replay binary schema without altering payloads).
+# Exact v10 frame layout verified from decompiled replay_recorder.gd / player.gd:
 # Header H[0:10]: 0=t_s, 1=0 (unused), 2..4=ball_pos(x,y,z), 5..7=ball_vel(vx,vy,vz),
-#   8=ball_state(+1 held/dead, 0 live, -1 bigspike trail), 9=fx_spin([-12,12], H[8]==0).
+#   8=ball_state(+1 frozen, 0 live, -1 float_serve, -2/-3 stop_set), 9=ball.curve (lateral accel).
 # Player P[0:26]: 0..2=pos(x,y,z; y=-100 hidden), 3..5=vel(vx,vy,vz),
-#   6=yaw_rad(atan2(dx,dz), Godot Y-up), 7..8=aim_or_target_xz (unverified),
-#   9..10=move_input_xz(|v|<=1), 11=state_flags_bitmask, 12=jump_charge(0..0.80),
-#   13=low_set_squash_t(-0.02..1.0), 14=slide_or_dist_acc (unverified),
-#   15=dive_t(-0.02..0.50), 16=speed_scale(0..1), 17=charge_hold_t(0..0.75, up),
-#   18=swing_act_t(-0.033..1.0), 19=hit_recov_t(0..1.0, -5/s), 20=getup_burnout_t(0..0.75),
-#   21=contact_stun_t(0..1.20; ~0.92 block_hit), 22=post_touch_t(0..3.60; 2.4 normal/3.6 burnout),
-#   23=land_recov_t(0..0.35), 24=packed_flags_and_stamina, 25=2*(clip_idx+1)+phase([0,1]).
+#   6=visual.rotation.y(rad, Godot Y-up), 7..8=aim_point_xz (world cursor aim; 0.01m remote net quant),
+#   9..10=move_intent_xz(|v|<=1), 11=state_flags_bitmask, 12=hold_time,
+#   13=knock_time, 14=knock_roll, 15=dive_time, 16=shift_progress, 17=jump_charge,
+#   18=recover_left, 19=land_pulse, 20=getup_time, 21=receive_pose, 22=settle_time,
+#   23=land_time, 24=packed_flags_and_stamina, 25=2*(clip_idx+1)+anim_normalized([0,1]).
 # meta["clips"] order varies per replay (36..49 clips); decode P[25] against that file's list.
 V10_HDR_BALL_STATE = 8
 V10_HDR_FX_SPIN = 9

@@ -356,16 +356,47 @@ def test_vbr_coord_allowlist_preserves_vec3_and_drops_non_coords() -> None:
 
     snaps = sanitize.sanitize_snaps([[1.2345, "c", 1.111, 2.222, 3.333, 0, None, -5.5, 8.254, [[0, 0.512, 1.2, 2.5, 31, 63]]]])
     assert snaps == [[1.234, "c", 1.11, 2.22, 3.33, 0.0, None, -5.5, 8.25, [[0, 0.51, 1.2, 2.5, 31, 63]]]]
+    snaps_v5 = sanitize.sanitize_snaps([[1.2345, "c", 1.111, 2.222, 3.333, 0, None, -5.5, 8.254, [[0, 0.512, 1.2, 2.5, 31, 63, -7.404, 13.196]]]])
+    assert snaps_v5 == [[1.234, "c", 1.11, 2.22, 3.33, 0.0, None, -5.5, 8.25, [[0, 0.51, 1.2, 2.5, 31, 63, -7.4, 13.2]]]]
     for bad in (
         [[1.0, "x", 0, 0, 0, 0, 0, 0, 0, []]],
         [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 32, 0]]]],
         [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 0, 64]]]],
+        [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 0, 60, 1.0]]]],
+        [[1.0, "c", 0, 0, 0, 0, 0, 0, 0, [[0, 0, 0, 0, 0, 60, float("nan"), 1.0]]]],
         [[1.0, "c", float("nan"), 0, 0, 0, 0, 0, 0, []]],
     ):
         with pytest.raises(ValueError):
             sanitize.sanitize_snaps(bad)
     assert sanitize.vbr_richness_tuple([{"k": "burst", "d": {"p": [1, 2, 3]}}], {"blk_attr": 1}, snaps) == (1, 1, 1, 1)
     assert sanitize.vbr_richness_tuple([{"k": "burst", "d": {"p": [1, 2, 3]}}], {"blk_attr": 1, "snap_ver": 3}, snaps) == (1, 1, 3, 1)
+    assert sanitize.vbr_richness_tuple([{"k": "burst", "d": {"p": [1, 2, 3]}}], {"blk_attr": 1}, snaps_v5) == (1, 1, 5, 1)
+
+    # Verify decomp 60 Hz semi-implicit Euler parity + jump-dust floor_p guard
+    import vbr_spatial
+    lx, lz, tf = vbr_spatial.predict_landing_xz(0.0, 4.0, -1.0, 6.0, -4.0, 20.0, kind="attack")
+    y_sim, vy_sim, x_sim, z_sim = 4.0, -4.0, 0.0, -1.0
+    dt = 1.0 / 60.0
+    for step in range(1, 200):
+        vy_sim -= 11.0 * dt; x_sim += 6.0 * dt; y_sim += vy_sim * dt; z_sim += 20.0 * dt
+        if y_sim <= 0.26:
+            u = max(0.0, min(dt, (0.26 - y_sim) / (-vy_sim)))
+            assert abs(lx - (x_sim - 6.0 * u)) < 0.005 and abs(lz - (z_sim - 20.0 * u)) < 0.015
+            break
+    # Jump dust (y=0.0) after ball gust (y=0.06) must NOT overwrite cur_floor
+    rr = vbr_spatial.compact_replay_rallies(
+        {"online": True, "team_size": 4, "half_w": 7.0, "half_l": 12.8},
+        [{"name": "A", "side": 1}],
+        [
+            {"t": 1.0, "k": "combo", "d": {"s": 0, "n": 1, "f": False}},
+            {"t": 1.4, "k": "gust", "d": {"p": [3.5, 0.06, 8.2]}},
+            {"t": 1.45, "k": "gust", "d": {"p": [1.0, 0.0, -2.0]}},
+            {"t": 1.6, "k": "point", "d": {"set": 1, "w": 1}},
+        ],
+        None,
+        1,
+    )
+    assert rr["rs"][0][2] == [3.5, 0.06, 8.2]
 
 
 # ---------------------------------------------------------------------------

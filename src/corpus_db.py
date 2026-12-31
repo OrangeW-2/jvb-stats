@@ -498,7 +498,7 @@ def _stage_vbr_item(
     new_rich = (
         len(cleaned["events"]),
         coord_count,
-        int(bool(cleaned.get("snaps"))),
+        sanitize.vbr_spatial_tier(cleaned["meta"], cleaned.get("snaps")),
         int(cleaned["meta"].get("blk_attr") or 0),
     )
     prev = staged.get(rkey)

@@ -108,7 +108,7 @@ def _snap_opt_float(val: Any, *, field: str) -> float | None:
 
 
 def sanitize_snaps(raw: Any) -> list[list[Any]]:
-    """Validate compact key-moment snapshots [t, kind, bx..bvz, spin, [[slot,x,y,z,flags,stam],...]]."""
+    """Validate compact key-moment snapshots [t, kind, bx..bvz, spin, [[slot,x,y,z,flags,stam(,ax,az)],...]]."""
     if not isinstance(raw, list):
         raise ValueError(f"Expected list for vbr.snaps, got {type(raw).__name__}")
     if len(raw) > VBR_SNAP_MAX_COUNT:
@@ -157,9 +157,9 @@ def sanitize_snaps(raw: Any) -> list[list[Any]]:
         append_pl = pls.append
         for pj, pl in enumerate(raw_pls):
             pt = type(pl)
-            if (pt is not list and pt is not tuple and not isinstance(pl, (list, tuple))) or len(pl) != 6:
-                raise ValueError(f"Invalid snap player at [{idx}][{pj}]: expected 6-element tuple")
-            slot, rpx, rpy, rpz, flags, stam = pl
+            if (pt is not list and pt is not tuple and not isinstance(pl, (list, tuple))) or len(pl) not in (6, 8):
+                raise ValueError(f"Invalid snap player at [{idx}][{pj}]: expected 6- or 8-element tuple")
+            slot, rpx, rpy, rpz, flags, stam = pl[:6]
             if type(slot) is not int:
                 slot = strict_int(slot, field=f"snaps[{idx}].p[{pj}].slot")
             if type(flags) is not int:
@@ -174,7 +174,14 @@ def sanitize_snaps(raw: Any) -> list[list[Any]]:
             py = _round(rpy, 2) if (ty is float and isfinite(rpy)) else (float(rpy) if ty is int else _round(strict_float(rpy, field=f"snaps[{idx}].p[{pj}].y"), 2))
             tz = type(rpz)
             pz = _round(rpz, 2) if (tz is float and isfinite(rpz)) else (float(rpz) if tz is int else _round(strict_float(rpz, field=f"snaps[{idx}].p[{pj}].z"), 2))
-            append_pl([slot, px, py, pz, flags, stam])
+            if len(pl) == 8:
+                rax, raz = pl[6], pl[7]
+                tax = type(rax); taz = type(raz)
+                ax = _round(rax, 2) if (tax is float and isfinite(rax)) else (float(rax) if tax is int else _round(strict_float(rax, field=f"snaps[{idx}].p[{pj}].ax"), 2))
+                az = _round(raz, 2) if (taz is float and isfinite(raz)) else (float(raz) if taz is int else _round(strict_float(raz, field=f"snaps[{idx}].p[{pj}].az"), 2))
+                append_pl([slot, px, py, pz, flags, stam, ax, az])
+            else:
+                append_pl([slot, px, py, pz, flags, stam])
         append_out([t_val, kind, *ball, pls])
     return out
 
@@ -198,15 +205,30 @@ def vbr_event_coord_count(events: list[Any]) -> int:
     return n
 
 
+def vbr_spatial_tier(meta: dict[str, Any] | None, snaps: list[Any] | None = None) -> int:
+    """Return integer spatial snap richness tier (0=none, 1=basic, 2=setter, 3=burnout, 4=whiff/drop, 5=aim)."""
+    if not snaps:
+        return 0
+    snap_ver = int(meta.get("snap_ver") or 0) if isinstance(meta, dict) else 0
+    if snap_ver >= 5 or any(
+        len(x) > 9 and x[1] in ("c", "b") and any(len(pl) >= 8 for pl in x[9]) for x in snaps
+    ):
+        return 5
+    if snap_ver >= 4:
+        return 4
+    if snap_ver >= 3:
+        return 3
+    if snap_ver >= 2 or any(len(x) > 1 and x[1] == "s" for x in snaps):
+        return 2
+    return 1
+
+
 def vbr_richness_tuple(
     events: list[Any], meta: dict[str, Any] | None, snaps: list[Any] | None = None
 ) -> tuple[int, int, int, int]:
     """Return replay richness tuple (ev_count, coord_count, has_spatial, has_blk_attr)."""
     has_blk = int(meta.get("blk_attr") or 0) if isinstance(meta, dict) else 0
-    snap_ver = int(meta.get("snap_ver") or 0) if isinstance(meta, dict) else 0
-    has_s = snap_ver >= 2 or (bool(snaps) and any(len(x) > 1 and x[1] == "s" for x in snaps))
-    has_sp = (4 if snap_ver >= 4 else (3 if snap_ver >= 3 else (2 if has_s else 1))) if snaps else 0
-    return (len(events), vbr_event_coord_count(events), has_sp, has_blk)
+    return (len(events), vbr_event_coord_count(events), vbr_spatial_tier(meta, snaps), has_blk)
 
 OFFICIAL_RANK_TIERS: tuple[str, ...] = (
     "novice", "rookie", "amateur", "semi-pro", "pro", "all-star",

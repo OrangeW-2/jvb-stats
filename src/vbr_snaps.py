@@ -22,7 +22,9 @@ CLAMP_DUR_TOL_S = 0.05
 FLOOR_DEDUP_S = 0.04
 OWN_BURST_WIN_S = 0.005
 SNAP_VER_SETTER = 2
-SNAP_VER_CURRENT = 4
+SNAP_VER_AIM = 5
+SNAP_VER_CURRENT = 5
+POST_SNAP_TOL_S = 0.002
 
 _HDR_FLOATS = 10
 _PLY_FLOATS = 26
@@ -165,6 +167,7 @@ def _encode_frame_snap(fr: tuple[float, ...], t_ev: float, kind: str, n_slots: i
     else:
         spin = fr[_HDR_SPIN] if len(fr) > _HDR_SPIN and math.isfinite(fr[_HDR_SPIN]) else 0.0
         b_vals = [_r2(bx), _r2(by), _r2(bz), _r2(fr[5]), _r2(fr[6]), _r2(fr[7]), _r2(spin)]
+    keep_aim = kind in ("c", "b")
     players: list[list[Any]] = []
     for s in range(n_slots):
         off = _HDR_FLOATS + _PLY_FLOATS * s
@@ -185,7 +188,12 @@ def _encode_frame_snap(fr: tuple[float, ...], t_ev: float, kind: str, n_slots: i
         if f24 & _F24_DIVE_BURNOUT:
             flags |= SNAP_FLAG_BURNOUT
         stam = (f24 >> _F24_STAMINA_SHIFT) & _F24_STAMINA_MASK
-        players.append([s, _r2(px), _r2(py), _r2(pz), flags, stam])
+        row: list[Any] = [s, _r2(px), _r2(py), _r2(pz), flags, stam]
+        if keep_aim:
+            ax, az = fr[off + 7], fr[off + 8]
+            if math.isfinite(ax) and math.isfinite(az):
+                row.extend((_r2(ax), _r2(az)))
+        players.append(row)
     return [_r3(t_ev), kind, *b_vals, players]
 
 
@@ -406,17 +414,26 @@ def extract_snaps_from_frames(
         if duration > CLAMP_DUR_MIN_S and abs(t_ev - duration) < CLAMP_DUR_TOL_S:
             continue
         est = _est_frame_idx(read_frame, n_frames, t0, fps, t_ev)
+        want_post = kind in ("c", "b")
         best_fi = est
-        best_dt = abs(read_frame(est)[0] - t_ev)
-        for fi in (est - 2, est - 1, est + 1, est + 2):
+        best_dt = float("inf")
+        post_fi = -1
+        post_dt = float("inf")
+        for fi in (est - 2, est - 1, est, est + 1, est + 2):
             if 0 <= fi < n_frames:
-                d = abs(read_frame(fi)[0] - t_ev)
-                if d < best_dt:
-                    best_dt = d
+                d = read_frame(fi)[0] - t_ev
+                ad = abs(d)
+                if ad < best_dt:
+                    best_dt = ad
                     best_fi = fi
-        if best_dt > MAX_SNAP_DT_S:
+                if want_post and d >= -POST_SNAP_TOL_S and ad < post_dt:
+                    post_dt = ad
+                    post_fi = fi
+        pick_fi = post_fi if (post_fi >= 0 and post_dt <= MAX_SNAP_DT_S) else best_fi
+        pick_dt = post_dt if (post_fi >= 0 and post_dt <= MAX_SNAP_DT_S) else best_dt
+        if pick_dt > MAX_SNAP_DT_S:
             continue
-        snaps.append(_encode_frame_snap(read_frame(best_fi), t_ev, kind, n_slots))
+        snaps.append(_encode_frame_snap(read_frame(pick_fi), t_ev, kind, n_slots))
     for t_set, s_slot, t_pt, touch_no in set_targets:
         if len(snaps) >= 5000:
             break

@@ -1,5 +1,10 @@
 # What's New
 
+## 2026-12-31 — True-to-Game Ball Physics & Aim-Snap Tracking
+
+- **Ball landing physics now match the real game:** Match Recaps now track how spikes, float serves, topspin jump serves, tips, dumps, and curved shots actually fly and drop in Just Volleyball, instead of using rough curve guesses. Libero and defender reach grades on Match Recaps are now much sharper on hard floaters, curving cross spikes, fast jump serves, and short tips, and player jump dust on the floor can no longer overwrite where the ball actually landed.
+- **Better contact snapshots on new replay uploads:** Replays uploaded through the browser now grab the frame right after contact so side-spin on spikes and serves is recorded reliably, and save each player's aim spot on hits and serves to help catch cursor-snap macros across community games (without uploading full match video or player animations).
+
 ## 2026-12-30 — Fairer Setter 2nd-Touch Scoring, Hexagon & Whiffs
 
 - **Fairer Setter rankings on 2nd-touch tips and attacks:** Dumping or tipping on the second touch drops for easy points much more often against weaker backcourts, CPUs, or open 4v4 corners than against tough defenses or crowded 5v5 courts. **Setter Eff** (`S-Eff`, overall setting rating), `2T EPA` (2nd-touch scoring), `S-VPM` (setting impact per 100 rallies), and **Match Recap** setting scores now weigh how strong the opposing defense is on second-touch attacks, tips, and dumps, while leaving regular sets untouched. Setters who score on two against tough defenses move up, while piling up easy corner tips in softer lobbies no longer mega-boosts a setter's rating.

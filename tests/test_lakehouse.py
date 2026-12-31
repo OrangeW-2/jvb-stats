@@ -663,6 +663,17 @@ def test_vbr_spatial_richness_meta_snaps_and_migration(tmp_path: pathlib.Path) -
         assert row[0] == 1 and row[1] == 1 and json.loads(row[2])[0][1] == "c"
         # Cache invalidation sees richness tuple
         assert corpus_db._cc.vbr_max_rich_by_seed(conn)[9001] == (1, 1, 1, 0)
+        # snap_ver=5 (contact aim) cleanly upgrades snap_ver<=4 without re-upgrading on repeat
+        sp_v5_item = {
+            **v12_item,
+            "meta": {**v12_item["meta"], "snap_ver": 5},
+            "snaps": [[1.0, "c", 1.0, 2.0, 3.0, 0.0, 9.0, -5.0, 0.0, [[0, 1.0, 0.0, 4.0, 1, 60, -7.4, 13.2]]]],
+        }
+        r3b = corpus_db.ingest_bundle(conn, _write_vbr_zip("z3b.zip", [sp_v5_item]))
+        assert r3b["vbr_updated"] == 1
+        assert conn.execute("SELECT has_spatial FROM vbr_replays").fetchone()[0] == 5
+        r3c = corpus_db.ingest_bundle(conn, _write_vbr_zip("z3c.zip", [sp_v5_item]))
+        assert r3c["vbr_updated"] == 0
         # Re-ingesting poorer v1.1 does NOT downgrade
         r4 = corpus_db.ingest_bundle(conn, _write_vbr_zip("z4.zip", [v11_item]))
         assert r4["vbr_updated"] == 0

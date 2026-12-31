@@ -91,6 +91,7 @@ const __jvbVbrFrames = (() => {
     function encodeFrameSnap(fdv, tEv, sk, nSlots) {
       const by0 = fdv.getFloat32(12, true);
       const bOk = by0 >= -50.0 && Number.isFinite(by0);
+      const keepAim = sk === "c" || sk === "b";
       const pls = [];
       for (let s = 0; s < nSlots && pls.length < 16; s++) {
         const bOff = (10 + 26 * s) * 4, py = fdv.getFloat32(bOff + 4, true);
@@ -99,7 +100,12 @@ const __jvbVbrFrames = (() => {
         const p20 = fdv.getFloat32(bOff + 80, true);
         const f24 = Math.trunc(fdv.getFloat32(bOff + 96, true));
         const flags = ((py > 0.05 || !(f11 & 4)) ? 1 : 0) | ((f11 & 32) ? 2 : 0) | (((f24 & 32) || p20 > 0.05) ? 4 : 0) | ((f24 & 32768) ? 8 : 0) | ((f24 & 32) ? 16 : 0);
-        pls.push([s, r2(fdv.getFloat32(bOff, true)), r2(py), r2(fdv.getFloat32(bOff + 8, true)), flags, (f24 >> 6) & 63]);
+        const row = [s, r2(fdv.getFloat32(bOff, true)), r2(py), r2(fdv.getFloat32(bOff + 8, true)), flags, (f24 >> 6) & 63];
+        if (keepAim) {
+          const ax = fdv.getFloat32(bOff + 28, true), az = fdv.getFloat32(bOff + 32, true);
+          if (Number.isFinite(ax) && Number.isFinite(az)) { row.push(r2(ax), r2(az)); }
+        }
+        pls.push(row);
       }
       const ball = bOk
         ? [r2(fdv.getFloat32(8, true)), r2(by0), r2(fdv.getFloat32(16, true)), r2(fdv.getFloat32(20, true)), r2(fdv.getFloat32(24, true)), r2(fdv.getFloat32(28, true)), r2(fdv.getFloat32(36, true))]
@@ -222,13 +228,18 @@ const __jvbVbrFrames = (() => {
           const [tEv, sk] = sReqs[i];
           if (isClampedT(tEv)) continue;
           const est = await estIdx(tEv); if (est < 0) break;
-          let bestFi = est, bestDt = Infinity;
-          for (let fi = Math.max(0, est - 1), hi = Math.min(nFrames - 1, est + 1); fi <= hi; fi++) {
+          const wantPost = sk === "c" || sk === "b";
+          let bestFi = est, bestDt = Infinity, postFi = -1, postDt = Infinity;
+          for (let fi = Math.max(0, est - 2), hi = Math.min(nFrames - 1, est + 2); fi <= hi; fi++) {
             const ndv = await readFrame(fi); if (!ndv) continue;
-            const dt = Math.abs(ndv.getFloat32(0, true) - tEv); if (dt < bestDt) { bestDt = dt; bestFi = fi; }
+            const d = ndv.getFloat32(0, true) - tEv, ad = Math.abs(d);
+            if (ad < bestDt) { bestDt = ad; bestFi = fi; }
+            if (wantPost && d >= -0.002 && ad < postDt) { postDt = ad; postFi = fi; }
           }
-          if (bestDt > MAX_SNAP_DT_S) continue;
-          const fdv = await readFrame(bestFi); if (!fdv) break;
+          const pickFi = (postFi >= 0 && postDt <= MAX_SNAP_DT_S) ? postFi : bestFi;
+          const pickDt = (postFi >= 0 && postDt <= MAX_SNAP_DT_S) ? postDt : bestDt;
+          if (pickDt > MAX_SNAP_DT_S) continue;
+          const fdv = await readFrame(pickFi); if (!fdv) break;
           snapsOut.push(encodeFrameSnap(fdv, tEv, sk, nSlots));
         }
         for (let ti = 0; ti < setTargets.length && snapsOut.length < 5000; ti++) {

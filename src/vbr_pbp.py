@@ -312,7 +312,13 @@ def _classify(
     has_shk = flags["has_shk"]
 
     if item_idx == 0:
-        power = _clamp((bs_val - 1.05) / 0.70, 0.0, 1.5) if (has_big and bs_val >= 1.7) else _clamp(bs_val, 0.0, 1.5)
+        db = flags["spike_db"]
+        if db is not None:
+            power = _clamp((db + 6.0) / 6.0, 0.0, 1.5)
+        elif has_big and bs_val >= 1.7:
+            power = _clamp((bs_val / 1.755 - 0.6) / 0.4, 0.0, 1.5)
+        else:
+            power = _clamp(bs_val, 0.0, 1.5)
         return "serve", _is_float_serve(flags), power
     if n_val == 0 and f_val:
         return "block", False, bs_val if bs_val > 0 else 0.8
@@ -954,7 +960,8 @@ def reconstruct_with_stats(
         for ev_r in raw:
             if ev_r["k"] == "gust" and isinstance(ev_r["d"].get("p"), (list, tuple)) and len(ev_r["d"]["p"]) == 3:
                 gp = ev_r["d"]["p"]
-                floor_p = [round(_num(gp[0]), 3), round(_num(gp[1]), 3), round(_num(gp[2]), 3)]
+                if _num(gp[1]) >= 0.04:
+                    floor_p = [round(_num(gp[0]), 3), round(_num(gp[1]), 3), round(_num(gp[2]), 3)]
             elif ev_r["k"] == "crack" and isinstance(ev_r["d"].get("p"), (list, tuple)) and len(ev_r["d"]["p"]) == 3:
                 cp = ev_r["d"]["p"]
                 crack_p = [round(_num(cp[0]), 3), round(_num(cp[1]), 3), round(_num(cp[2]), 3)]
