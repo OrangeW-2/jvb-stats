@@ -191,6 +191,31 @@
     return `<nav class="pc-pager" aria-label="Match pages">${btns}</nav>`;
   }
 
+  function pcNormInkColor(score, qualified) {
+    if (!qualified || score === null || !Number.isFinite(score)) return "var(--ink-muted)";
+    const r = Math.round(score);
+    if (r >= NORM_GOLD_MIN) return "var(--norm-gold)";
+    if (r >= NORM_POS_MIN) return "var(--pos)";
+    if (r >= NORM_MID_MIN) return "var(--ink)";
+    if (r >= NORM_WARN_MIN) return "var(--norm-warn)";
+    return "var(--neg)";
+  }
+
+  function pcRoleStripHtml(skills, partialPbp) {
+    if (!skills.length || partialPbp) return "";
+    const byK = new Map(skills.map(s => [s.key, s]));
+    const chips = ROLE_ORDER.map(k => {
+      const s = byK.get(k);
+      if (!s || s.norm === null || !Number.isFinite(s.norm)) return "";
+      const r = Math.round(s.norm);
+      const tip = s.qualified
+        ? `${s.label}: ${r} (#${s.rk} of ${s.poolN} · ${s.detail})`
+        : `${s.label}: ~${r}* (Small sample · ${s.detail})`;
+      return `<span class="pc-rchip${s.qualified ? "" : " is-small"}" title="${esc(tip)}"><span class="pc-rchip-k" style="color:${s.ink};">${esc(s.short)}</span><span class="pc-rchip-v" style="color:${pcNormInkColor(s.norm, s.qualified)};">${s.qualified ? r : `${r}*`}</span></span>`;
+    }).filter(Boolean).join("");
+    return chips ? `<div class="pc-role-strip">${chips}</div>` : "";
+  }
+
   function pcSkillBarsHtml(skills, partialPbp, pl, pbp, isPbpOnly = false) {
     if (!skills.length) return "";
     const showTrend = typeof t14RoleStripHtml === "function" && (isPbpOnly ? _pbpHistLoaded || !IS_SPLIT_DATA : (!IS_SPLIT_DATA || (pl && pl.timeline !== null)));
@@ -203,10 +228,12 @@
           ${trendHtml}
         </div>`;
       }
+      const pillHtml = normPillHtml(s.eff, SIMPLE_NORM[s.key], s.qualified, s.qualified ? "100 = qualified role average" : "Small sample — rating may swing widely");
       const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
-      return `<div class="s-skill-item" title="${esc(s.tip)}">
-        <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
-        <div class="s-bar-track"><div class="s-bar-fill" style="width:${s.pct}%;background:${s.color};"></div></div>
+      const fillStyle = s.qualified ? `width:${s.pct}%;background:${s.color};` : `width:${s.pct}%;background:var(--ink-muted);opacity:0.45;`;
+      return `<div class="s-skill-item${s.qualified ? "" : " is-dim"}" title="${esc(s.tip)}">
+        <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${pillHtml}<span>${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span></span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
+        <div class="s-bar-track"><div class="s-bar-fill" style="${fillStyle}"></div><div class="s-bar-avg" title="100 = average"></div></div>
         <div class="muted">${esc(s.detail)}</div>
         ${trendHtml}
       </div>`;
@@ -382,6 +409,7 @@
         </div>
         <aside class="panel pc-side">
           ${pcRadarSectionHtml("overview", null, pbp)}
+          ${pcRoleStripHtml(skills, false)}
           ${pcRoleCardsHtml(sp, st, lb, null, pbp, true)}
         </aside>
       </div>`;
@@ -560,6 +588,7 @@
         </div>
         <aside class="panel pc-side">
           ${pcRadarSectionHtml("overview", pl, pbp)}
+          ${pcRoleStripHtml(skills, partialPbp)}
           ${pcRoleCardsHtml(sp, st, lb, pl, pbp, false)}
         </aside>
       </div>`;

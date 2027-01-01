@@ -289,6 +289,10 @@
   // Simple-mode role normalization: 100 = qualified role average, 15 pts = 1 SD.
   const SIMPLE_NORM_AVG = 100;
   const SIMPLE_NORM_STEP = 15;
+  const NORM_GOLD_MIN = 130;
+  const NORM_POS_MIN = 115;
+  const NORM_MID_MIN = 95;
+  const NORM_WARN_MIN = 85;
 
   function fitNormStats(vals) {
     const clean = vals.filter(v => v !== null && v !== undefined && Number.isFinite(v));
@@ -321,6 +325,25 @@
     if (d === null) return "-";
     const r = Math.round(d);
     return (r > 0 ? "+" : "") + String(r);
+  }
+
+  function normBandClass(score, qualified = true) {
+    if (!qualified) return "norm-small";
+    const r = Math.round(score);
+    if (r >= NORM_GOLD_MIN) return "norm-gold";
+    if (r >= NORM_POS_MIN) return "norm-pos";
+    if (r >= NORM_MID_MIN) return "norm-mid";
+    if (r >= NORM_WARN_MIN) return "norm-warn";
+    return "norm-neg";
+  }
+
+  function normPillHtml(val, stats, qualified = true, tip = "") {
+    const s = normScore(val, stats);
+    if (s === null) return "-";
+    const r = Math.round(s);
+    const txt = qualified ? String(r) : `~${r}*`;
+    const cls = normBandClass(r, qualified);
+    return `<span class="norm-pill ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${txt}</span>`;
   }
 
   function placeTooltip(el, e, maxW = 270, maxH = 150) {

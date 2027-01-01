@@ -1,10 +1,11 @@
 # What's New
 
-## 2027-01-01 — Unified 100-Scale Role Ratings in Simple Mode
+## 2027-01-01 — 100-Scale Role Ratings, Colors & Role Strip
 
 ![Simple role ratings before and now on one shared 100-point scale](changelog/2027-01-01-norm-scale.svg)
 
 - **One shared 100-point scale across all Simple role ratings:** Previously, **Spiker Eff** (overall hitting rating), **Setter Eff** (setting rating), **Libero Eff** (overall defense rating), **Serve Eff** (serving rating), and **Block Eff** (blocking rating) all had different score ranges, so a top setter's `+3.7` looked much smaller than a top spiker's `+10.8`, and most servers sat below `0.0`. In Simple mode, every role rating (plus **Receives**, **Digs**, **Disrupt** for how hard received serves knock passing off balance, **Compare**, **Player Card** role bars, hexagon hover numbers, and 14-day role trends) now uses one shared scale where **100** is an average qualified player in that role, **~117+** is Elite, and **~125+** is top 5%. Advanced mode still shows the raw per-100-play numbers.
+- **Color-coded score pills & 5-role snapshot on Player Cards:** Role ratings now share one clean color scale (**130+** gold standout, **115–129** green, **95–114** neutral, **85–94** muted amber, below **85** soft red, and dashed gray for small samples) across Role Leaderboards, Compare, and Player Card skill bars (which now also mark the `100` average line and sort strongest roles first). Player Cards also show a compact 5-role snapshot strip (`SPK`, `SET`, `LIB`, `SRV`, `BLK`) right under the hexagon.
 
 ## 2026-12-31 — True-to-Game Ball Physics & Aim-Snap Tracking
 
