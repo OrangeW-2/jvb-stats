@@ -126,16 +126,16 @@
       rankByKey: new Map(sorted.map((r, i) => [pKey(r.name, r.id), i + 1]))
     };
   });
+  const sQualVpmVals = sortedNums(qualPlayers.map(p => p.vpm)), sQualOVpmVals = sortedNums(qualPlayers.map(p => p.o_vpm));
+  const sQualDVpmVals = sortedNums(qualPlayers.map(p => p.d_vpm)), sQualEpaVals = sortedNums(qualPlayers.map(p => p.epa_100r));
   const SIMPLE_NORM = {
     spiker: fitNormStats(ROLE_STORE.spiker.vals), setter: fitNormStats(ROLE_STORE.setter.vals),
     libero: fitNormStats(ROLE_STORE.libero.vals), srv: fitNormStats(ROLE_STORE.srv.vals), blk: fitNormStats(ROLE_STORE.blk.vals),
     sr: fitNormStats(ROLE_STORE.libero.sorted.map(r => r.sr_eff)), dig: fitNormStats(ROLE_STORE.libero.sorted.map(r => r.dig_eff)),
     disr: fitNormStats(ROLE_STORE.srv.sorted.map(r => r.disr_rapm)), srv_sp: fitNormStats(ROLE_STORE.srv.sorted.map(r => (100 * r.sum_d) / (r.n + 40))),
-    set_leg: fitNormStats(ROLE_STORE.setter.sorted.map(r => r.s_eff_legacy)), lib_h1: fitNormStats(ROLE_STORE.libero.sorted.map(r => r.h1_scaled))
+    set_leg: fitNormStats(ROLE_STORE.setter.sorted.map(r => r.s_eff_legacy)), lib_h1: fitNormStats(ROLE_STORE.libero.sorted.map(r => r.h1_scaled)),
+    vpm: fitNormStats(sQualVpmVals), epa: fitNormStats(sQualEpaVals)
   };
-  const sQualVpmVals = sortedNums(qualPlayers.map(p => p.vpm));
-  const sQualRapmVals = sortedNums(qualPlayers.map(p => p.rapm));
-  const sQualEpaVals = sortedNums(qualPlayers.map(p => p.epa_100r));
   const sMmrPool = mmrPlayers.filter(m => m.gp >= 3);
   const sMmrVals = sortedNums((sMmrPool.length >= 10 ? sMmrPool : mmrPlayers).map(m => m.bt_mmr));
   const sBoxPool = players.filter(p => p.box_r && p.box_m >= 10);
@@ -144,38 +144,6 @@
   const sBoxDigVals = sortedNums(sBoxRef.map(p => p.box_r.dig));
   const sBoxSetVals = sortedNums(sBoxRef.map(p => p.box_r.set));
   const sBoxBlkVals = sortedNums(sBoxRef.map(p => p.box_r.blk));
-
-  function sPct(val, vals) {
-    if (!vals.length || val === null || val === undefined || Number.isNaN(val)) return 50;
-    let c = 0;
-    for (const v of vals) if (v <= val) c++;
-    return Math.max(1, Math.min(99, Math.round((100 * c) / vals.length)));
-  }
-
-  function sTier(pct) {
-    if (pct >= 88) return "Elite";
-    if (pct >= 70) return "Strong";
-    if (pct >= 45) return "Solid";
-    if (pct >= 25) return "Average";
-    return "Developing";
-  }
-
-  function sBarColor(pct) {
-    return pct >= 80 ? "var(--pos)" : (pct >= 50 ? "var(--accent)" : (pct >= 25 ? "var(--warn)" : "var(--ink-muted)"));
-  }
-
-  function sOrd(n) {
-    const m = n % 100;
-    if (m >= 11 && m <= 13) return `${n}th`;
-    const r = n % 10;
-    return `${n}${r === 1 ? "st" : (r === 2 ? "nd" : (r === 3 ? "rd" : "th"))}`;
-  }
-
-  const VB_WATERMARK_SVG = `<svg class="vb-watermark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ffffff" stroke-width="1.6" /><path stroke="#ffffff" stroke-width="1.4" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" /></svg>`;
-
-  function rankBadgeHtml(rk) {
-    return `<span class="s-rank-badge ${rk === 1 ? "is-r1" : (rk <= 3 ? "is-top" : "")}">${rk}</span>`;
-  }
 
   function teamPillLabel(teamIdxs, preferIdx) {
     const humans = teamIdxs.filter(x => x >= 0 && mmrPlayers[x]);
@@ -430,29 +398,41 @@
 
     if (isImp || (isRk && useRkPbp)) {
       const lbCols = [
-        { key: "vpm", lbl: "vpm", name: "Volleyball Plus-Minus", tip: "Team-equivalent expected scoring margin per 100 rallies above average" },
-        { key: "rapm", lbl: "rapm", name: "Rally RAPM", tip: "On/off team scoring margin per 100 rallies adjusted for teammates and opponents" },
-        { key: "epa_100r", lbl: "epa / 100r", name: "EPA / 100R", tip: "Per-touch play-by-play scoring value per 100 rallies" }
+        { key: "vpm", lbl: "vpm", name: "Volleyball Plus-Minus", tip: "Expected team scoring margin per 100 rallies above average (Offense + Defense = VPM)" },
+        { key: "o_vpm", lbl: "offense", name: "Offense (O-VPM)", tip: "Offensive points added per 100 rallies above average" },
+        { key: "d_vpm", lbl: "defense", name: "Defense (D-VPM)", tip: "Defensive points added per 100 rallies above average" },
+        { key: "epa_100r", lbl: "per-touch", name: "Per-Touch Rating", tip: "Play-by-play per-touch impact on the shared 100 scale (100 = qualified average, ~117+ = Elite)" },
+        { key: "bt_mmr", lbl: "mmr", name: "Skill Rating (MMR)", tip: "Overall win-loss Skill Rating across verified matches (1500 = average)" }
       ];
       const sk = state.simpleLbSort.key, sd = state.simpleLbSort.dir;
       const sortMeta = lbCols.find(c => c.key === sk) || lbCols[0];
       const srcPool = isRk ? rankedPlayers : qualPlayers;
-      const qualSorted = [...srcPool].sort((a, b) => ((a[sk] ?? -1e9) - (b[sk] ?? -1e9)) * sd || (b.vpm - a.vpm));
+      const qualSorted = [...srcPool].sort((a, b) => {
+        const va = a[sortMeta.key], vb = b[sortMeta.key];
+        const na = va == null || Number.isNaN(va), nb = vb == null || Number.isNaN(vb);
+        if (na && nb) return b.vpm - a.vpm;
+        if (na) return 1;
+        if (nb) return -1;
+        return (va - vb) * sd || (b.vpm - a.vpm);
+      });
       lbTotal = qualSorted.length;
       const dups = dupNameSet(qualSorted);
       const rkSince = SITE_DATA.meta.ranked_date_min ? ` since ${SITE_DATA.meta.ranked_date_min}` : "";
       noteEl.textContent = isRk
-        ? `Ranked ${sortMeta.name} across ${lbTotal} qualified players (${Number(SITE_DATA.meta.ranked_pbp_rallies || 0).toLocaleString()} rallies${rkSince} · higher variance)`
-        : `Ranked by ${sortMeta.name} across ${lbTotal} qualified players (min 100 rallies) · Role #1 to #3 badges color-coded`;
+        ? `Ranked ${sortMeta.name} across ${lbTotal.toLocaleString()} qualified players (${Number(SITE_DATA.meta.ranked_pbp_rallies || 0).toLocaleString()} rallies${rkSince})`
+        : `Ranked by ${sortMeta.name} across ${lbTotal.toLocaleString()} qualified players (min 100 rallies)`;
       lbList.classList.add("has-grid-head");
       const headHtml = `<div class="s-lb-head"><span>player</span>${lbCols.map(c => {
-        const ariaSort = sk === c.key ? (sd < 0 ? "descending" : "ascending") : "none";
-        return `<button type="button" class="s-sort-hdr ${sk === c.key ? "is-active" : ""}" data-lbsort="${c.key}" aria-sort="${ariaSort}" title="${esc(c.tip)}">${esc(c.lbl)}${sk === c.key ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`;
+        const ariaSort = sortMeta.key === c.key ? (sd < 0 ? "descending" : "ascending") : "none";
+        return `<button type="button" class="s-sort-hdr ${sortMeta.key === c.key ? "is-active" : ""}" data-lbsort="${c.key}" aria-sort="${ariaSort}" title="${esc(c.tip)}">${esc(c.lbl)}${sortMeta.key === c.key ? (sd < 0 ? " ▼" : " ▲") : ""}</button>`;
       }).join("")}</div>`;
       const rowsHtml = qualSorted.slice(0, state.simpleLbLimit).map((p, idx) => {
         const m = isRk ? (p.bt_mmr !== null ? { w: p.mmr_w, l: p.mmr_l, win_pct: p.mmr_gp ? 100 * p.mmr_w / p.mmr_gp : 0, bt_mmr: p.bt_mmr } : null) : (p.mmr_idx >= 0 ? mmrPlayers[p.mmr_idx] : null);
         const badges = getTop3RoleBadges(pKey(p.name, p.id));
-        const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}%) · ${p.rallies.toLocaleString()}R · ${Math.round(m.bt_mmr).toLocaleString()} mmr` : `${p.rallies.toLocaleString()} rallies · PBP only`;
+        const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}%) · ${p.rallies.toLocaleString()}R` : `${p.rallies.toLocaleString()} rallies · PBP only`;
+        const vpmPill = normValuePillHtml(p.vpm, SIMPLE_NORM.vpm, fmt(p.vpm, 1, true));
+        const ptPill = normPillHtml(p.epa_100r, SIMPLE_NORM.epa);
+        const mmrTxt = m ? Math.round(m.bt_mmr).toLocaleString() : "-";
         return `<button type="button" class="s-row s-lb-row" data-midx="${p.mmr_idx}" data-pidx="${p.idx}" title="Open ${esc(p.name)}'s Player Card">
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
@@ -461,14 +441,12 @@
               <span class="s-row-sub">${esc(recStr)}</span>
             </div>
           </div>
-          <span class="s-lb-col is-main ${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</span>
-          <span class="s-lb-col ${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</span>
-          <span class="s-lb-col ${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</span>
-          <div class="s-lb-metrics-mob">
-            <span>VPM <b class="${p.vpm >= 0 ? "pos" : "neg"}">${fmt(p.vpm, 1, true)}</b></span>
-            <span>RAPM <b class="${p.rapm >= 0 ? "pos" : "neg"}">${fmt(p.rapm, 1, true)}</b></span>
-            <span>EPA <b class="${p.epa_100r >= 0 ? "pos" : "neg"}">${fmt(p.epa_100r, 2, true)}</b></span>
-          </div>
+          <span class="s-lb-col is-main">${vpmPill}</span>
+          <span class="s-lb-col">${fmt(p.o_vpm, 1, true)}</span>
+          <span class="s-lb-col">${fmt(p.d_vpm, 1, true)}</span>
+          <span class="s-lb-col">${ptPill}</span>
+          <span class="s-lb-col muted">${esc(mmrTxt)}</span>
+          <div class="s-lb-metrics-mob"><span>VPM ${vpmPill}</span><span>O/D <b>${fmt(p.o_vpm, 1, true)} / ${fmt(p.d_vpm, 1, true)}</b></span><span>Per-Touch ${ptPill}</span>${m ? `<span>MMR <b>${esc(mmrTxt)}</b></span>` : ""}</div>
         </button>`;
       }).join("");
       lbList.innerHTML = headHtml + rowsHtml;
@@ -764,18 +742,19 @@
     syncPlayerNameLinks(sumEl);
 
     const hasQual = (pbpA && pbpA.qualified) || (pbpB && pbpB.qualified);
-    const pbpRow = (lbl, key, vals, d) => !hasQual ? null : {
+    const pbpRow = (lbl, key, vals, fmtFn) => !hasQual ? null : {
       lbl,
       aPct: pbpA && pbpA.qualified ? sPct(pbpA[key], vals) : null,
       bPct: pbpB && pbpB.qualified ? sPct(pbpB[key], vals) : null,
-      aHtml: esc(pbpA && pbpA.qualified ? fmt(pbpA[key], d, true) : "-"),
-      bHtml: esc(pbpB && pbpB.qualified ? fmt(pbpB[key], d, true) : "-")
+      aHtml: pbpA && pbpA.qualified ? fmtFn(pbpA[key]) : "-",
+      bHtml: pbpB && pbpB.qualified ? fmtFn(pbpB[key]) : "-"
     };
     const roleValHtml = s => s ? `${normPillHtml(s.eff, SIMPLE_NORM[s.key], s.qualified, s.qualified ? "" : "Small sample")} <span class="muted" style="font-weight:500;">(${esc(s.primaryStat)})</span>` : "-";
     const rows = [
-      pbpRow("overall impact (vpm)", "vpm", sQualVpmVals, 1),
-      pbpRow("rally adjusted +/-", "rapm", sQualRapmVals, 1),
-      pbpRow("expected points added", "epa_100r", sQualEpaVals, 2),
+      pbpRow("overall impact (vpm)", "vpm", sQualVpmVals, v => normValuePillHtml(v, SIMPLE_NORM.vpm, fmt(v, 1, true))),
+      pbpRow("offense (o-vpm)", "o_vpm", sQualOVpmVals, v => esc(fmt(v, 1, true))),
+      pbpRow("defense (d-vpm)", "d_vpm", sQualDVpmVals, v => esc(fmt(v, 1, true))),
+      pbpRow("per-touch rating", "epa_100r", sQualEpaVals, v => normPillHtml(v, SIMPLE_NORM.epa)),
       { lbl: "skill rating (mmr)", aPct: sPct(pA.bt_mmr, sMmrVals), bPct: sPct(pB.bt_mmr, sMmrVals), aHtml: esc(Math.round(pA.bt_mmr).toLocaleString()), bHtml: esc(Math.round(pB.bt_mmr).toLocaleString()) },
       { lbl: "win rate", tip: "Bar shows raw win rate (0–100%); other bars show percentile among qualified players", aPct: Math.min(99, Math.max(1, Math.round(pA.win_pct))), bPct: Math.min(99, Math.max(1, Math.round(pB.win_pct))), aHtml: esc(`${Math.round(pA.win_pct)}%`), bHtml: esc(`${Math.round(pB.win_pct)}%`) },
       ...ROLE_ORDER.map(k => {

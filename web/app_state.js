@@ -337,13 +337,50 @@
     return "norm-neg";
   }
 
+  function normValuePillHtml(val, stats, text, qualified = true, tip = "") {
+    const s = normScore(val, stats);
+    if (s === null) return "-";
+    const cls = normBandClass(Math.round(s), qualified);
+    return `<span class="norm-pill ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(text)}</span>`;
+  }
+
   function normPillHtml(val, stats, qualified = true, tip = "") {
     const s = normScore(val, stats);
     if (s === null) return "-";
     const r = Math.round(s);
-    const txt = qualified ? String(r) : `~${r}*`;
-    const cls = normBandClass(r, qualified);
-    return `<span class="norm-pill ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${txt}</span>`;
+    return normValuePillHtml(val, stats, qualified ? String(r) : `~${r}*`, qualified, tip);
+  }
+
+  function sPct(val, vals) {
+    if (!vals.length || val === null || val === undefined || Number.isNaN(val)) return 50;
+    let c = 0;
+    for (const v of vals) if (v <= val) c++;
+    return Math.max(1, Math.min(99, Math.round((100 * c) / vals.length)));
+  }
+
+  function sTier(pct) {
+    if (pct >= 88) return "Elite";
+    if (pct >= 70) return "Strong";
+    if (pct >= 45) return "Solid";
+    if (pct >= 25) return "Average";
+    return "Developing";
+  }
+
+  function sBarColor(pct) {
+    return pct >= 80 ? "var(--pos)" : (pct >= 50 ? "var(--accent)" : (pct >= 25 ? "var(--warn)" : "var(--ink-muted)"));
+  }
+
+  function sOrd(n) {
+    const m = n % 100;
+    if (m >= 11 && m <= 13) return `${n}th`;
+    const r = n % 10;
+    return `${n}${r === 1 ? "st" : (r === 2 ? "nd" : (r === 3 ? "rd" : "th"))}`;
+  }
+
+  const VB_WATERMARK_SVG = `<svg class="vb-watermark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ffffff" stroke-width="1.6" /><path stroke="#ffffff" stroke-width="1.4" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" /></svg>`;
+
+  function rankBadgeHtml(rk) {
+    return `<span class="s-rank-badge ${rk === 1 ? "is-r1" : (rk <= 3 ? "is-top" : "")}">${rk}</span>`;
   }
 
   function placeTooltip(el, e, maxW = 270, maxH = 150) {

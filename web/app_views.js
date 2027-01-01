@@ -596,8 +596,8 @@
       title: "Overall ratings & rankings",
       items: [
         ["MMR", "Skill Rating", "Overall win-loss rating across all verified matches, centered around 1500. Beating stronger teams raises it faster; losing to weaker teams drops it more."],
-        ["VPM", "Overall Impact", "Main all-around stat estimating extra points added to your team per 100 rallies compared to an average player (0.0 is average). Split into O-VPM (offense) and D-VPM (defense)."],
-        ["EPA", "Expected Points Added", "How much a player's touches improve their team's odds of winning a rally. Shown per 100 rallies (EPA / 100R) on leaderboards or as a single-game total in match recaps."],
+        ["VPM", "Overall Impact", "Main all-around stat estimating extra points added to your team per 100 rallies compared to an average player (0.0 is average). Splits cleanly into Offense (O-VPM) + Defense (D-VPM) = VPM."],
+        ["Per-Touch", "Touch Impact (100 = Avg)", "Measures how much each of a player's touches improves their team's odds of winning a rally, shown on the shared 100-centered scale (100 = qualified average, ~117+ = Elite). Match Recaps still show single-game Match EPA."],
         ["RAPM", "Team Impact (+/-)", "Measures whether a team wins more rallies with this player on the court, adjusted for how strong their teammates and opponents are."],
         ["Peak Elo", "Highest Match Rating", "Highest sequential match-by-match rating a player has reached. Unlike MMR, Elo updates one match at a time in chronological order."],
         ["Percentiles", "0-99 Rank Scale", "Shows how a player compares to other qualified players (90th pct = top 10%). Skill bars and the compare radar use percentiles so different stats share one scale."]
