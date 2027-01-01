@@ -286,6 +286,43 @@
     return st > 0 ? `${st}W` : `${Math.abs(st)}L`;
   }
 
+  // Simple-mode role normalization: 100 = qualified role average, 15 pts = 1 SD.
+  const SIMPLE_NORM_AVG = 100;
+  const SIMPLE_NORM_STEP = 15;
+
+  function fitNormStats(vals) {
+    const clean = vals.filter(v => v !== null && v !== undefined && Number.isFinite(v));
+    const n = clean.length;
+    if (!n) return { mean: 0, sd: 1 };
+    const mean = clean.reduce((s, v) => s + v, 0) / n;
+    if (n < 2) return { mean, sd: 1 };
+    const variance = clean.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (n - 1);
+    const sd = Math.sqrt(variance);
+    return { mean, sd: sd > 1e-9 ? sd : 1 };
+  }
+
+  function normScore(val, stats) {
+    if (val === null || val === undefined || !Number.isFinite(val) || !stats) return null;
+    return SIMPLE_NORM_AVG + SIMPLE_NORM_STEP * ((val - stats.mean) / stats.sd);
+  }
+
+  function normDelta(delta, stats) {
+    if (delta === null || delta === undefined || !Number.isFinite(delta) || !stats) return null;
+    return SIMPLE_NORM_STEP * (delta / stats.sd);
+  }
+
+  function fmtNorm(val, stats) {
+    const s = normScore(val, stats);
+    return s === null ? "-" : String(Math.round(s));
+  }
+
+  function fmtNormDelta(delta, stats) {
+    const d = normDelta(delta, stats);
+    if (d === null) return "-";
+    const r = Math.round(d);
+    return (r > 0 ? "+" : "") + String(r);
+  }
+
   function placeTooltip(el, e, maxW = 270, maxH = 150) {
     const left = Math.max(8, Math.min(window.innerWidth - maxW - 8, e.clientX + 14));
     const top = Math.max(8, Math.min(window.innerHeight - maxH - 8, e.clientY - 18));

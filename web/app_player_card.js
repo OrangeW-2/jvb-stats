@@ -3,8 +3,7 @@
   const PC_PAGE_SIZE = 8;
   const PC_IMPACT_SCALE = 3.5;
   const PC_BLK_EPA_SCALE = 1.5;
-  const PC_SR_EFF_SCALE = 4.0;
-  const PC_DIG_EFF_SCALE = 4.5;
+  const PC_NORM_BAR_SCALE = 35;
   const PC_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const _matchGradeErr = new Map();
   const _pcMmrDups = dupNameSet(mmrPlayers);
@@ -258,10 +257,13 @@
       </div>`);
     }
     if (lb && lb.fc_n > 0) {
+      const srOff = lb.sr_eff !== null ? normScore(lb.sr_eff, SIMPLE_NORM.sr) - SIMPLE_NORM_AVG : null;
+      const digOff = lb.dig_eff !== null ? normScore(lb.dig_eff, SIMPLE_NORM.dig) - SIMPLE_NORM_AVG : null;
+      const fmtBarNorm = off => String(Math.round(SIMPLE_NORM_AVG + off));
       cards.push(`<div class="pc-rcard">
         <div class="pc-rcard-title" style="color:var(--role-libero-ink);">${roleBadgeHtml("libero", ROLE_CFG.libero, "role-badge-xs")}libero${chip("libero")}</div>
-        ${pcDivBarRowHtml("Receives", lb.sr_eff, PC_SR_EFF_SCALE, "var(--role-libero)", "Serve receiving vs average defender (0.0 = average)", v => fmt(v, 2, true))}
-        ${pcDivBarRowHtml("Digs", lb.dig_eff, PC_DIG_EFF_SCALE, "var(--role-libero)", "Digging attacks and tips vs average defender (0.0 = average)", v => fmt(v, 2, true))}
+        ${pcDivBarRowHtml("Receives", srOff, PC_NORM_BAR_SCALE, "var(--role-libero)", "Serve receiving vs average qualified libero (100 = average)", fmtBarNorm)}
+        ${pcDivBarRowHtml("Digs", digOff, PC_NORM_BAR_SCALE, "var(--role-libero)", "Digging attacks and tips vs average qualified libero (100 = average)", fmtBarNorm)}
       </div>`);
     }
     return cards.length ? `<div class="pc-rcards">${cards.join("")}</div>` : "";

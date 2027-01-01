@@ -9,7 +9,9 @@
     blk: { m: 60, minR: 15, minP: 15, unit: "blocks", mainLbl: "blocking" },
   };
   const T14_RATE_DEADBAND = 0.5;
+  const T14_NORM_DEADBAND = 3;
   const T14_PCT_DEADBAND = 1.0;
+  const T14_NORM_KEY = { spk: "spiker", set: "set_leg", lib: "lib_h1", srv: "srv_sp", blk: "blk" };
 
   function _t14SpanTip() {
     const meta = (SITE_DATA && SITE_DATA.meta) || {};
@@ -64,9 +66,21 @@
     };
   }
 
-  function _t14RateSub(lbl, rN, rSum, pN, pSum, m, scale, minR, minP) {
+  function _t14RateSub(lbl, rN, rSum, pN, pSum, m, scale, minR, minP, normStats) {
     const res = _t14RatePair(rN, rSum, pN, pSum, m, scale, minR, minP);
     if (res.status !== "ok") return null;
+    if (normStats) {
+      const dn = normDelta(res.delta, normStats);
+      const mag = Math.abs(dn);
+      const cls = mag >= T14_NORM_DEADBAND ? (dn > 0 ? "is-up" : "is-down") : "is-flat";
+      const arrow = mag >= T14_NORM_DEADBAND ? (dn > 0 ? "▲ " : "▼ ") : "";
+      return {
+        lbl, pTxt: fmtNorm(res.pVal, normStats), rTxt: fmtNorm(res.rVal, normStats),
+        dTxt: `${arrow}${fmtNormDelta(res.delta, normStats)}`,
+        cls,
+        tip: `${lbl}: ${fmtNorm(res.pRaw, normStats)} earlier (${pN.toLocaleString()}) → ${fmtNorm(res.rRaw, normStats)} last 14d (${rN.toLocaleString()})`,
+      };
+    }
     const mag = Math.abs(res.delta);
     const cls = mag >= T14_RATE_DEADBAND ? (res.delta > 0 ? "is-up" : "is-down") : "is-flat";
     const arrow = mag >= T14_RATE_DEADBAND ? (res.delta > 0 ? "▲ " : "▼ ") : "";
@@ -78,7 +92,7 @@
     };
   }
 
-  function computeRoleTrend14(roleKey, pl, pbp, isPbpOnly) {
+  function computeRoleTrend14(roleKey, pl, pbp, isPbpOnly, normalized = true) {
     const meta = (SITE_DATA && SITE_DATA.meta) || {};
     if (!meta.trend14_end) return null;
     const rk = T14_KEY_MAP[roleKey] || roleKey;
@@ -116,8 +130,8 @@
       main = _t14RatePair(rO, rH, pO, pH, cfg.m, oaaScale, cfg.minR, cfg.minP);
       nLabel = rFc ? `${rFc.toLocaleString()} passes` : `${rO.toLocaleString()} chances`;
       subs = [
-        _t14RateSub("Receives", rSrN, rSrD, pSrN, pSrD, 200, oaaScale, 30, 30),
-        _t14RateSub("Digs", rDgN, rDgD, pDgN, pDgD, 250, oaaScale, 30, 30),
+        _t14RateSub("Receives", rSrN, rSrD, pSrN, pSrD, 200, oaaScale, 30, 30, normalized ? SIMPLE_NORM.sr : null),
+        _t14RateSub("Digs", rDgN, rDgD, pDgN, pDgD, 250, oaaScale, 30, 30, normalized ? SIMPLE_NORM.dig : null),
         _t14PctSub("To attack", rG3, rFc, pG3, pFc, cfg.minFc, cfg.minFc, false, false),
         _t14PctSub("Err", rErr, rFc, pErr, pFc, cfg.minFc, cfg.minFc, true, false),
       ].filter(Boolean);
@@ -147,30 +161,36 @@
     if (main.status === "low") {
       return { status: "low", rN: main.rN, minR: cfg.minR, unit: cfg.unit, nLabel };
     }
+    const nSt = normalized ? SIMPLE_NORM[T14_NORM_KEY[rk]] : null;
+    const fmtV = v => nSt ? fmtNorm(v, nSt) : fmt(v, 1, true);
     const span = _t14SpanTip();
     if (main.status === "new") {
       return {
-        status: "new", rk, mainLbl: cfg.mainLbl, nLabel, rVal: main.rVal,
+        status: "new", rk, mainLbl: cfg.mainLbl, nLabel, rVal: main.rVal, rTxt: fmtV(main.rVal),
         pillTxt: "mostly recent", cls: "is-flat", subs: [],
-        tip: `${span} · Last 14d: ${fmt(main.rRaw, 1, true)} (${main.rN.toLocaleString()} ${cfg.unit}) · Not enough earlier plays to compare`,
+        tip: `${span} · Last 14d: ${fmtV(main.rRaw)} (${main.rN.toLocaleString()} ${cfg.unit}) · Not enough earlier plays to compare`,
       };
     }
-    const mag = Math.abs(main.delta);
-    const cls = mag >= T14_RATE_DEADBAND ? (main.delta > 0 ? "is-up" : "is-down") : "is-flat";
-    const arrow = mag >= T14_RATE_DEADBAND ? (main.delta > 0 ? "▲ " : "▼ ") : "";
-    const pillTxt = mag >= T14_RATE_DEADBAND ? `${arrow}${fmt(main.delta, 1, true)} vs earlier` : "steady vs earlier";
+    const dEff = nSt ? normDelta(main.delta, nSt) : main.delta;
+    const db = nSt ? T14_NORM_DEADBAND : T14_RATE_DEADBAND;
+    const mag = Math.abs(dEff);
+    const dTxt = nSt ? fmtNormDelta(main.delta, nSt) : fmt(main.delta, 1, true);
+    const cls = mag >= db ? (dEff > 0 ? "is-up" : "is-down") : "is-flat";
+    const arrow = mag >= db ? (dEff > 0 ? "▲ " : "▼ ") : "";
+    const pillTxt = mag >= db ? `${arrow}${dTxt} vs earlier` : "steady vs earlier";
     const noteLib = rk === "lib" ? " (passing & digging score, without team defense mix)" : "";
-    const tip = `${span}${noteLib} · Earlier: ${fmt(main.pRaw, 1, true)} (${main.pN.toLocaleString()} ${cfg.unit}) → Last 14d: ${fmt(main.rRaw, 1, true)} (${main.rN.toLocaleString()} ${cfg.unit})`;
+    const tip = `${span}${noteLib} · Earlier: ${fmtV(main.pRaw)} (${main.pN.toLocaleString()} ${cfg.unit}) → Last 14d: ${fmtV(main.rRaw)} (${main.rN.toLocaleString()} ${cfg.unit})`;
     return {
       status: "ok", rk, mainLbl: cfg.mainLbl, nLabel,
       rVal: main.rVal, pVal: main.pVal, delta: main.delta,
-      pillTxt, shortTxt: mag >= T14_RATE_DEADBAND ? `${arrow}${fmt(main.delta, 1, true)}` : "steady",
+      rTxt: fmtV(main.rVal), pTxt: fmtV(main.pVal),
+      pillTxt, shortTxt: mag >= db ? `${arrow}${dTxt}` : "steady",
       cls, subs, tip,
     };
   }
 
   function t14RoleStripHtml(roleKey, pl, pbp, isPbpOnly) {
-    const tr = computeRoleTrend14(roleKey, pl, pbp, isPbpOnly);
+    const tr = computeRoleTrend14(roleKey, pl, pbp, isPbpOnly, true);
     if (!tr) return "";
     if (tr.status === "none") return `<div class="t14-empty">Last 14d: no plays recorded</div>`;
     if (tr.status === "low") return `<div class="t14-empty tabnum">Last 14d: ${esc(tr.nLabel)} (need ${tr.minR}+ for trend)</div>`;
@@ -183,23 +203,23 @@
       <div class="t14-top">
         <div class="t14-head">
           <span class="t14-lbl">${esc(lblTxt)}</span>
-          <b class="t14-val tabnum ${tr.cls}">${esc(fmt(tr.rVal, 1, true))}</b>
+          <b class="t14-val tabnum ${tr.cls}">${esc(tr.rTxt)}</b>
           <span class="t14-pill tabnum ${tr.cls}">${esc(tr.pillTxt)}</span>
         </div>
-        <span class="t14-n tabnum">${tr.status === "ok" ? `from ${esc(fmt(tr.pVal, 1, true))} · ` : ""}${esc(tr.nLabel)}</span>
+        <span class="t14-n tabnum">${tr.status === "ok" ? `from ${esc(tr.pTxt)} · ` : ""}${esc(tr.nLabel)}</span>
       </div>
       ${subsHtml}
     </div>`;
   }
 
   function t14ChipHtml(roleKey, pl, pbp, isPbpOnly) {
-    const tr = computeRoleTrend14(roleKey, pl, pbp, isPbpOnly);
+    const tr = computeRoleTrend14(roleKey, pl, pbp, isPbpOnly, true);
     if (!tr || tr.status !== "ok") return "";
     return `<span class="t14-chip tabnum ${tr.cls}" title="${esc(tr.tip)}">14d ${esc(tr.shortTxt)}</span>`;
   }
 
   function t14DossierSubHtml(roleKey, pl) {
-    const tr = computeRoleTrend14(roleKey, pl, null, false);
+    const tr = computeRoleTrend14(roleKey, pl, null, false, false);
     if (!tr || tr.status !== "ok") return "";
     return `<div class="t14-dossier tabnum ${tr.cls}" title="${esc(tr.tip)}">14d ${esc(tr.shortTxt)} (${esc(tr.nLabel)})</div>`;
   }

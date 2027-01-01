@@ -606,10 +606,10 @@
     {
       title: "Spiking & setting",
       items: [
-        ["Spiker Eff", "Attacking Impact", "Overall attacking points added per 100 swings (spikes and tips). 0.0 is average; higher means more points generated per swing."],
+        ["Spiker Eff", "Attacking Impact (100 = Avg)", "Overall attacking rating across spikes and tips on a shared 100-centered scale: 100 is an average qualified spiker, ~117+ is Elite, and ~125+ is top 5%."],
         ["Kill-Err % / Kills / 100R", "Net Finishing & Scoring Pace", "Kill-Err % is kills minus errors divided by swings (shown with + or -). Kills / 100R is how many attack points they score per 100 rallies played."],
         ["Kill % / Error %", "Finishing & Mistakes", "Kill % is how often a swing scores a point. Error % is how often a swing goes out, hits the net, or gets blocked for a point loss (lower is better)."],
-        ["Setter Eff", "Setting Impact", "Overall setting value per 100 sets, based on how often sets create clean attacks and how well 2nd-touch attacks, tips, and dumps score against the strength of the opposing defense. 0.0 is average."],
+        ["Setter Eff", "Setting Impact (100 = Avg)", "Overall setting rating based on how often sets create clean attacks and how well 2nd-touch attacks, tips, and dumps score against opposing defenses. 100 is an average qualified setter, ~117+ is Elite."],
         ["Set % / Attackable %", "Setting Workload & Quality", "Set % is the share of this player's own touches spent setting or attacking on the 2nd touch. Attackable % is how often a set gives a teammate a clean swing (or puts up a live 2nd-touch attack)."],
         ["Kill-Err %", "Scoring Off Their Sets", "After this setter's sets: teammate kills minus errors divided by swings (shown with + or -). Positive means hitters score more points than they give away on errors and blocks."],
         ["Dump Win %", "2nd-Touch Surprise Attacks", "How often a setter's surprise attack, tip, or dump on the 2nd touch wins the point right away. Only shown for setters with at least 15 tries (total tries appear under their name)."]
@@ -618,11 +618,11 @@
     {
       title: "Defense, serving & blocking",
       items: [
-        ["Libero Eff", "Overall Defense", "How well this player keeps the ball alive and playable compared to an average defender (0.0 = average). Combines passing serves, digging spikes, and chasing down tough balls others let drop."],
-        ["Receives / Digs", "Serve Passing & Spike Digging", "Compare a defender to an average player facing the same serves (Receives) or spikes and tips (Digs). 0.0 is average; positive (+2.0) means more tough balls saved and passed cleanly than average, negative means more drops or rough passes. Unlike plain Pass %, diving for a hard spike and chasing down balls others leave alone both count, and a bad set after your good pass never hurts you."],
+        ["Libero Eff", "Overall Defense (100 = Avg)", "How well this player keeps the ball alive and playable on the shared 100-centered scale (100 = average qualified libero, ~117+ = Elite). Combines passing serves, digging spikes, and chasing down tough balls others let drop."],
+        ["Receives / Digs", "Serve Passing & Spike Digging (100 = Avg)", "Compare a defender to an average qualified libero facing the same serves (Receives) or spikes and tips (Digs). 100 is average, ~115+ is strong, and below 90 means more drops or rough passes. Unlike plain Pass %, diving for a hard spike and chasing down balls others leave alone both count, and a bad set after your good pass never hurts you."],
         ["Pass-to-Attack % / Error %", "Setting Up Attacks & Mistakes", "Pass-to-Attack % is how often a pass or dig leads directly to a teammate's attack or dump (excludes tips, bumps, free balls, and overpasses). Error % is how often a pass or dig loses the point right away (lower is better)."],
-        ["Serve Eff / Disrupt / Disrupt %", "Serving Pressure", "Serve Eff balances aces, faults, and knock-off-balance passes equally in tougher lobbies, adjusted for how strong the opposing receivers are (0.0 = average). Disrupt focuses only on received serves (without aces or faults). Disrupt % is how often a received serve breaks a clean pass and set."],
-        ["Block Eff / Blocks / 100R", "Net Blocking", "Block Eff rates touched blocks at the net (0.0 = average). Blocks / 100R is how many blocks a player touches per 100 rallies; Stuff % wins points outright while Error % loses them."]
+        ["Serve Eff / Disrupt / Disrupt %", "Serving Pressure (100 = Avg)", "Serve Eff balances aces, faults, and knock-off-balance passes equally in tougher lobbies, adjusted for how strong the opposing receivers are (100 = average qualified server, ~117+ = Elite). Disrupt rates received serves on the same 100 scale without aces or faults. Disrupt % is how often a received serve breaks a clean pass and set."],
+        ["Block Eff / Blocks / 100R", "Net Blocking (100 = Avg)", "Block Eff rates touched blocks at the net on the shared 100-centered scale (100 = average qualified blocker, ~117+ = Elite). Blocks / 100R is how many blocks a player touches per 100 rallies; Stuff % wins points outright while Error % loses them."]
       ]
     },
     {
@@ -656,7 +656,8 @@
     glossarySearch.placeholder = useSimple ? "Search stats (e.g. VPM, MMR, Kill %)..." : "Filter terms (e.g. RAPM, V_nt)...";
 
     const cheatHtml = (useSimple && !q) ? `<div class="band glossary-cheat">
-      <div class="glossary-cheat-item"><b>+ / - numbers</b><span>0.0 is average. Positive (+) is above average; negative (-) is below.</span></div>
+      <div class="glossary-cheat-item"><b>Role ratings (100 = avg)</b><span>Spiker, Setter, Libero, Serve &amp; Block Eff all use one scale: 100 is average, ~117+ is Elite.</span></div>
+      <div class="glossary-cheat-item"><b>+ / - numbers</b><span>For VPM &amp; RAPM, 0.0 is average. Positive (+) is above average; negative (-) is below.</span></div>
       <div class="glossary-cheat-item"><b>Skill Rating (MMR)</b><span>Centered around 1500. Higher means a stronger win-loss record.</span></div>
       <div class="glossary-cheat-item"><b>Percentiles (pct)</b><span>0 to 99 rank vs. qualified players. 90th pct = top 10%.</span></div>
     </div>` : "";

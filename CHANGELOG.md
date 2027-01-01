@@ -1,5 +1,9 @@
 # What's New
 
+## 2027-01-01 — Unified 100-Scale Role Ratings in Simple Mode
+
+- **One shared 100-point scale across all Simple role ratings:** Previously, **Spiker Eff** (overall hitting rating), **Setter Eff** (setting rating), **Libero Eff** (overall defense rating), **Serve Eff** (serving rating), and **Block Eff** (blocking rating) all had different score ranges, so a top setter's `+3.7` looked much smaller than a top spiker's `+10.8`, and most servers sat below `0.0`. In Simple mode, every role rating (plus **Receives**, **Digs**, **Disrupt** for how hard received serves knock passing off balance, **Compare**, **Player Card** role bars, hexagon hover numbers, and 14-day role trends) now uses one shared scale where **100** is an average qualified player in that role, **~117+** is Elite, and **~125+** is top 5%. Advanced mode still shows the raw per-100-play numbers.
+
 ## 2026-12-31 — True-to-Game Ball Physics & Aim-Snap Tracking
 
 - **Ball landing physics now match the real game:** Match Recaps now track how spikes, float serves, topspin jump serves, tips, dumps, and curved shots actually fly and drop in Just Volleyball, instead of using rough curve guesses. Libero and defender reach grades on Match Recaps are now much sharper on hard floaters, curving cross spikes, fast jump serves, and short tips, and player jump dust on the floor can no longer overwrite where the ball actually landed.

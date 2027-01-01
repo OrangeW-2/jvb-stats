@@ -76,7 +76,7 @@
           <ul class="about-list">
             <li><strong>Skill Rating (MMR):</strong> Goes up when you win and down when you lose, adjusted for how strong both teams were.</li>
             <li><strong>Overall Impact (VPM):</strong> Estimates how many extra points per 100 rallies a player adds over an average player (<code>0.0</code> is average; <code>+</code> is above average).</li>
-            <li><strong>Role Leaders:</strong> Grades ${roleListText} strictly on the touches for that role.</li>
+            <li><strong>Role Leaders:</strong> Grades ${roleListText} strictly on the touches for that role on one shared <code>100</code>-centered scale (<code>100</code> is average for that role; ~<code>117+</code> is Elite).</li>
             <li><strong>Small sample protection:</strong> Players with fewer matches stay closer to average until they build up more games, so one lucky or unlucky match will not skew the rankings.</li>
           </ul>
           <div class="row" style="margin-top:4px;">

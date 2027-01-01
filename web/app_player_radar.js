@@ -10,6 +10,7 @@
   const _libDigEffRef = sortedNums(roleLiberos.filter(r => r.qualified && r.dig_eff !== null).map(r => r.dig_eff));
   const _srvSpEffRef = sortedNums(ROLE_STORE.srv.sorted.map(r => (100 * r.sum_d) / (r.n + PC_SRV_EFF_SHRINK)));
   const PC_PCT_REFS = [ROLE_STORE.spiker.vals, ROLE_STORE.setter.vals, ROLE_STORE.blk.vals, _srvSpEffRef, _libDigEffRef, _libSrEffRef];
+  const PC_PCT_NORM = [SIMPLE_NORM.spiker, SIMPLE_NORM.setter, SIMPLE_NORM.blk, SIMPLE_NORM.srv_sp, SIMPLE_NORM.dig, SIMPLE_NORM.sr];
   let _pcRadPid = -2;
   let _pcRadWin = "auto";
   let _pcRadMode = "team";
@@ -45,14 +46,15 @@
   function pcHexTipRows(ai, st, allSt) {
     const dash = "\u2014";
     const meta = PC_HEX_META[ai] || ["Eff", "Rate", "Plays"];
+    const nSt = PC_PCT_NORM[ai];
     if (!st) return [[meta[0], "No data"]];
     const rows = [];
     if (ai !== 3 && st[4] !== null && st[4] !== undefined) {
       rows.push(["Team share", `${st[4]}%`]);
     }
-    rows.push(["vs Team", st[1] !== null && st[1] !== undefined ? fmt(st[1], 1, true) : dash]);
+    rows.push(["vs Team", st[1] !== null && st[1] !== undefined ? fmtNormDelta(st[1], nSt) : dash]);
     if (allSt && allSt[0] !== null && allSt[0] !== undefined && st[0] !== null && st[0] !== undefined) {
-      rows.push(["vs all", fmt(st[0] - allSt[0], 1, true)]);
+      rows.push(["vs all", fmtNormDelta(st[0] - allSt[0], nSt)]);
     }
     rows.push([meta[1], st[2] !== null && st[2] !== undefined ? `${fmt(st[2], 1)}%` : dash]);
     rows.push([meta[2], st[3] !== null && st[3] !== undefined ? Number(st[3]).toLocaleString() : dash]);
@@ -79,11 +81,11 @@
       const allPct = cAx
         ? cAx.pct
         : ((allSt && allSt[0] !== null && allSt[0] !== undefined && Number(allSt[3] || 0) >= minN) ? sPct(allSt[0], ref) : null);
-      const rows = [[meta[0], fmt(st[0], 1, true)]];
+      const rows = [[meta[0], fmtNorm(st[0], PC_PCT_NORM[i])]];
       if (allPct !== null) {
         const dp = Math.round(pct - allPct);
         const effDiff = (allSt && allSt[0] !== null && allSt[0] !== undefined && Number(allSt[3] || 0) >= minN)
-          ? ` (${fmt(st[0] - allSt[0], 1, true)})`
+          ? ` (${fmtNormDelta(st[0] - allSt[0], PC_PCT_NORM[i])})`
           : "";
         rows.push(["vs all", `${dp >= 0 ? "+" : ""}${dp} pct${effDiff}`]);
       }
@@ -117,22 +119,22 @@
     const okRcv = !!(lb && lb.sr_n >= PC_PCT_MIN_N[5] && lb.sr_eff !== null);
     return [
       mk("Spiking", okSp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
-        okSp ? [["Spiker Eff", fmt(ROLE_CFG.spiker.eff(sp), 1, true)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]]
+        okSp ? [["Spiker Eff", fmtNorm(ROLE_CFG.spiker.eff(sp), SIMPLE_NORM.spiker)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]]
           : (sp && sp.att > 0 ? smallRow(0, sp.att) : [["Spiker", "No data"]])),
       mk("Setting", okSt ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
-        okSt ? [["Setter Eff", fmt(ROLE_CFG.setter.eff(st), 1, true)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]]
+        okSt ? [["Setter Eff", fmtNorm(ROLE_CFG.setter.eff(st), SIMPLE_NORM.setter)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]]
           : (st && st.act > 0 ? smallRow(1, st.act) : [["Setter", "No data"]])),
       mk("Blocking", okBk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
-        okBk ? [["Block Eff", fmt(ROLE_CFG.blk.eff(bk), 1, true)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]]
+        okBk ? [["Block Eff", fmtNorm(ROLE_CFG.blk.eff(bk), SIMPLE_NORM.blk)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]]
           : (bk && bk.n > 0 ? smallRow(2, bk.n) : [["Blocker", "No data"]])),
       mk("Serving", okSr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
-        okSr ? [["Serve Eff", fmt(ROLE_CFG.srv.eff(sr), 1, true)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]]
+        okSr ? [["Serve Eff", fmtNorm(ROLE_CFG.srv.eff(sr), SIMPLE_NORM.srv)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]]
           : (sr && sr.n > 0 ? smallRow(3, sr.n) : [["Server", "No data"]])),
       mk("Digging", okDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
-        okDig ? [["Dig Eff", fmt(lb.dig_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]]
+        okDig ? [["Dig Eff", fmtNorm(lb.dig_eff, SIMPLE_NORM.dig)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]]
           : (lb && lb.dig_n > 0 ? smallRow(4, lb.dig_n) : [["Digs", "No data"]])),
       mk("Receiving", okRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
-        okRcv ? [["Receive Eff", fmt(lb.sr_eff, 1, true)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]]
+        okRcv ? [["Receive Eff", fmtNorm(lb.sr_eff, SIMPLE_NORM.sr)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]]
           : (lb && lb.sr_n > 0 ? smallRow(5, lb.sr_n) : [["Receives", "No data"]]))
     ];
   }
