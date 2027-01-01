@@ -2,6 +2,8 @@
 
 ## 2027-01-01 — Unified 100-Scale Role Ratings in Simple Mode
 
+![Simple role ratings before and now on one shared 100-point scale](changelog/2027-01-01-norm-scale.svg)
+
 - **One shared 100-point scale across all Simple role ratings:** Previously, **Spiker Eff** (overall hitting rating), **Setter Eff** (setting rating), **Libero Eff** (overall defense rating), **Serve Eff** (serving rating), and **Block Eff** (blocking rating) all had different score ranges, so a top setter's `+3.7` looked much smaller than a top spiker's `+10.8`, and most servers sat below `0.0`. In Simple mode, every role rating (plus **Receives**, **Digs**, **Disrupt** for how hard received serves knock passing off balance, **Compare**, **Player Card** role bars, hexagon hover numbers, and 14-day role trends) now uses one shared scale where **100** is an average qualified player in that role, **~117+** is Elite, and **~125+** is top 5%. Advanced mode still shows the raw per-100-play numbers.
 
 ## 2026-12-31 — True-to-Game Ball Physics & Aim-Snap Tracking
@@ -20,43 +22,43 @@
 
 ## 2026-12-29 — Match Recap Roles, Serve Aces, Setter & Burnout Drops
 
-![Team roles and complete simple box score in Match Recaps](changelog-2026-12-29-roles.svg)
+![Team roles and complete simple box score in Match Recaps](changelog/2026-12-29-roles.svg)
 
 - **Smarter team roles and complete simple box score in Match Recaps:** Match Recaps and player match histories now pick roles across each whole team instead of one player at a time, aiming for **2 spikers, 1 libero, and 1 setter in 4v4** (**2 spikers, 2 liberos, and 1 setter in 5v5**). Short or one-sided games will no longer stamp three liberos onto the same team, and the simple box score and **Match EPA** breakdown now show all attacks, sets, and assists for every player on the court (including non-setter sets/assists and setters' regular swings).
 
-![Tough-lobby aces and steady pass disruption in SP-RAPM](changelog-2026-12-29-serve-aces.svg)
+![Tough-lobby aces and steady pass disruption in SP-RAPM](changelog/2026-12-29-serve-aces.svg)
 
 - **Tough-lobby aces and steady pass disruption matter more for Servers:** Aces drop sharply against strong passers compared to casual lobbies, so `SP-RAPM` (overall serve rating) now grades aces on a tough-lobby scale where scoring an ace against strong receivers counts just as much as piling up aces in easier lobbies, and puts slightly more weight on knocking passes out of system (`Disr-RAPM`, pure serve disruption).
 
-![Fairer Setter grades on untouched drops and spiker whiffs](changelog-2026-12-29-setter-drops.svg)
+![Fairer Setter grades on untouched drops and spiker whiffs](changelog/2026-12-29-setter-drops.svg)
 
 - **Setters stop taking full blame for missed swings:** When a set goes untouched and drops in bounds or drifts past the sideline, a spiker missed or mistimed their jump more than half the time. **Setter Eff** (`S-Eff`, overall setting impact) and **Pure Set** now cut the penalty roughly in half on untouched dropped or wide sets, while keeping the full penalty on clear setter mistakes like hitting outside the antenna, line faults, or four-touch calls.
 - **Spiker whiff breakdown on new replay uploads:** Replays uploaded through the browser now save a quick court snapshot right when an untouched second-touch set or high first-touch pop reaches hitting height. On those games, hovering a setter's **Set** score in the Advanced Match Recap splits dropped sets into **spiker whiffs** (a teammate jumped right on the ball and missed), **bad sets**, and **antenna/rule faults**.
 - **Steadier single-match Setter scores & clearer labels:** One or two missed swings by a teammate no longer tank a setter's Match Recap score as hard, and the **err** tooltip now labels these as **set drop/faults** instead of **bad sets**.
 
-![Open-net pops separated from shanks in Match EPA and Def](changelog-2026-12-29-open-drops.svg)
+![Open-net pops separated from shanks in Match EPA and Def](changelog/2026-12-29-open-drops.svg)
 
 - **Fairer Match EPA and Pass & Dig counts on open-net pops:** When a setter (or defender) pops up a high, playable free ball or first-touch set and teammates hesitate or forget to attack it, **Match EPA** (`Pass & dig`) now cuts the blame in half instead of charging the whole lost point like a shank. Match Recap **Def** and **Pass & dig** hover details now separate those **open drops** from actual **lost** shanks.
 - **Running out of stamina on the floor no longer excuses missed drops:** On Match Recaps with court snapshots, if a defender burns through all their stamina and gets stuck lying on the floor, they now take their full share of blame when an untouched spike or serve lands in their zone instead of shifting that drop onto teammates. New replay uploads also track being burnt out on the floor separately from normal dives and running on low stamina.
 
 ## 2026-12-28 — Fairer Serving, 14d Trends, Minimums & EPA Breakdown
 
-![Serving now counts disruption alongside aces](changelog-2026-12-28-serve.svg)
+![Serving now counts disruption alongside aces](changelog/2026-12-28-serve.svg)
 
 - **Disruption now counts right alongside aces in tough lobbies:** Before, strong servers mostly got judged on aces, which naturally gave a big boost to players facing weaker passers. Now **Serve Eff** and `SP-RAPM` (overall serve rating) weigh knocking the other team off balance right alongside aces and faults, and adjust for how strong the opposing receivers are.
 - **Better track of tough passes (now with dive & sprint tracking):** Serves get proper credit when they force a low shank, a tight overpass, the enemy setter to take the first ball, a non-setter to step in and set, a wild high-charge rescue set, or a deep pass past 11 m (worth even more when the passer has to dive). On replays with court snapshots, forcing **two or more defenders to dive or roll** or making the receiver **cover 4.5 m+ to reach the serve** now earns extra disruption credit too. A clean second-touch attack or tip by the setter counts against the server instead of looking like disruption.
 - **New pure Disruption score and cleaner Disrupt %:** The Server leaderboard now shows `Disr-RAPM` / **Disrupt** (how much a serve disrupts passing even without scoring an ace) and an updated **Disrupt %** (how often a received serve stops a clean pass and set).
 
-![Last 14d Role Trends example card](changelog-2026-12-28-trends.svg)
+![Last 14d Role Trends example card](changelog/2026-12-28-trends.svg)
 
 - **See your recent progress in every role:** Open any player's **Player Card → Roles** tab to compare their **last 14 days** straight against their own earlier games for Spiker, Setter, Libero, Server, and Blocker, along with everyday stats like kill %, error %, attackable %, serve passing, digging, ace %, fault %, and stuff %.
 - **Quick 14d trend badges:** Your **matches** sidebar role cards (offense, setting, libero) and the **Advanced → Players** summary now show a short **14d** arrow badge only once you have enough recent plays, so improving players stand out even when all-time totals move slowly.
 
-![Higher role leaderboard minimums: Before vs Now](changelog-2026-12-28-minimums.svg)
+![Higher role leaderboard minimums: Before vs Now](changelog/2026-12-28-minimums.svg)
 
 - **Higher minimums for Spiker, Setter, and Libero:** To stop short hot streaks from jumping near the top, main leaderboards now require at least **200 attacks & 750 rallies** for Spiker, **300 setting actions & 600 rallies** for Setter, and **200 first-contact passes & 750 rallies** for Libero. Smaller samples stay viewable with **Include <600R** or **Include <750R**.
 
-![Match Recap EPA Breakdown example hover card](changelog-2026-12-28-epa-breakdown.svg)
+![Match Recap EPA Breakdown example hover card](changelog/2026-12-28-epa-breakdown.svg)
 
 - **See what drove your Match EPA:** Hover over (or tap on mobile) any player's **EPA** score in either the Simple or Advanced Match Recap to open a breakdown across Attacks, 2nd-touch plays, Sets, Blocks, Serves, and Pass & dig. Every row shows play counts, key moments like kills, errors, aces, stuffs, or assists, a quick bar, and numbers that add up exactly to your total EPA.
 - **Guided tour across every Simple tab:** The welcome tour now walks through Home, Player Card, Role Leaders, Head-to-Head, and the top-bar tools, letting first-time visitors search for themselves right from Home, try out **Matches**, **Roles**, and **Duos** live, and pin their profile in one click. New visitors no longer get hit with the **What's new** popup before seeing the site (replay the tour anytime from **About** or **Quick guide** in the footer).
@@ -87,7 +89,7 @@
 
 ## 2026-12-18 — Ranked Stats, Badges, Block Credit & Pinning
 
-![Pin your player profile and see your stats move between updates](changelog-demo.webp)
+![Pin your player profile and see your stats move between updates](changelog/demo.webp)
 
 - **Fairer Overall Impact (VPM):** Overall Impact now automatically picks the best balance between team results (adjusted for who you played against) and individual play scores each update, so strong players who face tougher lobbies stop getting dragged down.
 - **Ranked-only leaderboards & player stats:** Switch the Home top-players toggle or a Player Card to **ranked** to see ranked win rate, skill rating, and impact scores built strictly from ranked matches. (Ranked samples are smaller, so expect bigger swings.)

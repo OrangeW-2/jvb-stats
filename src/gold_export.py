@@ -67,15 +67,16 @@ RANK_BADGE_ASSETS: tuple[str, ...] = (
 
 CHANGELOG_ASSETS: tuple[str, ...] = (
     "CHANGELOG.md",
-    "changelog-demo.webp",
-    "changelog-2026-12-28-serve.svg",
-    "changelog-2026-12-28-minimums.svg",
-    "changelog-2026-12-28-trends.svg",
-    "changelog-2026-12-28-epa-breakdown.svg",
-    "changelog-2026-12-29-roles.svg",
-    "changelog-2026-12-29-serve-aces.svg",
-    "changelog-2026-12-29-setter-drops.svg",
-    "changelog-2026-12-29-open-drops.svg",
+    "changelog/demo.webp",
+    "changelog/2026-12-28-serve.svg",
+    "changelog/2026-12-28-minimums.svg",
+    "changelog/2026-12-28-trends.svg",
+    "changelog/2026-12-28-epa-breakdown.svg",
+    "changelog/2026-12-29-roles.svg",
+    "changelog/2026-12-29-serve-aces.svg",
+    "changelog/2026-12-29-setter-drops.svg",
+    "changelog/2026-12-29-open-drops.svg",
+    "changelog/2027-01-01-norm-scale.svg",
 )
 
 STATIC_ROOT_ASSETS: tuple[str, ...] = (

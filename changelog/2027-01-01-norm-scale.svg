@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 248" role="img" aria-label="Before and now comparison showing Spiker, Setter, and Server ratings moving to one shared 100-point scale">
+  <rect x="1" y="1" width="718" height="246" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">One 100-point scale for every role</text>
+
+  <!-- Left panel: Before -->
+  <rect x="28" y="52" width="310" height="134" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="44" y="75" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#64748b">Before</text>
+
+  <!-- 0.0 guide line -->
+  <line x1="168" y1="88" x2="168" y2="174" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <text x="168" y="83" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="800" fill="#64748b">0.0</text>
+
+  <!-- Spiker: wide bar from avg 0.0 to #1 +10.8 -->
+  <text x="44" y="109" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#c2410c">Spiker</text>
+  <rect x="134" y="99" width="136" height="10" rx="5" fill="#c2410c" opacity="0.24"/>
+  <circle cx="168" cy="104" r="4.5" fill="#ffffff" stroke="#c2410c" stroke-width="2.2"/>
+  <circle cx="270" cy="104" r="4.5" fill="#c2410c"/>
+  <text x="324" y="109" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#475569">+10.8</text>
+
+  <!-- Setter: tiny squished bar from avg 0.0 to #1 +3.7 -->
+  <text x="44" y="138" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#2563eb">Setter</text>
+  <rect x="155" y="128" width="49" height="10" rx="5" fill="#2563eb" opacity="0.24"/>
+  <circle cx="168" cy="133" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.2"/>
+  <circle cx="204" cy="133" r="4.5" fill="#2563eb"/>
+  <text x="324" y="138" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#b91c1c">+3.7</text>
+
+  <!-- Server: shifted left of 0.0 (avg -1.0) -->
+  <text x="44" y="167" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#be185d">Server</text>
+  <rect x="138" y="157" width="108" height="10" rx="5" fill="#be185d" opacity="0.24"/>
+  <circle cx="155" cy="162" r="4.5" fill="#ffffff" stroke="#b91c1c" stroke-width="2.2"/>
+  <circle cx="246" cy="162" r="4.5" fill="#be185d"/>
+  <text x="324" y="167" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#475569">+8.3</text>
+
+  <!-- Center arrow -->
+  <path d="M348 119 L371 119 M364 111 L372 119 L364 127" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+
+  <!-- Right panel: Now -->
+  <rect x="382" y="52" width="310" height="134" rx="14" fill="#f5f8fc" stroke="#bfdbfe"/>
+  <text x="398" y="75" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#1e3a8a">Now</text>
+
+  <!-- Elite band & 100 guide line -->
+  <rect x="546" y="88" width="102" height="86" rx="6" fill="#16a34a" opacity="0.1"/>
+  <text x="597" y="83" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="800" fill="#15803d">Elite 117+</text>
+  <line x1="518" y1="88" x2="518" y2="174" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <text x="518" y="83" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="800" fill="#1e3a8a">100</text>
+
+  <!-- Spiker aligned -->
+  <text x="398" y="109" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#c2410c">Spiker</text>
+  <rect x="484" y="99" width="112" height="10" rx="5" fill="#c2410c" opacity="0.24"/>
+  <circle cx="518" cy="104" r="4.5" fill="#ffffff" stroke="#c2410c" stroke-width="2.2"/>
+  <circle cx="596" cy="104" r="4.5" fill="#c2410c"/>
+  <text x="678" y="109" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e3a8a">149</text>
+
+  <!-- Setter aligned -->
+  <text x="398" y="138" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#2563eb">Setter</text>
+  <rect x="484" y="128" width="108" height="10" rx="5" fill="#2563eb" opacity="0.24"/>
+  <circle cx="518" cy="133" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.2"/>
+  <circle cx="592" cy="133" r="4.5" fill="#2563eb"/>
+  <text x="678" y="138" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e3a8a">146</text>
+
+  <!-- Server aligned -->
+  <text x="398" y="167" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#be185d">Server</text>
+  <rect x="486" y="157" width="154" height="10" rx="5" fill="#be185d" opacity="0.24"/>
+  <circle cx="518" cy="162" r="4.5" fill="#ffffff" stroke="#be185d" stroke-width="2.2"/>
+  <circle cx="640" cy="162" r="4.5" fill="#be185d"/>
+  <text x="678" y="167" text-anchor="end" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e3a8a">181</text>
+
+  <!-- Bottom key -->
+  <rect x="28" y="200" width="664" height="34" rx="10" fill="#eef3f9"/>
+  <circle cx="72" cy="217" r="4.5" fill="#ffffff" stroke="#475569" stroke-width="2"/>
+  <text x="83" y="221" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#475569">Avg</text>
+  <circle cx="132" cy="217" r="4.5" fill="#475569"/>
+  <text x="143" y="221" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#475569">#1</text>
+  <line x1="176" y1="209" x2="176" y2="225" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="434" y="221" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#334155">
+    <tspan fill="#64748b">~90 Below</tspan> &#183; <tspan fill="#1e3a8a">100 Avg</tspan> &#183; <tspan fill="#15803d">117+ Elite</tspan> &#183; <tspan fill="#c2410c">125+ Top 5%</tspan>
+  </text>
+</svg>
