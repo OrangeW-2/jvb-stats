@@ -208,10 +208,11 @@
       const s = byK.get(k);
       if (!s || s.norm === null || !Number.isFinite(s.norm)) return "";
       const r = Math.round(s.norm);
+      const cls = !s.qualified ? " is-small" : (r >= NORM_GOLD_MIN ? " is-gold" : "");
       const tip = s.qualified
         ? `${s.label}: ${r} (#${s.rk} of ${s.poolN} · ${s.detail})`
         : `${s.label}: ~${r}* (Small sample · ${s.detail})`;
-      return `<span class="pc-rchip${s.qualified ? "" : " is-small"}" title="${esc(tip)}"><span class="pc-rchip-k" style="color:${s.ink};">${esc(s.short)}</span><span class="pc-rchip-v" style="color:${pcNormInkColor(s.norm, s.qualified)};">${s.qualified ? r : `${r}*`}</span></span>`;
+      return `<div class="pc-rchip${cls}" title="${esc(tip)}"><span class="pc-rchip-k"><span class="pc-rchip-dot" style="background:${s.ink};"></span>${esc(s.short)}</span><span class="pc-rchip-v" style="color:${pcNormInkColor(s.norm, s.qualified)};">${s.qualified ? r : `~${r}*`}</span></div>`;
     }).filter(Boolean).join("");
     return chips ? `<div class="pc-role-strip">${chips}</div>` : "";
   }
