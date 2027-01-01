@@ -958,9 +958,9 @@ def iter_sqlite_pbp_rallies(db_path: pathlib.Path) -> list[dict[str, Any]]:
             gc.enable()
 
 
-def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int = 30) -> list[dict[str, str]]:
-    """Return the latest `limit` recent upload records ordered by (at, name, sid4)."""
-    if limit <= 0:
+def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int | None = 30) -> list[dict[str, str]]:
+    """Return the latest `limit` upload records (or all when limit is None) ordered by (at, name, sid4)."""
+    if limit is not None and limit <= 0:
         return []
     conn = _open_existing_db(db_path)
     try:
@@ -969,7 +969,8 @@ def iter_sqlite_recent_uploads(db_path: pathlib.Path, limit: int = 30) -> list[d
         ).fetchall()
     finally:
         conn.close()
-    return [{"name": nm, "sid4": sid4, "at": at} for nm, sid4, at in rows][-limit:]
+    out = [{"name": nm, "sid4": sid4, "at": at} for nm, sid4, at in rows]
+    return out if limit is None else out[-limit:]
 
 
 def _is_allowed_mode_team(mode: str, team_a: list[str], team_b: list[str], cpu_key: str) -> bool:

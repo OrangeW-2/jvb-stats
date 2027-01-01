@@ -730,7 +730,7 @@ def build_site(
             if (history_in is not None or history_out is not None)
             else None
         )
-        _uploads_fut = bg_ex.submit(em.extract_recent_uploads, submissions_dir)
+        _uploads_fut = bg_ex.submit(em.extract_recent_uploads, submissions_dir, None)
 
         t_roles0 = time.perf_counter()
         roles_res, role_ctx = rm.compute_role_metrics(
@@ -852,7 +852,9 @@ def build_site(
                 len(mmr_players), matches, match_grades, packed, match_to_sess,
                 mmr_key_to_idx, role_ctx.get("role_code"), role_ctx.get("role_delta"), radar_ev,
             )
-        recent_uploads = _uploads_fut.result()
+        all_uploads = _uploads_fut.result()
+        recent_uploads = all_uploads[-30:]
+        contributors = em.compute_contributors(all_uploads, mmr_objs, pbp_res["pbp_rows"], min_uploads=15)
         t_roles = time.perf_counter()
 
         bundle = {
@@ -876,7 +878,7 @@ def build_site(
             "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
             "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
             "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
-            "supporters": supporters,
+            "supporters": supporters, "contributors": contributors,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
             "_mmr_t14": mmr_t14, "_pbp_t14": pbp_only_t14,
             "_player_radars": player_radars,

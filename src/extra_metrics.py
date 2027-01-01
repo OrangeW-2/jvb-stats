@@ -560,8 +560,8 @@ def extract_official_ranks(
     return {k: v[2] for k, v in latest.items()}
 
 
-def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30) -> list[dict[str, str]]:
-    """Collect recent player upload records (name, sid4, at) from corpus and submission bundles."""
+def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int | None = 30) -> list[dict[str, str]]:
+    """Collect player upload records (name, sid4, at) from corpus and submission bundles."""
     if not submissions_dir or not submissions_dir.exists():
         return []
     import corpus_db
@@ -581,7 +581,8 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
 
     db_path = corpus_db.find_corpus_db(submissions_dir)
     if db_path is not None:
-        for u in corpus_db.iter_sqlite_recent_uploads(db_path, limit=limit * 4):
+        db_lim = None if limit is None else limit * 4
+        for u in corpus_db.iter_sqlite_recent_uploads(db_path, limit=db_lim):
             record(u)
 
     for _, doc in r2_sync.iter_json_gz_docs(submissions_dir):
@@ -599,7 +600,44 @@ def extract_recent_uploads(submissions_dir: pathlib.Path | None, limit: int = 30
         except Exception as exc:
             print(f"WARN: Failed reading upload manifest from {zp}: {exc}", file=sys.stderr)
 
-    return sorted(uploads.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))[-limit:]
+    out = sorted(uploads.values(), key=lambda x: (x["at"], x["name"], x["sid4"]))
+    return out if limit is None else out[-limit:]
+
+
+def compute_contributors(
+    uploads: list[dict[str, str]],
+    mmr_objs: list[dict[str, Any]],
+    pbp_rows: list[dict[str, Any]],
+    min_uploads: int = 15,
+) -> dict[str, list[list[int]]]:
+    """Identify players with >= min_uploads, matching both sid4 and display name to block last-4 collisions."""
+    if not uploads:
+        return {"mmr": [], "pbp": []}
+    counts: Counter[str] = Counter()
+    names_by_sid4: dict[str, set[str]] = defaultdict(set)
+    for u in uploads:
+        sid4 = str(u.get("sid4") or "").strip()
+        nm = str(u.get("name") or "").strip().lower()
+        if not sid4 or not nm or nm == "community":
+            continue
+        counts[sid4] += 1
+        names_by_sid4[sid4].add(nm)
+    elig = {s: c for s, c in counts.items() if c >= min_uploads}
+    if not elig:
+        return {"mmr": [], "pbp": []}
+
+    def _match(rows: list[dict[str, Any]]) -> list[list[int]]:
+        out: list[list[int]] = []
+        for i, r in enumerate(rows):
+            sid4 = str(r.get("sid4") or "").strip()
+            if sid4 not in elig:
+                continue
+            nm = str(r.get("name") or "").strip().lower()
+            if nm in names_by_sid4[sid4]:
+                out.append([i, elig[sid4]])
+        return out
+
+    return {"mmr": _match(mmr_objs), "pbp": _match(pbp_rows)}
 
 
 def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:

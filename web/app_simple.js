@@ -437,7 +437,7 @@
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
-              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(p) ? " is-supporter" : ""}">${esc(p.name)}</span>${supporterMarkHtml(p)}${dupTagHtml(dups, p)}${roleTagsHtml(badges)}</div>
+              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(p) ? " is-supporter" : (isContributorRow(p) ? " is-contributor" : "")}">${esc(p.name)}</span>${supporterMarkHtml(p)}${contributorMarkHtml(p)}${dupTagHtml(dups, p)}${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${esc(recStr)}</span>
             </div>
           </div>
@@ -481,7 +481,7 @@
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
-              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(m) ? " is-supporter" : ""}">${esc(m.name)}</span>${supporterMarkHtml(m)}${dupTagHtml(dups, m)}${roleTagsHtml(badges)}</div>
+              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(m) ? " is-supporter" : (isContributorRow(m) ? " is-contributor" : "")}">${esc(m.name)}</span>${supporterMarkHtml(m)}${contributorMarkHtml(m)}${dupTagHtml(dups, m)}${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${m.w}-${m.l} (${Math.round(m.win_pct)}% win rate)${streakTxt}</span>
             </div>
           </div>
@@ -521,7 +521,7 @@
           <button type="button" class="s-podium-row" data-pod-role="${k}" data-pod-i="${i}" title="Open ${esc(r.name)}'s Player Card">
             <span class="s-row-left" style="gap:8px;">
               <span style="min-width:18px;font-weight:800;color:${cfg.ink};font-variant-numeric:tabular-nums;">${i + 1}.</span>
-              <span class="s-row-title${isSupporterRow(r) ? " is-supporter" : ""}" style="font-size:var(--text-sm);">${esc(r.name)}</span>${supporterMarkHtml(r)}
+              <span class="s-row-title${isSupporterRow(r) ? " is-supporter" : (isContributorRow(r) ? " is-contributor" : "")}" style="font-size:var(--text-sm);">${esc(r.name)}</span>${supporterMarkHtml(r)}${contributorMarkHtml(r)}
             </span>
             <span class="muted tabnum" style="flex-shrink:0;">${esc(cfg.podiumStat(r))}</span>
           </button>`).join("")}
@@ -644,7 +644,7 @@
       const rowsHtml = shown.map(({ r, eff }, idx) => `<button type="button" class="s-row s-role-row" data-ri="${idx}" title="Open ${esc(r.name)}'s Player Card">
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
-            <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title${isSupporterRow(r) ? " is-supporter" : ""}">${esc(r.name)}</span>${supporterMarkHtml(r)}${dupTagHtml(dups, r)}</div><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
+            <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title${isSupporterRow(r) ? " is-supporter" : (isContributorRow(r) ? " is-contributor" : "")}">${esc(r.name)}</span>${supporterMarkHtml(r)}${contributorMarkHtml(r)}${dupTagHtml(dups, r)}</div><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
           </div>
           ${cfg.cols.map(c => `<span class="s-role-col ${c.main ? "is-main" : ""}">${cellHtml(c, r, eff)}</span>`).join("")}
           <div class="s-role-mob">${cfg.cols.map(c => `<span>${esc(c.lbl)} ${c.norm ? cellHtml(c, r, eff) : `<b style="color:var(--ink);">${esc(c.val(r, eff))}</b>`}</span>`).join("")}</div>

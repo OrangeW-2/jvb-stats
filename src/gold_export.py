@@ -24,6 +24,7 @@ ELO_SCALE = 400.0
 CSS_FILES: tuple[str, ...] = (
     "app_base.css",
     "app_simple.css",
+    "app_badges.css",
     "app_tour.css",
     "app_match_modal.css",
 )
@@ -102,6 +103,7 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "roles",
     "specialists",
     "supporters",
+    "contributors",
 )
 
 _THEME_INIT_JS = (
@@ -243,9 +245,11 @@ def _compute_data_ver(
     matches: list[list[Any]],
     mmr_players: list[list[Any]],
     supporters: dict[str, Any] | None = None,
+    contributors: dict[str, Any] | None = None,
 ) -> str:
     last_ts = str(matches[-1][0]) if matches else ""
     sup_sig = json.dumps(supporters, sort_keys=True, separators=(",", ":")) if supporters else ""
+    con_sig = json.dumps(contributors, sort_keys=True, separators=(",", ":")) if contributors else ""
     sig = "|".join([
         str(meta.get("generated_utc", "")),
         str(len(matches)),
@@ -255,6 +259,7 @@ def _compute_data_ver(
         str(meta.get("box_matches", 0)),
         last_ts,
         sup_sig,
+        con_sig,
     ])
     return hashlib.sha256(sig.encode("utf-8")).hexdigest()[:10]
 
@@ -567,7 +572,9 @@ def export_site(
     player_radars = bundle.get("_player_radars") or pr.compute_player_radars(len(mmr_players), matches, match_grades)
     t_ge_hist = time.perf_counter()
 
-    data_ver = _compute_data_ver(bundle["meta"], matches, mmr_players, bundle.get("supporters"))
+    data_ver = _compute_data_ver(
+        bundle["meta"], matches, mmr_players, bundle.get("supporters"), bundle.get("contributors")
+    )
     summary_meta = dict(bundle["meta"])
     summary_meta.update({
         "split": True,

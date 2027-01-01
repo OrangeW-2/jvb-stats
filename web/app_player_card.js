@@ -317,7 +317,7 @@
       return `<div class="pc-banner-left">
         <div class="pc-identity">
           <div class="pc-banner-top-row">
-            <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${supporterPillHtml(isSupporterRow(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+            <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${supporterPillHtml(isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
             ${headerActionsHtml || ""}
           </div>
           <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
@@ -360,7 +360,7 @@
           ${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
           <div style="min-width:0;flex:1;">
             <div class="pc-banner-top-row">
-              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${supporterPillHtml(isSupporterRow(pl) || isSupporterRow(pbp))}${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
+              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${supporterPillHtml(isSupporterRow(pl) || isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pl) || contribUploadCount(pbp))}${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
               ${headerActionsHtml || ""}
             </div>
             <div class="pc-tier-sub tabnum">${metaParts.filter(Boolean).join(" · ")}</div>
@@ -389,7 +389,9 @@
     if (filtEl) { filtEl.classList.add("hidden"); filtEl.innerHTML = ""; }
 
     const heroEl = document.getElementById("pc-hero");
-    heroEl.classList.toggle("is-supporter", isSupporterRow(pbp));
+    const pbpSup = isSupporterRow(pbp);
+    heroEl.classList.toggle("is-supporter", pbpSup);
+    heroEl.classList.toggle("is-contributor", !pbpSup && isContributorRow(pbp));
     heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(null, pbp, true, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
@@ -505,7 +507,9 @@
     if (tlReady && state.pcOvScope === "recent") scopedGames = scopedGames.slice(-20);
 
     const heroEl = document.getElementById("pc-hero");
-    heroEl.classList.toggle("is-supporter", isSupporterRow(pl) || isSupporterRow(pbp));
+    const plSup = isSupporterRow(pl) || isSupporterRow(pbp);
+    heroEl.classList.toggle("is-supporter", plSup);
+    heroEl.classList.toggle("is-contributor", !plSup && (isContributorRow(pl) || isContributorRow(pbp)));
     heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(pl, pbp, false, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(pl, pbp, false);

@@ -1230,6 +1230,48 @@ def test_supporters_hash_validation_and_export(tmp_path: pathlib.Path) -> None:
     assert sid not in (out_b.parent / "data" / "summary.json").read_text(encoding="utf-8")
 
 
+def test_contributors_threshold_and_sid4_collision_guard(tmp_path: pathlib.Path) -> None:
+    import extra_metrics as em
+    import gold_export as ge
+
+    uploads = [
+        {"name": "Cinshay", "sid4": "…9447", "at": f"2026-12-{(i % 28) + 1:02d}T12:00:00Z"}
+        for i in range(15)
+    ] + [
+        {"name": "Almost", "sid4": "…1111", "at": f"2026-12-{(i % 28) + 1:02d}T12:00:00Z"}
+        for i in range(14)
+    ]
+    mmr_objs = [
+        {"name": "Cinshay", "sid4": "…9447"},
+        {"name": "rockyroad", "sid4": "…9447"},  # same sid4, different name
+        {"name": "Almost", "sid4": "…1111"},
+    ]
+    pbp_rows = [
+        {"name": "cinshay", "sid4": "…9447"},  # case-insensitive match
+        {"name": "Toxic Ronaldo", "sid4": "…9447"},
+    ]
+    res = em.compute_contributors(uploads, mmr_objs, pbp_rows, min_uploads=15)
+    assert res == {"mmr": [[0, 15]], "pbp": [[0, 15]]}
+
+    base_bundle = {
+        "meta": {"generated_utc": "2026-01-01 00:15 UTC", "mmr_matches": 1, "mmr_players": 2, "pbp_rallies": 0, "pbp_contacts": 0, "box_matches": 0},
+        "mmr_players": [["Alice", "…0001", 1520.0, 1510.0, 1, 1, 0, 12.0, None], ["Bob", "…0002", 1480.0, 1490.0, 1, 0, 1, 12.0, None]],
+        "matches": [["2026-01-01 00:00", "4v4", "gym", 2, 0, 1, [0], [1], 1, "m0000000001"]],
+        "pbp_players": [],
+        "contributors": {"mmr": [], "pbp": []},
+    }
+    web_dir = pathlib.Path(__file__).resolve().parent.parent / "web"
+    out_a = tmp_path / "con_a" / "index.html"
+    out_b = tmp_path / "con_b" / "index.html"
+    ge.export_site(base_bundle, web_dir, out_a, split=True, player_buckets=2, match_buckets=2)
+    ge.export_site({**base_bundle, "contributors": {"mmr": [[0, 15]], "pbp": []}}, web_dir, out_b, split=True, player_buckets=2, match_buckets=2)
+    sum_a = json.loads((out_a.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    sum_b = json.loads((out_b.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    assert sum_a["contributors"] == {"mmr": [], "pbp": []}
+    assert sum_b["contributors"] == {"mmr": [[0, 15]], "pbp": []}
+    assert sum_a["meta"]["data_ver"] != sum_b["meta"]["data_ver"]
+
+
 def test_supporter_cli_resolution_and_roundtrip(tmp_path: pathlib.Path) -> None:
     import importlib.util
 

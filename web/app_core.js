@@ -34,17 +34,24 @@
   const SUPPORTER_KEYS = new Set();
   const OWNER_KEYS = new Set();
 
+  const _conRaw = SITE_DATA.contributors || {};
+  const CONTRIB_MMR_N = new Map((Array.isArray(_conRaw.mmr) ? _conRaw.mmr : []).map(([i, n]) => [i, n]));
+  const CONTRIB_PBP_N = new Map((Array.isArray(_conRaw.pbp) ? _conRaw.pbp : []).map(([i, n]) => [i, n]));
+  const CONTRIB_KEY_N = new Map();
+
   const mmrPlayers = SITE_DATA.mmr_players.map((r, i) => {
     const nm = safeName(r[0], r[1]), isOwner = OWNER_MMR.has(i), isSup = isOwner || SUPPORTER_MMR.has(i);
+    const contribN = CONTRIB_MMR_N.get(i) || 0;
     if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
     if (isOwner) OWNER_KEYS.add(nm + "::" + r[1]);
+    if (contribN) CONTRIB_KEY_N.set(nm + "::" + r[1], contribN);
     return {
       idx: i, rank: i + 1, name: nm, id: r[1], bt_mmr: r[2], elo_mmr: r[3],
       gp: r[4], w: r[5], l: r[6], bt_se: r[7] ?? null,
       official_rk: (r[8] !== undefined && r[8] !== null) ? r[8] : null,
       win_pct: r[4] ? (100 * r[5] / r[4]) : 0,
       peak_elo: r[9] ?? r[3], low_elo: r[10] ?? r[3], cur_streak: r[11] ?? 0, longest_win: r[12] ?? 0,
-      is_supporter: isSup, is_owner: isOwner,
+      is_supporter: isSup, is_owner: isOwner, is_contributor: contribN > 0, contrib_n: contribN,
       timeline: IS_SPLIT_DATA ? null : [], _perf: null, _hist: null,
       _rad: (!IS_SPLIT_DATA && SITE_DATA.player_radars) ? (SITE_DATA.player_radars[String(i)] || null) : null
     };
@@ -97,8 +104,10 @@
     const nm = safeName(r[0], r[1]);
     const isOwner = (r[2] >= 0 && OWNER_MMR.has(r[2])) || (!isRanked && OWNER_PBP.has(i)) || OWNER_KEYS.has(nm + "::" + r[1]);
     const isSup = isOwner || (r[2] >= 0 && SUPPORTER_MMR.has(r[2])) || (!isRanked && SUPPORTER_PBP.has(i)) || SUPPORTER_KEYS.has(nm + "::" + r[1]);
+    const contribN = (r[2] >= 0 ? CONTRIB_MMR_N.get(r[2]) : 0) || (!isRanked ? (CONTRIB_PBP_N.get(i) || 0) : 0) || (CONTRIB_KEY_N.get(nm + "::" + r[1]) || 0);
     if (isSup) SUPPORTER_KEYS.add(nm + "::" + r[1]);
     if (isOwner) OWNER_KEYS.add(nm + "::" + r[1]);
+    if (contribN) CONTRIB_KEY_N.set(nm + "::" + r[1], contribN);
     return {
       idx: i, name: nm, id: r[1], mmr_idx: r[2], arch: r[3], qualified: r[3] !== 4,
       vpm: r[4], o_vpm: r[5], d_vpm: r[6], v_eff: r[7], epa_100r: r[8], o_epa_100r: r[9], d_epa_100r: r[10],
@@ -108,7 +117,7 @@
       box_m: r[29], box_mvp_r: r[30], box_margin: r[31], box_bpm8: r[32],
       vpm_se: r[33] ?? null, rec_vpm: r[34] ?? null, rec_veff: r[35] ?? null, rec_r: r[36] ?? 0, pbp_s: r[37] ?? 0,
       box_r: r[38] ? { pts: r[38][0], spk: r[38][1], blk: r[38][2], rcv: r[38][3], set: r[38][4], ast: r[38][5], ace: r[38][6], dig: r[38][7] } : null,
-      is_supporter: isSup, is_owner: isOwner,
+      is_supporter: isSup, is_owner: isOwner, is_contributor: contribN > 0, contrib_n: contribN,
       custom_vpm: r[4], custom_war: r[20]
     };
   }
@@ -132,6 +141,21 @@
   function supporterMarkHtml(r) {
     if (isOwnerRow(r)) return `<span class="sup-mark is-owner" title="jvb-stats Owner" aria-label="Site Owner">${SUP_SPARK_SVG}</span>`;
     return isSupporterRow(r) ? `<span class="sup-mark" title="jvb-stats Supporter" aria-label="Supporter">${SUP_SPARK_SVG}</span>` : "";
+  }
+  const CONTRIB_SVG = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V2.5M4.5 6 8 2.5 11.5 6M2.5 12.5h11"/></svg>`;
+  function contribUploadCount(r) {
+    if (!r) return 0;
+    if (r.contrib_n) return r.contrib_n;
+    if (typeof r.mmr_idx === "number" && r.mmr_idx >= 0 && CONTRIB_MMR_N.has(r.mmr_idx)) return CONTRIB_MMR_N.get(r.mmr_idx);
+    return (r.name && r.id && CONTRIB_KEY_N.get(r.name + "::" + r.id)) || 0;
+  }
+  function isContributorRow(r) { return contribUploadCount(r) > 0; }
+  function contributorMarkHtml(r) {
+    const n = contribUploadCount(r);
+    return n > 0 ? `<span class="contrib-mark" title="Replay Contributor (${n} uploads)" aria-label="Contributor">${CONTRIB_SVG}</span>` : "";
+  }
+  function contributorPillHtml(n) {
+    return n > 0 ? `<span class="contrib-pill" title="Uploaded ${n} replay bundles to keep jvb-stats updated">${CONTRIB_SVG}<span>Contributor</span></span>` : "";
   }
   function supporterPillHtml(isSup) {
     return isSup ? `<a class="sup-pill" href="${KOFI_URL}" target="_blank" rel="noopener noreferrer" title="Helps keep jvb-stats running on Ko-fi">${SUP_BALL_SVG}<span>Supporter</span></a>` : "";

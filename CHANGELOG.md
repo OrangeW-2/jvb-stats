@@ -1,12 +1,13 @@
 # What's New
 
-## 2027-01-01 — 100-Scale Role Ratings, Colors & Cleaner Top Players
+## 2027-01-01 — 100-Scale Ratings, Top Players & Contributor Badges
 
 ![Simple role ratings before and now on one shared 100-point scale](changelog/2027-01-01-norm-scale.svg)
 
 - **One shared 100-point scale across all Simple role ratings:** Previously, **Spiker Eff** (overall hitting rating), **Setter Eff** (setting rating), **Libero Eff** (overall defense rating), **Serve Eff** (serving rating), and **Block Eff** (blocking rating) all had different score ranges, so a top setter's `+3.7` looked much smaller than a top spiker's `+10.8`, and most servers sat below `0.0`. In Simple mode, every role rating (plus **Receives**, **Digs**, **Disrupt** for how hard received serves knock passing off balance, **Compare**, **Player Card** role bars, hexagon hover numbers, and 14-day role trends) now uses one shared scale where **100** is an average qualified player in that role, **~117+** is Elite, and **~125+** is top 5%. Advanced mode still shows the raw per-100-play numbers.
 - **Color-coded score pills & 5-role snapshot on Player Cards:** Role ratings now share one clean color scale (**130+** gold standout, **115–129** green, **95–114** neutral, **85–94** muted amber, below **85** soft red, and dashed gray for small samples) across Role Leaderboards, Compare, and Player Card skill bars (which now also mark the `100` average line and sort strongest roles first). Player Cards also show a compact 5-role snapshot strip (`SPK`, `SET`, `LIB`, `SRV`, `BLK`) right under the hexagon.
 - **Cleaner Top Players leaderboard in Simple mode:** Replaced the near-duplicate `RAPM` column with **Offense** and **Defense** (which add up directly to **VPM**), renamed `EPA / 100R` to **Per-Touch** on the same shared `100`-point color scale, pulled **MMR** into its own sortable column, colored **VPM** with the 5-step tier scale instead of all bright green, and clarified the leaderboard toggle labels (**impact**, **skill rating**, **ranked**).
+- **Replay Contributor badges (15+ uploads):** Players who have uploaded 15 or more replay bundles now get a green-glow Player Card banner, a **Contributor** badge, and a small green upload icon next to their name on leaderboards (Supporters who also upload 15+ keep their gold banner and show both badges).
 
 ## 2026-12-31 — True-to-Game Ball Physics & Aim-Snap Tracking
 
