@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 242" role="img" aria-label="Redesigned Match Recap layout with Simple and Advanced toggle, MVP badge, and scoreboard columns">
+  <rect x="1" y="1" width="718" height="240" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">Full-screen Match Recaps &amp; true box score</text>
+
+  <!-- Mock modal header -->
+  <rect x="28" y="52" width="664" height="44" rx="12" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="46" y="79" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#1e3a8a">Team A   2 &#8211; 1   Team B</text>
+  <rect x="524" y="61" width="152" height="26" rx="8" fill="#ffffff" stroke="#93c5fd"/>
+  <rect x="527" y="64" width="70" height="20" rx="6" fill="#2563eb"/>
+  <text x="562" y="78" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#ffffff">Simple</text>
+  <text x="636" y="78" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700" fill="#475569">Advanced</text>
+
+  <!-- Mock scoreboard card -->
+  <rect x="28" y="106" width="664" height="82" rx="12" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="46" y="128" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">PLAYER</text>
+  <text x="242" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">EPA</text>
+  <text x="308" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">PTS</text>
+  <text x="380" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">ATK</text>
+  <text x="454" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#1e3a8a">BLK</text>
+  <text x="526" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">SET</text>
+  <text x="594" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">AST</text>
+  <text x="656" y="128" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#64748b">DEF</text>
+  <line x1="42" y1="138" x2="678" y2="138" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <rect x="44" y="148" width="44" height="22" rx="11" fill="#fef3c7" stroke="#f59e0b"/>
+  <text x="66" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="800" fill="#b45309">MVP</text>
+  <text x="98" y="163" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#111827">Player A</text>
+  <text x="242" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#15803d">+4.8</text>
+  <text x="308" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">11</text>
+  <text x="380" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">8/14</text>
+  <rect x="428" y="148" width="52" height="22" rx="7" fill="#dbeafe" stroke="#93c5fd"/>
+  <text x="454" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="800" fill="#1e40af">3</text>
+  <text x="526" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">2</text>
+  <text x="594" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">1</text>
+  <text x="656" y="163" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#334155">9</text>
+
+  <!-- Bottom strip -->
+  <rect x="28" y="198" width="664" height="30" rx="10" fill="#eef3f9"/>
+  <text x="360" y="217" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#334155">Plus dedicated Block column, Pure Set vs 2nd-Touch split, and redesigned Player Card.</text>
+</svg>

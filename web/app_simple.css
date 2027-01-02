@@ -844,6 +844,47 @@
     .s-pin-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
     .mv-wins .mv-win-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    /* What's New / Changelog expandable items */
+    .cl-entry { display: flex; flex-direction: column; gap: 10px; }
+    .cl-img { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid var(--line); }
+    .cl-list { display: flex; flex-direction: column; gap: 6px; }
+    .cl-item {
+      border: 1px solid var(--line-subtle); border-radius: var(--radius-sm);
+      background: var(--surface-subtle); overflow: hidden;
+      transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+    }
+    .cl-item[open] { border-color: var(--line); background: var(--surface); }
+    .cl-item-head {
+      list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; cursor: pointer; font-weight: 700; font-size: var(--text-body);
+      color: var(--ink); line-height: 1.35; user-select: none;
+    }
+    .cl-item-head::-webkit-details-marker { display: none; }
+    .cl-item-head:hover { background: var(--surface-hover); }
+    .cl-item-title { min-width: 0; }
+    .cl-item-title code, .cl-item-body code { font-size: 0.86em; }
+    .cl-item-chev {
+      width: 7px; height: 7px; flex-shrink: 0; margin-right: 2px;
+      border-right: 2px solid var(--ink-muted); border-bottom: 2px solid var(--ink-muted);
+      transform: rotate(-45deg); transition: transform 150ms var(--ease), border-color 150ms var(--ease);
+    }
+    .cl-item[open] > .cl-item-head .cl-item-chev,
+    .cl-older[open] > .cl-older-head .cl-item-chev { transform: rotate(45deg); border-color: var(--accent); }
+    .cl-item-body { padding: 0 12px 10px 12px; color: var(--ink-muted); font-size: var(--text-sm); line-height: 1.5; }
+    .cl-item-body strong { color: var(--ink); }
+    .cl-item-plain {
+      padding: 9px 12px; border: 1px solid var(--line-subtle); border-radius: var(--radius-sm);
+      background: var(--surface-subtle); color: var(--ink); font-size: var(--text-body); line-height: 1.45;
+    }
+    .cl-older { border-top: 1px solid var(--line); padding-top: 10px; }
+    .cl-older-head {
+      list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      cursor: pointer; font-weight: 700; padding: 4px 2px; color: var(--ink); user-select: none;
+    }
+    .cl-older-head::-webkit-details-marker { display: none; }
+    .cl-older-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+
     @media (max-width: 640px) {
       .nav-pin-btn { max-width: 112px; }
     }

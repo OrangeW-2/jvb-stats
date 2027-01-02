@@ -30,7 +30,19 @@
     function renderImg(src, alt, isLatest) {
       const imgSrc = safeImgSrc(src);
       if (!imgSrc) return "";
-      return `<img src="${esc(imgSrc)}" alt="${esc(alt)}" loading="${isLatest ? "eager" : "lazy"}" decoding="async" style="width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--line);" />`;
+      return `<img class="cl-img" src="${esc(imgSrc)}" alt="${esc(alt)}" loading="${isLatest ? "eager" : "lazy"}" decoding="async" />`;
+    }
+
+    function renderItem(raw) {
+      const m = String(raw || "").trim().match(/^\*\*([^*]+?)\*\*\s*(.*)$/);
+      if (m) {
+        const head = m[1].trim().replace(/:\s*$/, "");
+        const body = m[2].trim().replace(/^[:\u2014\u2013-]\s*/, "");
+        if (head && body) {
+          return `<details class="cl-item"><summary class="cl-item-head"><span class="cl-item-title">${fmtInline(head)}</span><span class="cl-item-chev" aria-hidden="true"></span></summary><div class="cl-item-body">${fmtInline(body)}</div></details>`;
+        }
+      }
+      return `<div class="cl-item-plain">${fmtInline(raw)}</div>`;
     }
 
     function renderEntry(entry, isLatest) {
@@ -39,22 +51,22 @@
         inner = entry.blocks.map(b => {
           if (b.type === "image") return renderImg(b.src, b.alt || entry.title, isLatest);
           if (b.type === "list" && Array.isArray(b.items) && b.items.length) {
-            return `<ul class="about-list" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${b.items.map(item => `<li>${fmtInline(item)}</li>`).join("")}</ul>`;
+            return `<div class="cl-list">${b.items.map(renderItem).join("")}</div>`;
           }
           return "";
         }).join("");
       } else {
         const imgHtml = renderImg(entry.image, entry.image_alt || entry.title, isLatest);
-        const listHtml = (entry.items || []).map(item => `<li>${fmtInline(item)}</li>`).join("");
-        inner = `${imgHtml}${listHtml ? `<ul class="about-list" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${listHtml}</ul>` : ""}`;
+        const listHtml = (entry.items || []).map(renderItem).join("");
+        inner = `${imgHtml}${listHtml ? `<div class="cl-list">${listHtml}</div>` : ""}`;
       }
       const head = isLatest
         ? `<div class="between" style="gap:10px;align-items:baseline;flex-wrap:wrap;"><h3 style="margin:0;">${esc(entry.title)}</h3><span class="muted tabnum">${esc(entry.date)}</span></div>`
-        : `<summary style="cursor:pointer;font-weight:700;padding:4px 0;">${esc(entry.date)} &mdash; ${esc(entry.title)}</summary>`;
+        : `<summary class="cl-older-head"><span>${esc(entry.date)} &mdash; ${esc(entry.title)}</span><span class="cl-item-chev" aria-hidden="true"></span></summary>`;
       if (isLatest) {
-        return `<div style="display:flex;flex-direction:column;gap:12px;">${head}${inner}</div>`;
+        return `<div class="cl-entry">${head}${inner}</div>`;
       }
-      return `<details style="border-top:1px solid var(--line);padding-top:10px;">${head}<div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">${inner}</div></details>`;
+      return `<details class="cl-older">${head}<div class="cl-older-body">${inner}</div></details>`;
     }
 
     function markSeen() {

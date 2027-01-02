@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 202" role="img" aria-label="Blame transfers off setters and passers onto whiffing spikers and teammates who let open balls drop">
+  <rect x="1" y="1" width="718" height="200" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">Teammate misses move off setters &amp; passers</text>
+
+  <!-- Left panel: Spiker whiff -->
+  <rect x="28" y="52" width="320" height="94" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="44" y="74" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e293b">Spiker jumps &amp; whiffs hittable set</text>
+  <rect x="44" y="90" width="96" height="36" rx="10" fill="#dcfce7" stroke="#86efac"/>
+  <text x="92" y="106" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#166534">Setter</text>
+  <text x="92" y="120" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#15803d">0.00 EPA</text>
+  <path d="M150 108 L176 108 M169 101 L177 108 L169 115" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <rect x="186" y="90" width="146" height="36" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
+  <text x="259" y="106" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#991b1b">Whiffing Spiker</text>
+  <text x="259" y="120" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#b91c1c">Attack + Err</text>
+
+  <!-- Right panel: Open-net pop drop -->
+  <rect x="372" y="52" width="320" height="94" rx="14" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="388" y="74" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e293b">High open pop left to drop</text>
+  <rect x="388" y="90" width="96" height="36" rx="10" fill="#dcfce7" stroke="#86efac"/>
+  <text x="436" y="106" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#166534">Passer</text>
+  <text x="436" y="120" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#15803d">0.00 EPA</text>
+  <path d="M494 108 L520 108 M513 101 L521 108 L513 115" stroke="#64748b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <rect x="530" y="90" width="146" height="36" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
+  <text x="603" y="106" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" fill="#991b1b">Watched it drop</text>
+  <text x="603" y="120" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#b91c1c">Dropped ball</text>
+
+  <!-- Bottom strip -->
+  <rect x="28" y="158" width="664" height="30" rx="10" fill="#eef3f9"/>
+  <text x="360" y="177" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#334155">Teammates hustling in from far away are never penalized.</text>
+</svg>

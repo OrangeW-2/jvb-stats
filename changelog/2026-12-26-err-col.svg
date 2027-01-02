@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 218" role="img" aria-label="New Errors column next to Points on Simple Match Recaps showing what counts as an unforced error">
+  <rect x="1" y="1" width="718" height="216" rx="18" fill="#ffffff" stroke="#dce5f0" stroke-width="2"/>
+  <text x="28" y="36" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="18" font-weight="800" fill="#111827">New Errors (err) column on Match Recaps</text>
+
+  <!-- Mini box score bar -->
+  <rect x="28" y="52" width="664" height="44" rx="12" fill="#f5f8fc" stroke="#e2e8f0"/>
+  <text x="52" y="79" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1e293b">Player</text>
+  <text x="206" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">EPA</text>
+  <text x="272" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">pts</text>
+  <rect x="308" y="60" width="68" height="28" rx="8" fill="#fee2e2" stroke="#f87171" stroke-width="1.5"/>
+  <text x="342" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#b91c1c">err</text>
+  <text x="424" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">attack</text>
+  <text x="498" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">blk</text>
+  <text x="562" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">set</text>
+  <text x="630" y="79" text-anchor="middle" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#64748b">def</text>
+
+  <!-- Left box: Counted -->
+  <rect x="28" y="110" width="320" height="86" rx="14" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="44" y="134" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#991b1b">Counts as an error</text>
+  <text x="44" y="156" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#7f1d1d">Bad serves &#183; Hits out or into net</text>
+  <text x="44" y="176" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#7f1d1d">Bad sets &#183; 4-touch &amp; handling faults</text>
+
+  <!-- Right box: Kept separate -->
+  <rect x="372" y="110" width="320" height="86" rx="14" fill="#f5f8fc" stroke="#cbd5e1"/>
+  <text x="388" y="134" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="800" fill="#334155">Kept separate</text>
+  <text x="388" y="156" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Getting stuff-blocked</text>
+  <text x="388" y="176" font-family="Nunito, ui-rounded, Segoe UI, system-ui, sans-serif" font-size="12" font-weight="700" fill="#475569">Missing a dig on a hard spike</text>
+</svg>
