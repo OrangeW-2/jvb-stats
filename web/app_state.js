@@ -379,6 +379,23 @@
 
   const VB_WATERMARK_SVG = `<svg class="vb-watermark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="#ffffff" stroke-width="1.6" /><path stroke="#ffffff" stroke-width="1.4" d="M16 16Q19.6 9.8 16 2M16 16Q19.57 22.22 28.12 23M16 16Q8.83 15.98 3.88 23M17.75 10.51Q23.8 13.6 29.31 11.67M19.88 20.26Q14.18 23.95 13.09 29.69M10.37 17.23Q10.02 10.45 5.6 6.63" /></svg>`;
 
+  function roundedPolyPath(pts, cornerR) {
+    const n = pts.length;
+    let d = "";
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n];
+      const v1x = p0[0] - p1[0], v1y = p0[1] - p1[1];
+      const v2x = p2[0] - p1[0], v2y = p2[1] - p1[1];
+      const l1 = Math.hypot(v1x, v1y) || 1, l2 = Math.hypot(v2x, v2y) || 1;
+      const cr = Math.min(cornerR, l1 * 0.32, l2 * 0.32);
+      const ax = p1[0] + (v1x / l1) * cr, ay = p1[1] + (v1y / l1) * cr;
+      const bx = p1[0] + (v2x / l2) * cr, by = p1[1] + (v2y / l2) * cr;
+      d += (i === 0 ? `M ${ax.toFixed(1)} ${ay.toFixed(1)}` : ` L ${ax.toFixed(1)} ${ay.toFixed(1)}`) +
+           ` Q ${p1[0].toFixed(1)} ${p1[1].toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+    }
+    return d + " Z";
+  }
+
   function rankBadgeHtml(rk) {
     return `<span class="s-rank-badge ${rk === 1 ? "is-r1" : (rk <= 3 ? "is-top" : "")}">${rk}</span>`;
   }

@@ -1,8 +1,16 @@
   // PLAYER CARD 6-AXIS HEXAGON RADAR MODULE
 
   const PC_RAD_WINS = [["7d", "7d"], ["14d", "14d"], ["30d", "1m"], ["all", "all"]];
-  const PC_HEX_LABELS = ["Spiking", "Setting", "Blocking", "Serving", "Digging", "Receiving"];
-  const PC_RAD_W = 356, PC_RAD_H = 248, PC_RAD_CX = 178, PC_RAD_CY = 124, PC_RAD_R = 78;
+  const PC_HEX_LABELS = ["spiking", "setting", "blocking", "serving", "digging", "receiving"];
+  const PC_HEX_COLORS = [
+    "var(--role-spiker)",
+    "var(--role-setter)",
+    "var(--role-blocker)",
+    "var(--role-server)",
+    "var(--role-libero-ink)",
+    "var(--role-libero-ink)"
+  ];
+  const PC_RAD_W = 372, PC_RAD_H = 252, PC_RAD_CX = 186, PC_RAD_CY = 126, PC_RAD_R = 75;
   const PC_RAD_FLOOR = 12;
   const PC_PCT_MIN_N = [20, 35, 10, 20, 20, 20];
   const PC_SRV_EFF_SHRINK = 40;
@@ -14,7 +22,6 @@
   let _pcRadPid = -2;
   let _pcRadWin = "auto";
   let _pcRadMode = "team";
-  let _pcRadGradSeq = 0;
 
   function pcSoftScale(rawVals) {
     const pres = rawVals.filter(v => v !== null && v !== undefined && Number.isFinite(v));
@@ -109,7 +116,7 @@
       const rk = ROLE_STORE[roleK].rankByKey.get(key);
       return (rec.qualified && rk) ? `#${rk} of ${ROLE_STORE[roleK].sorted.length}` : "Small sample";
     };
-    const mk = (lbl, pct, rows) => ({ lbl, pct, has: pct !== null, rows });
+    const mk = (i, pct, rows) => ({ lbl: PC_HEX_LABELS[i], color: PC_HEX_COLORS[i], pct, has: pct !== null, rows });
     const smallRow = (i, n) => [[PC_HEX_META[i][2], `${Number(n).toLocaleString()} (min ${PC_PCT_MIN_N[i]})`]];
     const okSp = !!(sp && sp.att >= PC_PCT_MIN_N[0]);
     const okSt = !!(st && st.act >= PC_PCT_MIN_N[1]);
@@ -118,22 +125,22 @@
     const okDig = !!(lb && lb.dig_n >= PC_PCT_MIN_N[4] && lb.dig_eff !== null);
     const okRcv = !!(lb && lb.sr_n >= PC_PCT_MIN_N[5] && lb.sr_eff !== null);
     return [
-      mk("Spiking", okSp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
+      mk(0, okSp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
         okSp ? [["Spiker Eff", fmtNorm(ROLE_CFG.spiker.eff(sp), SIMPLE_NORM.spiker)], ["True Hit %", fmtPct(sp.true_hit, 1)], ["Rank", rkTxt("spiker", sp)]]
           : (sp && sp.att > 0 ? smallRow(0, sp.att) : [["Spiker", "No data"]])),
-      mk("Setting", okSt ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
+      mk(1, okSt ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
         okSt ? [["Setter Eff", fmtNorm(ROLE_CFG.setter.eff(st), SIMPLE_NORM.setter)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]]
           : (st && st.act > 0 ? smallRow(1, st.act) : [["Setter", "No data"]])),
-      mk("Blocking", okBk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
+      mk(2, okBk ? sPct(ROLE_CFG.blk.eff(bk), ROLE_STORE.blk.vals) : null,
         okBk ? [["Block Eff", fmtNorm(ROLE_CFG.blk.eff(bk), SIMPLE_NORM.blk)], ["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Rank", rkTxt("blk", bk)]]
           : (bk && bk.n > 0 ? smallRow(2, bk.n) : [["Blocker", "No data"]])),
-      mk("Serving", okSr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
+      mk(3, okSr ? sPct(ROLE_CFG.srv.eff(sr), ROLE_STORE.srv.vals) : null,
         okSr ? [["Serve Eff", fmtNorm(ROLE_CFG.srv.eff(sr), SIMPLE_NORM.srv)], ["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Rank", rkTxt("srv", sr)]]
           : (sr && sr.n > 0 ? smallRow(3, sr.n) : [["Server", "No data"]])),
-      mk("Digging", okDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
+      mk(4, okDig ? sPct(lb.dig_eff, _libDigEffRef) : null,
         okDig ? [["Dig Eff", fmtNorm(lb.dig_eff, SIMPLE_NORM.dig)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Digs", lb.dig_n.toLocaleString()]]
           : (lb && lb.dig_n > 0 ? smallRow(4, lb.dig_n) : [["Digs", "No data"]])),
-      mk("Receiving", okRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
+      mk(5, okRcv ? sPct(lb.sr_eff, _libSrEffRef) : null,
         okRcv ? [["Receive Eff", fmtNorm(lb.sr_eff, SIMPLE_NORM.sr)], ["Pass-to-atk", `${fmt(lb.in_sys, 1)}%`], ["Receives", lb.sr_n.toLocaleString()]]
           : (lb && lb.sr_n > 0 ? smallRow(5, lb.sr_n) : [["Receives", "No data"]]))
     ];
@@ -204,10 +211,10 @@
       return {
         mode: "team", hasPct: false, hasWins: false, win: "all", rad: null, g: pl.gp, empty: false, ghost: null,
         axes: [
-          { lbl: "Rating", pct: sc[0], has: true, rows: [["Skill rating", Math.round(pl.bt_mmr).toLocaleString()], ["Rank", `#${pl.rank}`]] },
-          { lbl: "Win rate", pct: sc[1], has: true, rows: [["Win %", `${pl.win_pct.toFixed(1)}%`], ["Record", `${pl.w}W - ${pl.l}L`]] },
-          { lbl: "Peak Elo", pct: sc[2], has: true, rows: [["Peak Elo", Math.round(pl.peak_elo).toLocaleString()]] },
-          { lbl: "Streak", pct: sc[3], has: true, rows: [["Best win streak", String(pl.longest_win)]] }
+          { lbl: "rating", color: "var(--accent)", pct: sc[0], has: true, rows: [["Skill rating", Math.round(pl.bt_mmr).toLocaleString()], ["Rank", `#${pl.rank}`]] },
+          { lbl: "win rate", color: "var(--role-libero-ink)", pct: sc[1], has: true, rows: [["Win %", `${pl.win_pct.toFixed(1)}%`], ["Record", `${pl.w}W - ${pl.l}L`]] },
+          { lbl: "peak elo", color: "var(--rad-gold)", pct: sc[2], has: true, rows: [["Peak Elo", Math.round(pl.peak_elo).toLocaleString()]] },
+          { lbl: "streak", color: "var(--role-spiker)", pct: sc[3], has: true, rows: [["Best win streak", String(pl.longest_win)]] }
         ]
       };
     }
@@ -240,31 +247,35 @@
   function pcRadarBoxInnerHtml(model) {
     const W = PC_RAD_W, H = PC_RAD_H, cx = PC_RAD_CX, cy = PC_RAD_CY, R = PC_RAD_R, axes = model.axes, n = axes.length;
     const isPct = model.mode === "pct";
-    const accent = isPct ? "var(--accent)" : "var(--rad-gold)";
+    const strokeClr = isPct ? "var(--accent)" : "var(--rad-gold)";
+    const fillClr = isPct ? "var(--accent)" : "var(--rad-gold-fill)";
     const pt = (i, frac) => {
       const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
       return [cx + R * frac * Math.cos(a), cy + R * frac * Math.sin(a)];
     };
-    const ringSteps = [0.25, 0.5, 0.75, 1.0];
-    const dashLvl = 0.5;
-    const rings = ringSteps.map(f => {
-      const isDash = f === dashLvl;
-      return `<polygon points="${axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${isDash ? "var(--ink-muted)" : "var(--line)"}" stroke-width="${isDash ? "1.1" : "1"}" stroke-opacity="${isDash ? "0.5" : "0.7"}"${isDash ? ' stroke-dasharray="3 3"' : ""}/>`;
-    }).join("");
+    const ringPts = f => axes.map((_, i) => pt(i, f));
+    const plate = [
+      `<path d="${roundedPolyPath(ringPts(1.0), 10)}" fill="var(--rad-band-1)" stroke="var(--line)" stroke-width="2"/>`,
+      `<path d="${roundedPolyPath(ringPts(0.66), 7)}" fill="var(--rad-band-2)" fill-opacity="0.62"/>`,
+      `<path d="${roundedPolyPath(ringPts(0.33), 4)}" fill="var(--rad-band-1)" fill-opacity="0.72"/>`
+    ].join("");
     const spokes = axes.map((_, i) => {
       const [x, y] = pt(i, 1);
-      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-opacity="0.7"/>`;
+      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1.25" stroke-opacity="0.75"/>`;
     }).join("");
+    const avgRing = `<path d="${roundedPolyPath(ringPts(0.5), 5)}" fill="none" stroke="var(--ink-muted)" stroke-width="1.35" stroke-dasharray="4 3" stroke-opacity="0.48"/>`;
 
     let bodySvg = "";
     if (model.empty) {
       const labels = axes.map((ax, i) => {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
         const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
-        return `<text x="${(cx + (R + 15) * cos).toFixed(1)}" y="${(cy + (R + 15) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4)).toFixed(1)}" text-anchor="${anchor}" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}</text>`;
+        const lx = cx + (R + 16) * cos;
+        const ly = cy + (R + 16) * sin + (sin > 0.6 ? 10 : sin < -0.6 ? -3 : 4);
+        return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="700">${esc(ax.lbl)}</text>`;
       }).join("");
       const winLbl = (PC_RAD_WINS.find(x => x[0] === model.win) || ["", model.win])[1];
-      bodySvg = `${labels}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">No matches in ${esc(winLbl)}</text>`;
+      bodySvg = `${labels}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--ink-muted)" font-family="Fredoka,sans-serif" font-size="12" font-weight="700">no matches in ${esc(winLbl)}</text>`;
     } else {
       const floorPct = PC_RAD_FLOOR;
       const fracs = axes.map(ax => Math.max(floorPct, ax.has ? ax.pct : floorPct) / 100);
@@ -272,30 +283,30 @@
       let ghostSvg = "";
       if (Array.isArray(model.ghost) && model.ghost.length === n && model.ghost.some(v => v !== null && v !== undefined)) {
         const gPts = model.ghost.map((v, i) => pt(i, Math.max(floorPct, (v !== null && v !== undefined) ? v : floorPct) / 100).map(x => x.toFixed(1)).join(",")).join(" ");
-        ghostSvg = `<polygon points="${gPts}" fill="none" stroke="${accent}" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.48" stroke-linejoin="round" pointer-events="none"/>`;
+        ghostSvg = `<polygon points="${gPts}" fill="none" stroke="${strokeClr}" stroke-width="1.8" stroke-dasharray="4 3" stroke-opacity="0.46" stroke-linejoin="round" pointer-events="none"/>`;
       }
-      const gradId = `pc-rg-${++_pcRadGradSeq}`;
-      const defs = `<defs><radialGradient id="${gradId}" cx="50%" cy="50%" r="60%"><stop offset="0%" stop-color="${accent}" stop-opacity="0.09"/><stop offset="100%" stop-color="${accent}" stop-opacity="0.33"/></radialGradient></defs>`;
       const verts = axes.map((ax, i) => {
         const [x, y] = pt(i, fracs[i]);
         const a = -Math.PI / 2 + (2 * Math.PI * i) / n, cos = Math.cos(a), sin = Math.sin(a);
         const anchor = Math.abs(cos) < 0.2 ? "middle" : (cos > 0 ? "start" : "end");
-        const lx = cx + (R + 14) * cos;
-        const ly = cy + (R + 14) * sin + (sin > 0.6 ? 9 : sin < -0.6 ? -3 : 4);
+        const lx = cx + (R + 16) * cos;
+        const ly = cy + (R + 16) * sin + (sin > 0.6 ? 10 : sin < -0.6 ? -3 : 4);
+        const axCol = ax.color || PC_HEX_COLORS[i] || strokeClr;
         const dot = ax.has
-          ? `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="var(--ink)" stroke="${accent}" stroke-width="1.8"/>`
-          : `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--surface-subtle)" stroke="var(--ink-muted)" stroke-width="1.4" stroke-dasharray="2 1.5"/>`;
-        const numSpan = (isPct && ax.has) ? ` <tspan fill="${accent}" font-weight="700">${esc(sOrd(ax.pct))}</tspan>` : "";
+          ? `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="${axCol}" stroke="var(--surface)" stroke-width="2"/>`
+          : `<circle class="pc-vtx-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.6" fill="var(--rad-band-1)" stroke="var(--ink-muted)" stroke-width="1.5" stroke-dasharray="2 1.5"/>`;
+        const pipSpan = `<tspan fill="${ax.has ? axCol : "var(--ink-muted)"}"${ax.has ? "" : ' fill-opacity="0.45"'} font-size="8.5" dy="-1">\u25CF</tspan><tspan dy="1"> ${esc(ax.lbl)}</tspan>`;
+        const numSpan = (isPct && ax.has) ? ` <tspan fill="${axCol}" font-weight="700">${esc(sOrd(ax.pct))}</tspan>` : "";
         return `<g class="pc-vtx" data-vi="${i}" tabindex="0" role="button" aria-label="${esc(ax.lbl)}${ax.has ? `: ${isPct ? sOrd(ax.pct) : `${ax.pct}%`}` : ""}">
           <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="15" fill="transparent"/>
           ${dot}
-          <text class="pc-vtx-lbl" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="${ax.has ? "var(--ink)" : "var(--ink-muted)"}" font-family="Fredoka,sans-serif" font-size="12" font-weight="600">${esc(ax.lbl)}${numSpan}</text>
+          <text class="pc-vtx-lbl" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="${ax.has ? "var(--ink)" : "var(--ink-muted)"}" font-family="Fredoka,sans-serif" font-size="12" font-weight="700">${pipSpan}${numSpan}</text>
         </g>`;
       }).join("");
-      bodySvg = `${defs}${ghostSvg}<polygon points="${polyPts}" fill="url(#${gradId})" stroke="${accent}" stroke-width="2.2" stroke-linejoin="round"/>${verts}`;
+      bodySvg = `${ghostSvg}<polygon points="${polyPts}" fill="${fillClr}" fill-opacity="${isPct ? "0.24" : "0.34"}" stroke="${strokeClr}" stroke-width="3" stroke-linejoin="round"/>${verts}`;
     }
 
-    return `<div class="pc-radar-stage"><svg viewBox="0 0 ${W} ${H}" class="pc-radar-svg" role="img" aria-label="Player hexagon radar">${rings}${spokes}${bodySvg}</svg><div class="pc-radar-tip hidden"></div></div>`;
+    return `<div class="pc-radar-stage"><svg viewBox="0 0 ${W} ${H}" class="pc-radar-svg" role="img" aria-label="Player hexagon radar">${plate}${spokes}${avgRing}${bodySvg}</svg><div class="pc-radar-tip hidden"></div></div>`;
   }
 
   function pcRadarSectionHtml(title, pl, pbp) {
@@ -341,12 +352,15 @@
           const valTxt = ax.has
             ? (isPct ? sOrd(ax.pct) : (ax.eff !== null && ax.eff !== undefined ? (nSt ? fmtNorm(ax.eff, nSt) : fmt(ax.eff, 1, true)) : `${ax.pct}%`))
             : "\u2014";
-          tip.innerHTML = `<div class="pc-rtip-top"><span>${esc(ax.lbl)}</span><span class="tabnum" style="color:${ax.has ? accent : "var(--ink-muted)"};">${esc(valTxt)}</span></div>${ax.rows.map(([k, v]) => `<div class="pc-rtip-row"><span>${esc(k)}</span><span class="tabnum">${esc(v)}</span></div>`).join("")}`;
+          const axCol = ax.has ? (ax.color || PC_HEX_COLORS[i] || accent) : "var(--ink-muted)";
+          tip.innerHTML = `<div class="pc-rtip-top"><span>${esc(ax.lbl)}</span><span class="tabnum" style="color:${axCol};">${esc(valTxt)}</span></div>${ax.rows.map(([k, v]) => `<div class="pc-rtip-row"><span>${esc(k)}</span><span class="tabnum">${esc(v)}</span></div>`).join("")}`;
           tip.classList.remove("hidden");
           stage.querySelectorAll(".pc-vtx").forEach((g, gi) => {
             const dot = g.querySelector(".pc-vtx-dot"), lbl = g.querySelector(".pc-vtx-lbl");
-            if (dot) dot.setAttribute("r", gi === i ? "6" : (model.axes[gi].has ? "4.2" : "3.4"));
-            if (lbl) lbl.setAttribute("fill", gi === i ? accent : (model.axes[gi].has ? "var(--ink)" : "var(--ink-muted)"));
+            const gAx = model.axes[gi];
+            const gCol = gAx.color || PC_HEX_COLORS[gi] || accent;
+            if (dot) dot.setAttribute("r", gi === i ? "6.6" : (gAx.has ? "5" : "3.6"));
+            if (lbl) lbl.setAttribute("fill", gi === i ? (gAx.has ? gCol : accent) : (gAx.has ? "var(--ink)" : "var(--ink-muted)"));
           });
         };
         const hideTip = () => {
@@ -354,7 +368,7 @@
           tip.classList.add("hidden");
           stage.querySelectorAll(".pc-vtx").forEach((g, gi) => {
             const dot = g.querySelector(".pc-vtx-dot"), lbl = g.querySelector(".pc-vtx-lbl");
-            if (dot) dot.setAttribute("r", model.axes[gi].has ? "4.2" : "3.4");
+            if (dot) dot.setAttribute("r", model.axes[gi].has ? "5" : "3.6");
             if (lbl) lbl.setAttribute("fill", model.axes[gi].has ? "var(--ink)" : "var(--ink-muted)");
           });
         };

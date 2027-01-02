@@ -711,25 +711,33 @@
     populateCompareSelects();
     const pA = players[state.cmpA], pB = players[state.cmpB], svg = document.getElementById("radar-svg");
     svg.innerHTML = "";
-    const cx = 210, cy = 165, R = 110;
-    [0.25, 0.5, 0.75, 1.0].forEach(lvl => {
-      const pts = RADAR_AXES.map((_, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / RADAR_AXES.length; return `${cx + R * lvl * Math.cos(a)},${cy + R * lvl * Math.sin(a)}`; }).join(" ");
-      svg.appendChild(svgEl("polygon", { points: pts, fill: "none", stroke: "var(--line)", "stroke-opacity": 0.75 }));
-    });
-    RADAR_AXES.forEach((ax, i) => {
+    const cx = 210, cy = 165, R = 108;
+    const radPt = (i, frac) => {
       const a = -Math.PI / 2 + (2 * Math.PI * i) / RADAR_AXES.length;
-      svg.appendChild(svgEl("line", { x1: cx, y1: cy, x2: cx + R * Math.cos(a), y2: cy + R * Math.sin(a), stroke: "var(--line)" }));
-      svg.appendChild(svgEl("text", { x: cx + (R + 22) * Math.cos(a), y: cy + (R + 18) * Math.sin(a) + 4, "text-anchor": "middle", fill: "var(--ink)", "font-size": 12, "font-weight": 500 }, ax.lbl));
+      return [cx + R * frac * Math.cos(a), cy + R * frac * Math.sin(a)];
+    };
+    const ringPts = f => RADAR_AXES.map((_, i) => radPt(i, f));
+    svg.appendChild(svgEl("path", { d: roundedPolyPath(ringPts(1.0), 12), fill: "var(--rad-band-1)", stroke: "var(--line)", "stroke-width": 2 }));
+    svg.appendChild(svgEl("path", { d: roundedPolyPath(ringPts(0.66), 8), fill: "var(--rad-band-2)", "fill-opacity": 0.62 }));
+    svg.appendChild(svgEl("path", { d: roundedPolyPath(ringPts(0.33), 5), fill: "var(--rad-band-1)", "fill-opacity": 0.72 }));
+    RADAR_AXES.forEach((ax, i) => {
+      const [sx, sy] = radPt(i, 1.0);
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / RADAR_AXES.length;
+      svg.appendChild(svgEl("line", { x1: cx, y1: cy, x2: sx.toFixed(1), y2: sy.toFixed(1), stroke: "var(--line)", "stroke-width": 1.25, "stroke-opacity": 0.75 }));
+      svg.appendChild(svgEl("text", { x: (cx + (R + 24) * Math.cos(a)).toFixed(1), y: (cy + (R + 20) * Math.sin(a) + 4).toFixed(1), "text-anchor": "middle", fill: "var(--ink)", "font-family": "Fredoka,sans-serif", "font-size": 12, "font-weight": 700 }, ax.lbl));
     });
+    svg.appendChild(svgEl("path", { d: roundedPolyPath(ringPts(0.5), 6), fill: "none", stroke: "var(--ink-muted)", "stroke-width": 1.35, "stroke-dasharray": "4 3", "stroke-opacity": 0.48 }));
     const drawPoly = (p, col, dash) => {
-      const pts = RADAR_AXES.map((ax, i) => { const pct = Math.max(0.08, pctRank(ax.key, p[ax.key])), a = -Math.PI / 2 + (2 * Math.PI * i) / RADAR_AXES.length; return `${cx + R * pct * Math.cos(a)},${cy + R * pct * Math.sin(a)}`; }).join(" ");
-      svg.appendChild(svgEl("polygon", { points: pts, fill: col, "fill-opacity": 0.20, stroke: col, "stroke-width": 2.2, ...(dash ? { "stroke-dasharray": dash } : {}) }));
+      const coords = RADAR_AXES.map((ax, i) => radPt(i, Math.max(0.08, pctRank(ax.key, p[ax.key]))));
+      const pts = coords.map(c => `${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(" ");
+      svg.appendChild(svgEl("polygon", { points: pts, fill: col, "fill-opacity": 0.24, stroke: col, "stroke-width": 2.8, "stroke-linejoin": "round", ...(dash ? { "stroke-dasharray": dash } : {}) }));
+      coords.forEach(([x, y]) => svg.appendChild(svgEl("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: 4.2, fill: col, stroke: "var(--surface)", "stroke-width": 1.8 })));
     };
     drawPoly(pA, "var(--chart-1)", null); drawPoly(pB, "var(--chart-2)", "5,3");
-    svg.appendChild(svgEl("circle", { cx: 22, cy: 322, r: 5, fill: "var(--chart-1)" }));
-    svg.appendChild(svgEl("text", { x: 32, y: 326, fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, pA.name));
-    svg.appendChild(svgEl("circle", { cx: 220, cy: 322, r: 5, fill: "var(--chart-2)" }));
-    svg.appendChild(svgEl("text", { x: 230, y: 326, fill: "var(--ink)", "font-size": 12, "font-weight": 600 }, pB.name));
+    svg.appendChild(svgEl("circle", { cx: 22, cy: 322, r: 5.5, fill: "var(--chart-1)", stroke: "var(--surface)", "stroke-width": 1.5 }));
+    svg.appendChild(svgEl("text", { x: 33, y: 326, fill: "var(--ink)", "font-family": "Fredoka,sans-serif", "font-size": 12, "font-weight": 700 }, pA.name));
+    svg.appendChild(svgEl("circle", { cx: 220, cy: 322, r: 5.5, fill: "var(--chart-2)", stroke: "var(--surface)", "stroke-width": 1.5 }));
+    svg.appendChild(svgEl("text", { x: 231, y: 326, fill: "var(--ink)", "font-family": "Fredoka,sans-serif", "font-size": 12, "font-weight": 700 }, pB.name));
 
     const metrics = [
       { lbl: "VPM (Pts/100R)", k: "vpm", d: 2, plus: true }, { lbl: "O-VPM", k: "o_vpm", d: 2, plus: true },
