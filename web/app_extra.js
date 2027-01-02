@@ -245,7 +245,7 @@
     const sig = isSrv ? (sm.srv_sigma || 20) : (sm.blk_sigma || 30);
     const lowMin = isSrv ? 60 : 80;
 
-    const rows = srcRows.map(p => {
+    const rows = srcRows.filter(p => !isBlacklistedRow(p)).map(p => {
       const eff_all = (100 * p.sum_d) / Math.max(1, p.n + mS);
       return {
         ...p,
@@ -496,7 +496,7 @@
           <thead><tr><th class="left">Player</th><th class="left">Side</th><th>R</th><th title="Role-centered Expected Points Added in this match (actual rally points)">EPA (pts)</th><th>A-Eff</th><th>S-Eff</th><th title="Per-touch pass quality delta (pts/100 touches)">L-Eff</th><th title="Total blocking EPA added in this match (block count)">Blk</th></tr></thead>
           <tbody>${rows.map(r => `
             <tr class="${r[1] >= 0 ? "clickable" : ""}" data-gmidx="${r[1]}"${r[1] >= 0 ? ' tabindex="0"' : ""}>
-              <td class="left"><b>${esc(safeName(r[0], ""))}</b></td>
+              <td class="left"><b${isBlacklistedRow(r[1]) ? ' class="bl-name"' : ""}>${esc(safeName(r[0], ""))}</b>${blacklistTagHtml(r[1])}</td>
               <td class="left muted">${r[2] === 0 ? "A" : "B"}</td>
               <td class="right">${r[3]}</td>
               <td class="right ${valCls(r[4])}"><b>${fmt(r[4], 2, true)}</b></td>

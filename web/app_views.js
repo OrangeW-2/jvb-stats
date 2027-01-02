@@ -8,7 +8,7 @@
     const sorted = [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr);
     const list = sorted.filter(p => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
     const frag = document.createDocumentFragment();
-    list.forEach(p => frag.appendChild(new Option(`${p.name} ${p.id} (${p.gp} GP · ${p.bt_mmr.toFixed(0)} MMR)`, p.idx)));
+    list.forEach(p => frag.appendChild(new Option(`${p.name}${p.is_blacklisted ? " [BLACKLISTED]" : ""} ${p.id} (${p.gp} GP · ${p.bt_mmr.toFixed(0)} MMR)`, p.idx)));
     profSelect.replaceChildren(frag);
     _profFilterLast = q;
     if (list.length && !list.some(p => p.idx === state.profileIdx)) {
@@ -46,7 +46,11 @@
   }
 
   function formatPlayerList(idxs) {
-    return idxs.map(x => x < 0 ? "[CPU]" : mmrPlayers[x].name).join(", ") || "-";
+    return idxs.map(x => {
+      if (x < 0) return "[CPU]";
+      const mp = mmrPlayers[x];
+      return mp.is_blacklisted ? `${mp.name} [CHEATER]` : mp.name;
+    }).join(", ") || "-";
   }
 
   const profLogBody = document.getElementById("prof-match-log");
@@ -234,6 +238,14 @@
     const pl = mmrPlayers[state.profileIdx];
     if (!pl) return;
     const pbp = pbpByMmrIdx.get(pl.idx);
+    const blReason = blacklistReason(pl) || blacklistReason(pbp);
+    const tabProf = document.getElementById("tab-profile");
+    if (tabProf) tabProf.classList.toggle("is-blacklisted", Boolean(blReason));
+    const profBan = document.getElementById("prof-shame-banner");
+    if (profBan) {
+      profBan.classList.toggle("hidden", !blReason);
+      profBan.innerHTML = blReason ? blacklistShameBannerHtml(pl.name, blReason) : "";
+    }
 
     const cmpBtn = document.getElementById("prof-compare-btn");
     if (hasPbp && pbp) {
@@ -249,7 +261,7 @@
     }
 
     const cards = [
-      { lbl: "Global BT MMR", val: `${pl.bt_mmr.toFixed(1)} ±${fmt(pl.bt_se, 0)}`, sub: `Rank #${pl.rank} / ${mmrPlayers.length}` },
+      { lbl: "Global BT MMR", val: `${pl.bt_mmr.toFixed(1)} ±${fmt(pl.bt_se, 0)}`, sub: blReason ? `BLACKLISTED (${blReason})` : `Rank #${pl.rank} / ${eligibleMmrPlayers.length}` },
       { lbl: "Chronological Elo", val: pl.elo_mmr.toFixed(1), sub: `Peak ${pl.peak_elo.toFixed(1)} · Low ${pl.low_elo.toFixed(1)}` },
       { lbl: "Match record", val: `${pl.w}-${pl.l} (${pl.win_pct.toFixed(1)}%)`, sub: `${pl.gp} online matches` },
       { lbl: "Streaks", val: fmtStreak(pl.cur_streak), sub: `Best win streak: ${pl.longest_win}W` },

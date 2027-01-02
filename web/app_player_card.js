@@ -73,7 +73,7 @@
     if (!sel.options.length) {
       const frag = document.createDocumentFragment();
       [...mmrPlayers].sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr)
-        .forEach(p => frag.appendChild(new Option(`${p.name} (${p.gp}g · ${Math.round(p.bt_mmr)} mmr)`, p.idx)));
+        .forEach(p => frag.appendChild(new Option(`${p.name}${p.is_blacklisted ? " [BLACKLISTED]" : ""} (${p.gp}g · ${Math.round(p.bt_mmr)} mmr)`, p.idx)));
       sel.appendChild(frag);
     }
     let tmp = sel.querySelector('option[value="-1"]');
@@ -150,8 +150,8 @@
   function renderMatchStandoutsHtml(matchIdx) {
     const rows = MATCH_GRADES[String(matchIdx)];
     if (!rows || !rows.length) return "";
-    const humans = rows.filter(r => r[1] >= 0);
-    const pool = humans.length ? humans : rows;
+    const humans = rows.filter(r => r[1] >= 0 && !isBlacklistedRow(r[1]));
+    const pool = humans.length ? humans : rows.filter(r => !isBlacklistedRow(r[1]));
     const topImpact = [...pool].sort((a, b) => b[4] - a[4])[0];
     const bestSpk = [...pool].filter(r => r[5] !== null).sort((a, b) => b[5] - a[5])[0];
     const bestSet = [...pool].filter(r => r[7] !== null).sort((a, b) => b[7] - a[7])[0];
@@ -211,7 +211,7 @@
       const r = Math.round(s.norm);
       const cls = !s.qualified ? " is-small" : (r >= NORM_GOLD_MIN ? " is-gold" : "");
       const tip = s.qualified
-        ? `${s.label}: ${r} (#${s.rk} of ${s.poolN} · ${s.detail})`
+        ? (s.rk ? `${s.label}: ${r} (#${s.rk} of ${s.poolN} · ${s.detail})` : `${s.label}: ${r} (Disqualified · ${s.detail})`)
         : `${s.label}: ~${r}* (Small sample · ${s.detail})`;
       return `<div class="pc-rchip${cls}" title="${esc(tip)}"><span class="pc-rchip-k"><span class="pc-rchip-dot" style="background:${s.ink};"></span>${esc(s.short)}</span><span class="pc-rchip-v" style="color:${pcNormInkColor(s.norm, s.qualified)};">${s.qualified ? r : `~${r}*`}</span></div>`;
     }).filter(Boolean).join("");
@@ -230,11 +230,13 @@
           ${trendHtml}
         </div>`;
       }
+      const isBl = isBlacklistedRow(pl) || isBlacklistedRow(pbp);
       const pillHtml = normPillHtml(s.eff, SIMPLE_NORM[s.key], s.qualified, s.qualified ? "100 = qualified role average" : "Small sample — rating may swing widely");
-      const rkTxt = s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b>` : `<b style="color:var(--ink);">Small sample</b>`;
-      const fillStyle = s.qualified ? `width:${s.pct}%;background:${s.color};` : `width:${s.pct}%;background:var(--ink-muted);opacity:0.45;`;
+      const rkTxt = isBl ? `<b class="neg">Disqualified</b>`
+        : (s.qualified && s.rk ? `<b style="color:${s.rk <= 3 ? s.ink : "var(--ink)"};">#${s.rk} of ${s.poolN}</b> (${sOrd(s.pct)} pct)` : `<b style="color:var(--ink);">Small sample</b> (${sOrd(s.pct)} pct)`);
+      const fillStyle = s.qualified ? `width:${s.pct}%;background:${isBl ? "var(--neg)" : s.color};` : `width:${s.pct}%;background:var(--ink-muted);opacity:0.45;`;
       return `<div class="s-skill-item${s.qualified ? "" : " is-dim"}" title="${esc(s.tip)}">
-        <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${pillHtml}<span>${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span></span><span class="s-skill-meta">${rkTxt} (${sOrd(s.pct)} pct)</span></div>
+        <div class="s-skill-top"><span class="s-skill-lbl" style="color:${s.ink};">${pillHtml}<span>${esc(s.label.toLowerCase())} · ${esc(s.primaryStat)}</span></span><span class="s-skill-meta">${rkTxt}</span></div>
         <div class="s-bar-track"><div class="s-bar-fill" style="${fillStyle}"></div><div class="s-bar-avg" title="100 = average"></div></div>
         <div class="muted">${esc(s.detail)}</div>
         ${trendHtml}
@@ -310,27 +312,31 @@
   function pcBannerLeftHtml(pl, pbp, isPbpOnly, headerActionsHtml) {
     if (isPbpOnly) {
       const key = pKey(pbp.name, pbp.id);
-      const badges = getTop3RoleBadges(key);
-      const vpmRank = pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
+      const blReason = blacklistReason(pbp);
+      const badges = blReason ? [] : getTop3RoleBadges(key);
+      const vpmRank = !blReason && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
       const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
       const roleLbl = pcRoleSummaryLabel(sp, st, lb);
       const ptsG = pcPtsPerGame(pbp);
-      const pUpper = typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(null, pbp, true) : "";
+      const pUpper = !blReason && typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(null, pbp, true) : "";
+      const tierTxt = blReason
+        ? `BLACKLISTED · DISQUALIFIED FROM ALL RANKINGS · ${pbp.rallies.toLocaleString()} rallies`
+        : `${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}`;
       return `<div class="pc-banner-left">
         <div class="pc-identity">
           <div class="pc-banner-id">
             ${pUpper}
             <div style="min-width:0;flex:1;">
               <div class="pc-banner-top-row">
-                <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${supporterPillHtml(isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+                <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${blacklistPillHtml(blReason)}${supporterPillHtml(isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
                 ${headerActionsHtml || ""}
               </div>
-              <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
+              <div class="pc-tier-sub tabnum">${tierTxt}</div>
             </div>
           </div>
         </div>
         <div class="pc-banner-kpis">
-          <div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.vpm, 1, true))}</b><span>impact</span></div>
+          <div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.vpm, 1, true))}</b><span>${blReason ? "impact (dq)" : "impact"}</span></div>
           <div class="pc-bkpi"><b class="tabnum"><span class="${pbp.o_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.o_vpm, 1, true)}</span> / <span class="${pbp.d_vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.d_vpm, 1, true)}</span></b><span>off / def</span></div>
           <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
           <div class="pc-bkpi"><b class="tabnum">${pbp.pbp_s || 1}</b><span>sessions</span></div>
@@ -338,9 +344,10 @@
       </div>`;
     }
     const key = pKey(pl.name, pl.id);
+    const blReason = blacklistReason(pl) || blacklistReason(pbp);
     const partialPbp = isPartialPbp(pl, pbp);
-    const badges = partialPbp ? [] : getTop3RoleBadges(key);
-    const rankInfo = decodeOfficialRank(pl.official_rk);
+    const badges = (blReason || partialPbp) ? [] : getTop3RoleBadges(key);
+    const rankInfo = blReason ? null : decodeOfficialRank(pl.official_rk);
     const tlReady = pl.timeline !== null;
     const rankedCount = tlReady ? pl.timeline.filter(g => g.ranked).length : 0;
     const sp = ROLE_STORE.spiker.byKey.get(key) || ROLE_STORE.spiker.byMmr.get(pl.idx);
@@ -348,7 +355,7 @@
     const lb = ROLE_STORE.libero.byKey.get(key) || ROLE_STORE.libero.byMmr.get(pl.idx);
     const roleLbl = pcRoleSummaryLabel(sp, st, lb);
     const ptsG = pcPtsPerGame(pbp);
-    const vpmRank = pbp && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
+    const vpmRank = !blReason && pbp && pbp.qualified ? (defRankMap.get(pbp.name + pbp.id) || 0) : 0;
     const isScoped = !headerActionsHtml && (state.pcOvScope !== "all" || state.pcModeFilter !== "all");
     let scopedGames = tlReady ? pl.timeline : [];
     if (tlReady && !headerActionsHtml && state.pcModeFilter !== "all") scopedGames = scopedGames.filter(g => g.mode === state.pcModeFilter);
@@ -359,16 +366,17 @@
     const kpiGp = tlReady && isScoped ? scopedGames.length : pl.gp;
     const kpiPct = kpiGp ? (100 * kpiW / kpiGp) : 0;
     const gamesSub = rankedCount ? `${rankedCount} ranked` : "matches";
-    const metaParts = [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`];
-    if (roleLbl) metaParts.push(esc(roleLbl));
-    const pUpper = typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(pl, pbp, false) : "";
+    const metaParts = blReason
+      ? [`<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `BLACKLISTED · DISQUALIFIED`, roleLbl ? esc(roleLbl) : ""]
+      : [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`, roleLbl ? esc(roleLbl) : ""];
+    const pUpper = !blReason && typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(pl, pbp, false) : "";
     return `<div class="pc-banner-left">
       <div class="pc-identity">
         <div class="pc-banner-id">
           ${pUpper}${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
           <div style="min-width:0;flex:1;">
             <div class="pc-banner-top-row">
-              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${supporterPillHtml(isSupporterRow(pl) || isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pl) || contribUploadCount(pbp))}${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
+              <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${blacklistPillHtml(blReason)}${supporterPillHtml(isSupporterRow(pl) || isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pl) || contribUploadCount(pbp))}${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
               ${headerActionsHtml || ""}
             </div>
             <div class="pc-tier-sub tabnum">${metaParts.filter(Boolean).join(" · ")}</div>
@@ -379,12 +387,23 @@
       <div class="pc-banner-kpis">
         <div class="pc-bkpi"><b class="tabnum ${kpiPct >= 50 ? "pos" : "neg"}">${kpiPct.toFixed(1)}%</b><span class="tabnum">${kpiW}W - ${kpiL}L</span></div>
         ${pbp && pbp.qualified
-          ? `<div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.vpm, 1, true)}</b><span class="tabnum">impact${vpmRank ? ` (#${vpmRank})` : ""}</span></div>`
-          : `<div class="pc-bkpi"><b class="tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</b><span>rating</span></div>`}
+          ? `<div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${fmt(pbp.vpm, 1, true)}</b><span class="tabnum">${blReason ? "impact (dq)" : `impact${vpmRank ? ` (#${vpmRank})` : ""}`}</span></div>`
+          : `<div class="pc-bkpi"><b class="tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</b><span>${blReason ? "rating (dq)" : "rating"}</span></div>`}
         <div class="pc-bkpi"><b class="tabnum">${ptsG !== null ? fmt(ptsG, 1) : "-"}</b><span>pts / game</span></div>
         <div class="pc-bkpi"><b class="tabnum">${kpiGp}</b><span class="tabnum">${isScoped ? `of ${pl.gp}` : gamesSub}</span></div>
       </div>
     </div>`;
+  }
+
+  function syncSimplePlayerBlacklistUi(name, reason) {
+    const isBl = Boolean(reason);
+    const secEl = document.getElementById("simple-player");
+    if (secEl) secEl.classList.toggle("is-blacklisted", isBl);
+    const banEl = document.getElementById("pc-shame-banner");
+    if (banEl) {
+      banEl.classList.toggle("hidden", !isBl);
+      banEl.innerHTML = isBl ? blacklistShameBannerHtml(name, reason) : "";
+    }
   }
 
   function renderSimplePbpPlayer(pbp) {
@@ -397,10 +416,14 @@
     if (filtEl) { filtEl.classList.add("hidden"); filtEl.innerHTML = ""; }
 
     const heroEl = document.getElementById("pc-hero");
-    const pbpSup = isSupporterRow(pbp);
-    const fullHtml = typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(null, pbp, true) : "";
+    const blReason = blacklistReason(pbp);
+    const isBl = Boolean(blReason);
+    const pbpSup = !isBl && isSupporterRow(pbp);
+    const fullHtml = !isBl && typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(null, pbp, true) : "";
+    syncSimplePlayerBlacklistUi(pbp.name, blReason);
+    heroEl.classList.toggle("is-blacklisted", isBl);
     heroEl.classList.toggle("is-supporter", pbpSup);
-    heroEl.classList.toggle("is-contributor", !pbpSup && isContributorRow(pbp));
+    heroEl.classList.toggle("is-contributor", !isBl && !pbpSup && isContributorRow(pbp));
     heroEl.classList.toggle("has-portrait-full", Boolean(fullHtml));
     heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(null, pbp, true, "")}${fullHtml}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
@@ -444,6 +467,7 @@
   }
 
   function pcUploadNudgeHtml(pl, pbp) {
+    if (isBlacklistedRow(pl) || isBlacklistedRow(pbp)) return "";
     let msg = "";
     if (!pl && pbp && !pbp.qualified) {
       msg = `Only ${pbp.rallies.toLocaleString()} rallies tracked. Upload your volleyball folder to add your last ~75 matches for everyone in those lobbies.`;
@@ -517,10 +541,14 @@
     if (tlReady && state.pcOvScope === "recent") scopedGames = scopedGames.slice(-20);
 
     const heroEl = document.getElementById("pc-hero");
-    const plSup = isSupporterRow(pl) || isSupporterRow(pbp);
-    const fullHtml = typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(pl, pbp, false) : "";
+    const blReason = blacklistReason(pl) || blacklistReason(pbp);
+    const isBl = Boolean(blReason);
+    const plSup = !isBl && (isSupporterRow(pl) || isSupporterRow(pbp));
+    const fullHtml = !isBl && typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(pl, pbp, false) : "";
+    syncSimplePlayerBlacklistUi(pl.name, blReason);
+    heroEl.classList.toggle("is-blacklisted", isBl);
     heroEl.classList.toggle("is-supporter", plSup);
-    heroEl.classList.toggle("is-contributor", !plSup && (isContributorRow(pl) || isContributorRow(pbp)));
+    heroEl.classList.toggle("is-contributor", !isBl && !plSup && (isContributorRow(pl) || isContributorRow(pbp)));
     heroEl.classList.toggle("has-portrait-full", Boolean(fullHtml));
     heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(pl, pbp, false, "")}${fullHtml}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
@@ -552,7 +580,11 @@
       if (state.pcPage < 1) state.pcPage = 1;
       const pageItems = filtered.slice((state.pcPage - 1) * PC_PAGE_SIZE, state.pcPage * PC_PAGE_SIZE);
 
-      const linkList = idxs => idxs.map(x => x < 0 ? `<span class="muted">[CPU]</span>` : `<button type="button" class="quick-link" data-open-mmr="${x}">${esc(mmrPlayers[x].name)}</button>`).join(", ") || "-";
+      const linkList = idxs => idxs.map(x => {
+        if (x < 0) return `<span class="muted">[CPU]</span>`;
+        const mp = mmrPlayers[x];
+        return `<button type="button" class="quick-link${mp.is_blacklisted ? " bl-name" : ""}" data-open-mmr="${x}">${esc(mp.name)}</button>${blacklistTagHtml(mp)}`;
+      }).join(", ") || "-";
       const matchRowsHtml = !pageItems.length
         ? `<p class="muted" style="padding:12px 4px;">No matches recorded for this filter.</p>`
         : pageItems.map(g => {
@@ -681,10 +713,11 @@
         ? `<p class="muted">No shared matches recorded yet.</p>`
         : `<div class="s-row-list">${arr.map(x => {
             const w = isOpp ? x.vw : x.ww, l = isOpp ? x.vl : x.wl, tot = w + l, pct = Math.round(100 * w / tot);
-            const pChip = typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(x.idx, "is-sm") : "";
+            const isBlX = isBlacklistedRow(x.idx);
+            const pChip = !isBlX && typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(x.idx, "is-sm") : "";
             return `<button type="button" class="s-row" data-open-mmr="${x.idx}">
               <div class="s-row-left">
-                <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title">${esc(x.name)}</span>${pChip}</div><span class="s-row-sub">${tot} games ${isOpp ? "against" : "together"} · ${Math.round(x.bt_mmr)} mmr</span></div>
+                <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title${isBlX ? " bl-name" : ""}">${esc(x.name)}</span>${blacklistTagHtml(x.idx)}${pChip}</div><span class="s-row-sub">${tot} games ${isOpp ? "against" : "together"} · ${Math.round(x.bt_mmr)} mmr</span></div>
               </div>
               <div class="s-row-right">
                 <span class="s-row-val ${pct >= 50 ? "pos" : "neg"}">${w}-${l} (${pct}%)</span>

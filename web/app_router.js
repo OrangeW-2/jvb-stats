@@ -38,7 +38,7 @@
     const tab = isSimple ? state.simpleTab : state.tab;
     if ((isSimple && tab === "player") || (!isSimple && tab === "profile")) {
       const pl = (isSimple && state.simplePbpOnlyIdx >= 0) ? players[state.simplePbpOnlyIdx] : mmrPlayers[state.profileIdx];
-      document.title = pl ? `${pl.name} - ${base}` : base;
+      document.title = pl ? `${pl.name}${pl.is_blacklisted ? " [BLACKLISTED]" : ""} - ${base}` : base;
     } else if (tab === "compare") {
       const aPl = isSimple ? mmrPlayers[state.simpleCmpA] : players[state.cmpA];
       const bPl = isSimple ? mmrPlayers[state.simpleCmpB] : players[state.cmpB];

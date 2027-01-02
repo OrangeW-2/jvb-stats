@@ -117,7 +117,7 @@
   const ROLE_STORE = {};
   ROLE_ORDER.forEach(k => {
     const cfg = ROLE_CFG[k];
-    const sorted = [...cfg.src].filter(r => r.qualified).sort((a, b) => cfg.eff(b) - cfg.eff(a));
+    const sorted = [...cfg.src].filter(r => r.qualified && !isBlacklistedRow(r)).sort((a, b) => cfg.eff(b) - cfg.eff(a));
     ROLE_STORE[k] = {
       sorted,
       vals: sortedNums(sorted.map(cfg.eff)),
@@ -136,8 +136,8 @@
     set_leg: fitNormStats(ROLE_STORE.setter.sorted.map(r => r.s_eff_legacy)), lib_h1: fitNormStats(ROLE_STORE.libero.sorted.map(r => r.h1_scaled)),
     vpm: fitNormStats(sQualVpmVals), epa: fitNormStats(sQualEpaVals)
   };
-  const sMmrPool = mmrPlayers.filter(m => m.gp >= 3);
-  const sMmrVals = sortedNums((sMmrPool.length >= 10 ? sMmrPool : mmrPlayers).map(m => m.bt_mmr));
+  const sMmrPool = eligibleMmrPlayers.filter(m => m.gp >= 3);
+  const sMmrVals = sortedNums((sMmrPool.length >= 10 ? sMmrPool : eligibleMmrPlayers).map(m => m.bt_mmr));
   const sBoxPool = players.filter(p => p.box_r && p.box_m >= 10);
   const sBoxRef = sBoxPool.length >= 10 ? sBoxPool : players.filter(p => p.box_r && p.box_m >= 5);
   const sBoxPtsVals = sortedNums(sBoxRef.map(p => p.box_r.pts));
@@ -260,6 +260,7 @@
   }
 
   function buildPlayerTakeaway(pl, pbp, skills) {
+    if (pl && pl.is_blacklisted) return `Blacklisted for ${(pl.blacklist_reason || "cheating").toLowerCase()} and stripped from all rankings and leaderboards.`;
     const parts = [];
     const partial = isPartialPbp(pl, pbp);
     if (pbp && pbp.qualified && !partial) {
@@ -409,7 +410,7 @@
       ];
       const sk = state.simpleLbSort.key, sd = state.simpleLbSort.dir;
       const sortMeta = lbCols.find(c => c.key === sk) || lbCols[0];
-      const srcPool = isRk ? rankedPlayers : qualPlayers;
+      const srcPool = isRk ? rankedPlayers.filter(p => !p.is_blacklisted) : qualPlayers;
       const qualSorted = [...srcPool].sort((a, b) => {
         const va = a[sortMeta.key], vb = b[sortMeta.key];
         const na = va == null || Number.isNaN(va), nb = vb == null || Number.isNaN(vb);
@@ -465,16 +466,16 @@
         else if (!isRk) openSimplePbpPlayer(pidx);
       }));
     } else {
-      const rkMinGp = rankedMmrPlayers.filter(m => m.gp >= 5);
-      const rkPool = rkMinGp.length >= 15 ? rkMinGp : rankedMmrPlayers;
-      const pool = isRk ? rkPool : mmrPlayers;
+      const rkMinGp = rankedMmrPlayers.filter(m => !m.is_blacklisted && m.gp >= 5);
+      const rkPool = rkMinGp.length >= 15 ? rkMinGp : rankedMmrPlayers.filter(m => !m.is_blacklisted);
+      const pool = isRk ? rkPool : eligibleMmrPlayers;
       lbTotal = pool.length;
       const vals = isRk ? pool.map(m => m.bt_mmr).sort((a, b) => a - b) : sMmrVals;
       const dups = dupNameSet(pool);
       const rkSince = SITE_DATA.meta.ranked_date_min ? ` since ${SITE_DATA.meta.ranked_date_min}` : "";
       noteEl.textContent = isRk
         ? `Ranked Skill Rating${rkMinGp.length >= 15 ? " (min 5 games" : " (all"}${rkSince} · ${Number(SITE_DATA.meta.ranked_matches || 0).toLocaleString()} matches)`
-        : `Ranked by Skill Rating across all ${mmrPlayers.length} online players`;
+        : `Ranked by Skill Rating across all ${eligibleMmrPlayers.length} online players`;
       lbList.classList.remove("has-grid-head");
       lbList.innerHTML = pool.slice(0, state.simpleLbLimit).map((m, idx) => {
         const pct = sPct(m.bt_mmr, vals);
@@ -561,7 +562,7 @@
       const winTeam = wA ? tA : tB, loseTeam = wA ? tB : tA;
       const wScore = wA ? sa : sb, lScore = wA ? sb : sa;
       const grades = MATCH_GRADES[String(mi)];
-      const mvp = grades ? [...grades].filter(r => r[1] >= 0).sort((a, b) => b[4] - a[4])[0] : null;
+      const mvp = grades ? [...grades].filter(r => r[1] >= 0 && !isBlacklistedRow(r[1])).sort((a, b) => b[4] - a[4])[0] : null;
       const mvpName = mvp ? (typeof safeName === "function" ? safeName(mvp[0], "") : mvp[0]) : "";
       return `<button type="button" class="s-sb-match" data-match-i="${mi}" title="Open full match recap">
         <div class="s-sb-strip">
@@ -704,8 +705,8 @@
     if (!pA || !pB) return;
 
     const qEl = document.getElementById("s-cmp-quick");
-    if (qEl && mmrPlayers.length >= 2) {
-      const topByGp = [...mmrPlayers].filter(m => m.idx !== state.simpleCmpA).sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr).slice(0, 5);
+    if (qEl && eligibleMmrPlayers.length >= 2) {
+      const topByGp = [...eligibleMmrPlayers].filter(m => m.idx !== state.simpleCmpA).sort((a, b) => b.gp - a.gp || b.bt_mmr - a.bt_mmr).slice(0, 5);
       qEl.innerHTML = `<span class="muted">Quick match:</span>` + topByGp.map(m => `<button type="button" class="quick-link" data-qcmp="${m.idx}">vs ${esc(m.name)}</button>`).join("");
       qEl.querySelectorAll("[data-qcmp]").forEach(btn => btn.addEventListener("click", () => { state.simpleCmpB = Number(btn.dataset.qcmp); renderSimpleCompare(); syncUrlState({ push: false }); }));
     }
@@ -715,16 +716,17 @@
     const skB = new Map(getSimpleSkills(pB.idx).map(s => [s.key, s]));
 
     const bannerHtml = `<div class="s-h2h-banner">
-      <button type="button" class="s-h2h-pill is-a" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
+      <button type="button" class="s-h2h-pill is-a${pA.is_blacklisted ? " is-blacklisted" : ""}" data-open-mmr="${pA.idx}">${esc(pA.name)}</button>
       <span class="s-pill-score">vs</span>
-      <button type="button" class="s-h2h-pill is-b" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
+      <button type="button" class="s-h2h-pill is-b${pB.is_blacklisted ? " is-blacklisted" : ""}" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
     </div>`;
     const sideHtml = (pl, pbp, isB) => {
-      const h2hArt = typeof portraitUpperCutoutHtml === "function" ? portraitUpperCutoutHtml(pl, "sk-h2h-upper") : "";
-      return `<div class="s-h2h-side${h2hArt ? " has-portrait" : ""}">
+      const h2hArt = !pl.is_blacklisted && typeof portraitUpperCutoutHtml === "function" ? portraitUpperCutoutHtml(pl, "sk-h2h-upper") : "";
+      const rkLbl = pl.is_blacklisted ? "Blacklisted" : `#${pl.rank}`;
+      return `<div class="s-h2h-side${h2hArt ? " has-portrait" : ""}${pl.is_blacklisted ? " is-blacklisted" : ""}">
       ${h2hArt}
-      <div class="between"><h3><span class="dot" style="background:${isB ? "var(--chart-2)" : "var(--chart-1)"};"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">open card</button></div>
-      <div class="tabnum" style="font-family:var(--font-display);font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} mmr <span class="muted" style="font-weight:600;">(#${pl.rank})</span></div>
+      <div class="between"><h3 class="row" style="gap:6px;"><span class="dot" style="background:${pl.is_blacklisted ? "var(--neg)" : (isB ? "var(--chart-2)" : "var(--chart-1)")};"></span><span${pl.is_blacklisted ? ' class="bl-name"' : ""}>${esc(pl.name)}</span>${blacklistTagHtml(pl)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">open card</button></div>
+      <div class="tabnum" style="font-family:var(--font-display);font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} mmr <span class="muted" style="font-weight:600;">(${rkLbl})</span></div>
       <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)} VPM` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
     </div>`;
     };

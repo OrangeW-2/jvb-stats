@@ -394,7 +394,7 @@
   function renderSpikerTab() {
     if (!hasPbp || !roleSpikers.length) return;
     const rm = ROLES.meta;
-    const rows = roleSpikers.map(p => {
+    const rows = roleSpikers.filter(p => !isBlacklistedRow(p)).map(p => {
       const baseEff = (100 * p.sum_epa) / Math.max(1, p.att + state.rKM);
       return {
         ...p,
@@ -515,7 +515,7 @@
     document.getElementById("setter-sub").textContent =
       `Contact-only Empirical-Bayes S-Eff: incoming-threat-adjusted set delivery & defense-adjusted 2nd-touch offense value per 100 actions across ${rm.setter_events_human.toLocaleString()} actions.`;
 
-    const rows = roleSetters.map(p => ({
+    const rows = roleSetters.filter(p => !isBlacklistedRow(p)).map(p => ({
       ...p,
       s_se: p.s_arch_se ?? ((rm.set_sigma || 18.0) / Math.sqrt(Math.max(1, p.act + 40))),
       low_conf: !p.qualified || p.act < LOW_CONF_MIN_EVENTS
@@ -635,7 +635,7 @@
     document.getElementById("libero-sub").textContent =
       `5-fold phase-aware OAA + Prior-Informed Defensive RAPM across ${(rm.libero_threats_n || rm.libero_events_human).toLocaleString()} incoming threats (mean drift ${fmt(rm.mean_human_lib_delta_100, 2, true)} pts/100), including untouched kills/aces and ${(rm.lib2_events_human || 0).toLocaleString()} non-setter 2nd touches on a dedicated non-setter baseline.`;
 
-    const baseRows = roleLiberos.map(p => {
+    const baseRows = roleLiberos.filter(p => !isBlacklistedRow(p)).map(p => {
       const h1AtM = oaaScale * (100 * p.sum_delta) / Math.max(1, p.opp_n + state.rLM);
       const baseEff = 0.5 * h1AtM + 0.5 * p.rapm_adj;
       return {

@@ -350,18 +350,19 @@
         ? Math.round(mmrPlayers[r[1]].bt_mmr) : null;
       const ctx = (r.length > 21 && r[21] && typeof r[21] === "object") ? r[21] : null;
       const ep = (ctx && Array.isArray(ctx.ep) && ctx.ep.length >= 14) ? ctx.ep : null;
+      const isBl = isBlacklistedRow(r[1] >= 0 ? r[1] : pMatch);
       return {
         raw: r, ctx, bx: ctx && Array.isArray(ctx.bx) ? ctx.bx : null, ep,
         epIdx: 0,
         name: nm, mmrIdx: r[1], pbpIdx: pMatch ? pMatch.idx : -1,
         canClick: r[1] >= 0 || !!pMatch, mmr: mmrVal,
-        isWin, isSub: !isCore, role: roles[idx],
+        isWin, isSub: !isCore, isBlacklisted: isBl, role: roles[idx],
         rallies: r[3] || 0, epa: Number(r[4] || 0), mvp: false,
       };
     });
     items.forEach((it, idx) => { it.epIdx = idx; });
-    const winCore = items.filter(it => it.isWin && !it.isSub).sort((a, b) => b.epa - a.epa);
-    const winTop = winCore[0] || items.filter(it => it.isWin).sort((a, b) => b.epa - a.epa)[0];
+    const winCore = items.filter(it => it.isWin && !it.isSub && !it.isBlacklisted).sort((a, b) => b.epa - a.epa);
+    const winTop = winCore[0] || items.filter(it => it.isWin && !it.isBlacklisted).sort((a, b) => b.epa - a.epa)[0];
     if (winTop && winTop.epa > 0) winTop.mvp = true;
     const firstCtx = items.find(it => it.ctx && Array.isArray(it.ctx.tw))?.ctx || null;
     const teamWon = firstCtx ? { [0]: firstCtx.tw[0], [1]: firstCtx.tw[1] } : null;
@@ -387,15 +388,19 @@
   // 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err,
   // 17=hit_err,18=set_err,19=other_err
   function mrPortraitChip(it) {
-    if (typeof portraitHeadChipHtml !== "function") return "";
+    if (it.isBlacklisted || typeof portraitHeadChipHtml !== "function") return "";
     const tgt = it.mmrIdx >= 0 ? it.mmrIdx : (it.pbpIdx >= 0 ? players[it.pbpIdx] : null);
     return tgt !== null ? portraitHeadChipHtml(tgt, "is-xs") : "";
+  }
+  function mrBlTag(it) {
+    if (!it.isBlacklisted) return "";
+    return blacklistTagHtml(it.mmrIdx >= 0 ? it.mmrIdx : (it.pbpIdx >= 0 ? players[it.pbpIdx] : null));
   }
 
   function mrSimpleRow(it, scale) {
     const r = it.raw, bx = it.bx;
     const attr = it.canClick ? ` class="mr-brow clickable" data-modal-mmr="${it.mmrIdx}" data-modal-pbp="${it.pbpIdx}" tabindex="0"` : ` class="mr-brow"`;
-    const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname">${esc(it.name)}</span>${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
+    const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname${it.isBlacklisted ? " bl-name" : ""}">${esc(it.name)}</span>${mrBlTag(it)}${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
     const epaAttr = it.ep ? ` class="mr-epa-trig" data-epa-idx="${it.epIdx}"` : ` title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"`;
     const epaCell = `<td${epaAttr}><div class="mr-bepa"><span class="mr-bepa-val ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</span>${mrBarHtml(it.epa, scale)}</div></td>`;
     if (!bx) {
@@ -554,7 +559,7 @@
     return `<tr${attr}>
       <td class="left"><div class="mr-aname">
         <span class="mr-role-ic is-${it.role}${it.isSub ? " is-sub" : ""}">${MR_IC[it.role + "Sm"]}</span>
-        <div><span class="row" style="gap:5px;"><b>${esc(it.name)}</b>${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</span><span class="mr-vsub" style="margin-top:0;">${esc(subMeta)}</span></div>
+        <div><span class="row" style="gap:5px;"><b${it.isBlacklisted ? ' class="bl-name"' : ""}>${esc(it.name)}</b>${mrBlTag(it)}${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</span><span class="mr-vsub" style="margin-top:0;">${esc(subMeta)}</span></div>
       </div></td>
       <td${epaAdvAttr}><b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></td>
       <td${epaAdvAttr}>${mrBarHtml(it.epa, scale)}</td>

@@ -25,6 +25,7 @@ import pbp_model  # noqa: E402
 import role_fast  # noqa: E402
 import player_history  # noqa: E402
 import portraits  # noqa: E402
+import blacklist as bl  # noqa: E402
 import r2_sync  # noqa: E402
 import sanitize  # noqa: E402
 
@@ -852,6 +853,20 @@ def build_site(
         all_uploads = _uploads_fut.result()
         recent_uploads = all_uploads[-30:]
         contributors = em.compute_contributors(all_uploads, mmr_objs, pbp_res["pbp_rows"], min_uploads=15)
+        blacklist_data = bl.build_blacklist_export(mmr_objs, pbp_res["pbp_rows"])
+        bl_mmr = {int(x[0]) for x in blacklist_data["mmr"]}
+        bl_pbp = {int(x[0]) for x in blacklist_data["pbp"]}
+        if bl_mmr or bl_pbp:
+            supporters = {
+                "mmr": [i for i in supporters["mmr"] if i not in bl_mmr],
+                "pbp": [i for i in supporters["pbp"] if i not in bl_pbp],
+                "owner_mmr": [i for i in supporters["owner_mmr"] if i not in bl_mmr],
+                "owner_pbp": [i for i in supporters["owner_pbp"] if i not in bl_pbp],
+            }
+            contributors = {
+                "mmr": [x for x in contributors["mmr"] if int(x[0]) not in bl_mmr],
+                "pbp": [x for x in contributors["pbp"] if int(x[0]) not in bl_pbp],
+            }
         portraits_data = portraits.build_portraits_export(db_path, mmr_objs, pbp_res["pbp_rows"])
         t_roles = time.perf_counter()
 
@@ -877,6 +892,7 @@ def build_site(
             "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
             "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
             "supporters": supporters, "contributors": contributors, "portraits": portraits_data,
+            "blacklist": blacklist_data,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
             "_mmr_t14": mmr_t14, "_pbp_t14": pbp_only_t14,
             "_player_radars": player_radars,

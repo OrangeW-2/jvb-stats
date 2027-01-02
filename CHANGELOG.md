@@ -1,9 +1,10 @@
 # What's New
 
-## 2027-01-02 — Character Portraits, 15-Rally Minimum & Fairer EPA
+## 2027-01-02 — Character Portraits, Cheater Blacklist & Fairer EPA
 
 ![Plays now score by what happens next](changelog/2027-01-02-play-ladder.svg)
 
+- **Cheater blacklist & red shame profiles:** Confirmed cheaters are now permanently removed from all leaderboards, role podiums, and Match **MVP** awards. Their profiles stay up in red with a public warning banner and a **CHEATER** tag across Search and **Match Recaps**.
 - **Latest character portraits on profiles:** Uploading your `volleyball` folder now includes your character's portrait images (flat images only, never your skin config or import code, with an opt-out checkbox in the upload window). Once you have 5+ recorded matches, your latest character shows up on your **Player Card**, **Pinned Home Card**, **Head-to-Head**, **Home #1 spotlights**, **Top Players**, **Role Leaders**, **Match Recaps**, and **Search**, and updates automatically whenever you save a new look in the Locker and re-upload.
 - **Short games under 15 rallies excluded:** Leaderboards, **MMR**, role ratings, and **Match Recaps** now require at least 15 rallies. Tiny custom games and short late-join replay snippets no longer swing ratings or attach half-empty box scores and **MVP** badges to full matches (keep uploading normally; fuller copies from anyone else in the lobby still count).
 - **Spikes off digs and blocks now count:** **Match EPA**, **Per-Touch** (`V-Eff`, overall per-touch rating), and **Block Eff** (`Blk-Eff`, net blocking rating) now score plays by what happens next instead of lumping non-kills together. Scoring off a failed dig or block earns real credit, forcing scrambles hurts less than clean digs, and stuffs hurt more.

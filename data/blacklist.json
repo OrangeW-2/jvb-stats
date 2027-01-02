@@ -1,0 +1,10 @@
+{
+  "note": "SHA-256 hex digests of blacklisted SteamID64s (and optional exact unlinked NAME:: keys for unlinked .vbr splits). Never commit raw SteamID64s.",
+  "entries": [
+    {
+      "sha256": "0005a0ce651ff5977715d81d4abd302e79c6de90f2f583c83822d39015cb9cfa",
+      "unlinked_names": ["L"],
+      "reason": "Cheating"
+    }
+  ]
+}

@@ -352,7 +352,8 @@ def build_portraits_export(
     stored = load_sqlite_portraits(db_path, include_unsynced=include_unsynced)
     if not stored:
         return {"base": AVATAR_BASE_URL, "mmr": [], "pbp": []}
-    blocked = load_blocklist_hashes(blocklist_path)
+    import blacklist as bl
+    blocked = load_blocklist_hashes(blocklist_path) | bl.load_blacklist_hashes()
     qual_by_sid: dict[str, str] = {}
     mmr_out: list[list[Any]] = []
     for idx, row in enumerate(mmr_objs):

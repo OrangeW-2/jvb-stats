@@ -1230,6 +1230,66 @@ def test_supporters_hash_validation_and_export(tmp_path: pathlib.Path) -> None:
     assert sid not in (out_b.parent / "data" / "summary.json").read_text(encoding="utf-8")
 
 
+def test_blacklist_hash_validation_and_export(tmp_path: pathlib.Path) -> None:
+    import hashlib
+    import blacklist as bl
+    import gold_export as ge
+
+    # Raw SteamID64 must fail loudly in both sha256 and unlinked_names
+    bad_sid = tmp_path / "bad_bl_sid.json"
+    bad_sid.write_text(json.dumps({"entries": [{"sha256": "76561198000000001", "reason": "Cheating"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256"):
+        bl.load_blacklist(bad_sid)
+
+    bad_nm = tmp_path / "bad_bl_nm.json"
+    bad_nm.write_text(json.dumps({"entries": [{"unlinked_names": ["76561198000000001"], "reason": "Cheating"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="raw SteamID"):
+        bl.load_blacklist(bad_nm)
+
+    # Valid entry matches hashed SID:: and exact NAME:: only (never another SID::)
+    sid = "76561198000004414"
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+    good_file = tmp_path / "blacklist.json"
+    good_file.write_text(
+        json.dumps({"entries": [{"sha256": digest.upper(), "unlinked_names": ["L"], "reason": "Cheating"}]}),
+        encoding="utf-8",
+    )
+    mmr_objs = [
+        {"key": f"SID::{sid}"},
+        {"key": "NAME::L"},
+        {"key": "SID::76561198000003062"},
+        {"key": "NAME::Other"},
+    ]
+    pbp_rows = [{"key": "NAME::L"}, {"key": "SID::76561198000003062"}, {"key": f"SID::{sid}"}]
+    exported = bl.build_blacklist_export(mmr_objs, pbp_rows, path=good_file)
+    assert exported == {"mmr": [[0, "Cheating"], [1, "Cheating"]], "pbp": [[0, "Cheating"], [2, "Cheating"]]}
+
+    # Repo data/blacklist.json loads cleanly and covers unlinked L
+    repo_sids, repo_names = bl.load_blacklist()
+    assert len(repo_sids) >= 1
+    assert repo_names.get("L") == "Cheating"
+
+    # Gold export passes blacklist through, bumps data_ver, and never leaks raw SteamID64
+    base_bundle = {
+        "meta": {"generated_utc": "2026-01-01 00:15 UTC", "mmr_matches": 1, "mmr_players": 2, "pbp_rallies": 0, "pbp_contacts": 0, "box_matches": 0},
+        "mmr_players": [["L", "…4414", 1708.6, 1630.1, 38, 22, 16, 176.0, None], ["Bob", "…0002", 1480.0, 1490.0, 1, 0, 1, 12.0, None]],
+        "matches": [["2026-01-01 00:00", "4v4", "gym", 2, 0, 1, [0], [1], 1, "m0000000001"]],
+        "pbp_players": [],
+        "blacklist": {"mmr": [], "pbp": []},
+    }
+    out_a = tmp_path / "bl_a" / "index.html"
+    out_b = tmp_path / "bl_b" / "index.html"
+    web_dir = pathlib.Path(__file__).resolve().parent.parent / "web"
+    ge.export_site(base_bundle, web_dir, out_a, split=True, player_buckets=2, match_buckets=2)
+    ge.export_site({**base_bundle, "blacklist": {"mmr": [[0, "Cheating"]], "pbp": []}}, web_dir, out_b, split=True, player_buckets=2, match_buckets=2)
+    sum_a = json.loads((out_a.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    sum_b = json.loads((out_b.parent / "data" / "summary.json").read_text(encoding="utf-8"))
+    assert sum_a["blacklist"] == {"mmr": [], "pbp": []}
+    assert sum_b["blacklist"] == {"mmr": [[0, "Cheating"]], "pbp": []}
+    assert sum_a["meta"]["data_ver"] != sum_b["meta"]["data_ver"]
+    assert sid not in (out_b.parent / "data" / "summary.json").read_text(encoding="utf-8")
+
+
 def test_contributors_threshold_and_sid4_collision_guard(tmp_path: pathlib.Path) -> None:
     import extra_metrics as em
     import gold_export as ge

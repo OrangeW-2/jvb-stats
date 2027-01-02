@@ -115,6 +115,7 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "supporters",
     "contributors",
     "portraits",
+    "blacklist",
 )
 
 _THEME_INIT_JS = (
@@ -258,11 +259,13 @@ def _compute_data_ver(
     supporters: dict[str, Any] | None = None,
     contributors: dict[str, Any] | None = None,
     portraits: dict[str, Any] | None = None,
+    blacklist: dict[str, Any] | None = None,
 ) -> str:
     last_ts = str(matches[-1][0]) if matches else ""
     sup_sig = json.dumps(supporters, sort_keys=True, separators=(",", ":")) if supporters else ""
     con_sig = json.dumps(contributors, sort_keys=True, separators=(",", ":")) if contributors else ""
     por_sig = json.dumps(portraits, sort_keys=True, separators=(",", ":")) if portraits else ""
+    bl_sig = json.dumps(blacklist, sort_keys=True, separators=(",", ":")) if blacklist else ""
     sig = "|".join([
         str(meta.get("generated_utc", "")),
         str(len(matches)),
@@ -274,6 +277,7 @@ def _compute_data_ver(
         sup_sig,
         con_sig,
         por_sig,
+        bl_sig,
     ])
     return hashlib.sha256(sig.encode("utf-8")).hexdigest()[:10]
 
@@ -598,7 +602,8 @@ def export_site(
     t_ge_hist = time.perf_counter()
 
     data_ver = _compute_data_ver(
-        bundle["meta"], matches, mmr_players, bundle.get("supporters"), bundle.get("contributors"), bundle.get("portraits")
+        bundle["meta"], matches, mmr_players, bundle.get("supporters"),
+        bundle.get("contributors"), bundle.get("portraits"), bundle.get("blacklist"),
     )
     summary_meta = dict(bundle["meta"])
     summary_meta.update({

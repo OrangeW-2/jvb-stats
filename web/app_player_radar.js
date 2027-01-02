@@ -211,7 +211,7 @@
       return {
         mode: "team", hasPct: false, hasWins: false, win: "all", rad: null, g: pl.gp, empty: false, ghost: null,
         axes: [
-          { lbl: "rating", color: "var(--accent)", pct: sc[0], has: true, rows: [["Skill rating", Math.round(pl.bt_mmr).toLocaleString()], ["Rank", `#${pl.rank}`]] },
+          { lbl: "rating", color: "var(--accent)", pct: sc[0], has: true, rows: [["Skill rating", Math.round(pl.bt_mmr).toLocaleString()], ["Rank", pl.rank ? `#${pl.rank}` : "Blacklisted"]] },
           { lbl: "win rate", color: "var(--role-libero-ink)", pct: sc[1], has: true, rows: [["Win %", `${pl.win_pct.toFixed(1)}%`], ["Record", `${pl.w}W - ${pl.l}L`]] },
           { lbl: "peak elo", color: "var(--rad-gold)", pct: sc[2], has: true, rows: [["Peak Elo", Math.round(pl.peak_elo).toLocaleString()]] },
           { lbl: "streak", color: "var(--role-spiker)", pct: sc[3], has: true, rows: [["Best win streak", String(pl.longest_win)]] }
