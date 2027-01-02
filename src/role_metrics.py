@@ -572,7 +572,7 @@ def compute_role_metrics(
     display_names: dict[str, str],
     oof_std_epas: list[list[float]] | None = None,
     packed=None,
-    std_epas_flat: np.ndarray | None = None,
+    std_epas_flat: np.ndarray | None = None, blk_epas_flat: np.ndarray | None = None,
     diagnostics: bool = True,
     cached_diag: dict[str, Any] | None = None,
     warm_weights: dict[str, Any] | None = None,
@@ -666,7 +666,7 @@ def compute_role_metrics(
         _st = role_accum.accumulate_main(
             packed, fold_stats, sess_fold, desig_setters, desig_spikers,
             std_epas_flat, rec_cutoff, check_invariants, trend_cutoff=t14_cut,
-            spk_up=spk_up, warm_weights=warm_weights, weights_out=weights_out,
+            spk_up=spk_up, warm_weights=warm_weights, weights_out=weights_out, blk_epas_flat=blk_epas_flat,
         )
         lib_fc_t14, set_t14 = _st["lib_fc_t14"], _st["set_t14"]
         p_rallies, p_touches, p_set_rallies, p_set_touches = _st["p_rallies"], _st["p_touches"], _st["p_set_rallies"], _st["p_set_touches"]

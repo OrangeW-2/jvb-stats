@@ -327,3 +327,129 @@ def test_empty_and_single_session_edge_cases() -> None:
     e1, x1 = match_epa.compute_match_epa_packed(p_one, None, check_invariants=False)
     assert e1.size == p_one.n_c and x1.size == p_one.n_r
     assert np.all(np.isfinite(e1)) and np.all(np.isfinite(x1))
+
+
+def test_cv_train_fold_leak_free_and_pbp_model_wiring() -> None:
+    import fast_ml
+    import pbp_model
+
+    rallies, ta, tb = _build_synthetic_corpus()
+    p = pa.pack_rallies(rallies)
+    folds = fast_ml.group_kfold_splits(p.r_sess, n_splits=5)
+    gkf_fold = np.empty(p.n_r, dtype=np.int32)
+    for fi, (_, va_i) in enumerate(folds):
+        gkf_fold[va_i] = fi
+    c_gkf = gkf_fold[p.c_rally]
+    tr_r_m = gkf_fold != 0
+    tr_c_m = c_gkf != 0
+
+    ctx = match_epa.prep_cv_context(p)
+    n_k = len(p.kinds)
+    c_flt = p.c_is_flt & (p.c_kind == p.kind_to_id.get("serve", -1))
+    r_fw = np.zeros(p.n_r, dtype=np.float64)
+    r_fw[p.r_lens > 0] = p.c_won[p.r_starts[p.r_lens > 0]]
+    kc = fast_ml.prep_markov_kinds(c_gkf, p.c_kind, c_flt, p.c_pow, p.c_is_last, n_k)
+    raw_tr = fast_ml.eval_markov_fold(
+        c_gkf, p.c_kind, p.c_cap, c_flt, p.c_pow, p.c_is_last, p.c_won,
+        p.c_is_first, p.c_same_prev, gkf_fold, r_fw, n_k, 0, tr_c_m, kind_cache=kc,
+    )
+    w_pid = np.linspace(-0.05, 0.05, p.n_pid)
+    epa_tr_a = match_epa.score_match_epa_train_fold(p, ctx, tr_r_m, tr_c_m, raw_tr, w_pid)
+
+    # Flip EVERY held-out validation rally's winner and verify training fold EPA changes by 0.000000.
+    rallies_mut = [dict(r) for r in rallies]
+    for ri in np.flatnonzero(~tr_r_m):
+        rallies_mut[int(ri)]["winner_side"] = -rallies_mut[int(ri)]["winner_side"]
+    p2 = pa.pack_rallies(rallies_mut)
+    ctx2 = match_epa.prep_cv_context(p2)
+    r_fw2 = np.zeros(p2.n_r, dtype=np.float64)
+    r_fw2[p2.r_lens > 0] = p2.c_won[p2.r_starts[p2.r_lens > 0]]
+    kc2 = fast_ml.prep_markov_kinds(c_gkf, p2.c_kind, c_flt, p2.c_pow, p2.c_is_last, n_k)
+    raw_tr2 = fast_ml.eval_markov_fold(
+        c_gkf, p2.c_kind, p2.c_cap, c_flt, p2.c_pow, p2.c_is_last, p2.c_won,
+        p2.c_is_first, p2.c_same_prev, gkf_fold, r_fw2, n_k, 0, tr_c_m, kind_cache=kc2,
+    )
+    epa_tr_b = match_epa.score_match_epa_train_fold(p2, ctx2, tr_r_m, tr_c_m, raw_tr2, w_pid)
+    assert np.allclose(epa_tr_a, epa_tr_b, atol=1e-12)
+
+    # End-to-end pbp_model integration produces finite outcome-aware EPA & PBP Outcome EPA benchmark.
+    names = {k: k.split("::", 1)[-1] for k in ta + tb}
+    res = pbp_model.compute_pbp_and_rapm(
+        rallies, {"player_box": {}, "weights": [], "bpm_r2": 0.0}, names, {}, packed=p, diagnostics=True,
+    )
+    assert np.all(np.isfinite(res["adj_epas_flat"]))
+    assert any(row[0] == "PBP Outcome EPA" for row in res["cv_bench"])
+
+
+def test_blocking_unpacked_and_packed_and_radar_true_hit() -> None:
+    import player_radar as pr
+
+    rallies, ta, tb = _build_synthetic_corpus()
+    # Add block-cover-error wins (CovErr), own-side G3 soft blocks (OwnG3), and terminal tool errors (ToolErr).
+    for si in range(10):
+        sess = f"s{si:02d}"
+        t0 = 1_700_000_000.0 + si * 3600.0 + 700.0
+        for rep in range(3):
+            # CovErr: blocker touches, opponent shanks cover, blocker's team wins
+            rallies.append(_rally(sess, t0 + rep * 3.0, 1, ta, tb, [
+                _c(ta[0], 1, "serve", 1), _c(tb[3], -1, "receive", 1), _c(tb[0], -1, "set", 2),
+                _c(tb[1], -1, "attack", 3), _c(ta[1], 1, "block", 0), _c(tb[2], -1, "shank", 1),
+            ], src="archive"))
+            # OwnG3: blocker soft-blocks onto own side -> clean receive -> set -> attack win
+            rallies.append(_rally(sess, t0 + rep * 3.0 + 1.0, 1, ta, tb, [
+                _c(ta[0], 1, "serve", 1), _c(tb[3], -1, "receive", 1), _c(tb[0], -1, "set", 2),
+                _c(tb[1], -1, "attack", 3), _c(ta[2], 1, "block", 0),
+                _c(ta[3], 1, "dig", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3),
+            ], src="archive"))
+            # ToolErr: blocker gets tooled out immediately (terminal loss)
+            rallies.append(_rally(sess, t0 + rep * 3.0 + 2.0, -1, ta, tb, [
+                _c(ta[0], 1, "serve", 1), _c(tb[3], -1, "receive", 1), _c(tb[0], -1, "set", 2),
+                _c(tb[1], -1, "attack", 3), _c(ta[3], 1, "block", 0),
+            ], src="archive"))
+
+    p = pa.pack_rallies(rallies)
+    epa_cal, _ = match_epa.compute_match_epa_packed(p, None, check_invariants=True)
+    sess_fold = {s: idx % 5 for idx, s in enumerate(p.sess_names)}
+    mmr_idx = {k: i for i, k in enumerate(ta + tb)}
+    names = {k: k.split("::", 1)[-1] for k in ta + tb}
+    r_cnt = {k: len(rallies) for k in ta + tb}
+    from collections import Counter
+    blk_packed = em._compute_blockers_packed(
+        rallies, p, sess_fold, mmr_idx, names, {}, Counter(r_cnt), names, epa_cal,
+    )
+    by_nm = {row[0]: row for row in blk_packed["blockers"]}
+    # ta[1] ("1002", CovErr) > ta[2] ("1003", OwnG3) > ta[3] ("1004", ToolErr) on Blk-Eff raw (row[10])
+    assert by_nm["1002"][10] > by_nm["1003"][10] > by_nm["1004"][10]
+
+    # Unpacked path must run cleanly without NameError on `p`.
+    oof_lists = [part.tolist() for part in np.split(epa_cal, p.r_ends[:-1])]
+    blk_unpacked = em._compute_blockers_unpacked(
+        rallies, sess_fold, oof_lists, mmr_idx, names, {}, Counter(r_cnt), names,
+    )
+    assert blk_unpacked["meta"]["blk_events_human"] == blk_packed["meta"]["blk_events_human"]
+
+    # Radar Spiking True Hit % must count deflected kills & block-tool wins (not just untouched kills).
+    # Build 1 match in s00 with 1 untouched kill, 1 deflected kill, 1 block-tool win, 1 stuff-blocked error for ta[1].
+    rad_rallies = [
+        # Untouched kill
+        _rally("r0", 100.0, 1, ta, tb, [_c(tb[0], -1, "serve", 1), _c(ta[3], 1, "receive", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3)]),
+        # Deflected kill (opponent shanks and loses)
+        _rally("r0", 105.0, 1, ta, tb, [_c(tb[0], -1, "serve", 1), _c(ta[3], 1, "receive", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3), _c(tb[3], -1, "shank", 1)]),
+        # Block-tool win (opponent blocks out and loses)
+        _rally("r0", 110.0, 1, ta, tb, [_c(tb[0], -1, "serve", 1), _c(ta[3], 1, "receive", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3), _c(tb[1], -1, "block", 0)]),
+        # Stuff-blocked error (opponent blocks and wins)
+        _rally("r0", 115.0, -1, ta, tb, [_c(tb[0], -1, "serve", 1), _c(ta[3], 1, "receive", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3), _c(tb[1], -1, "block", 0)]),
+        # Clean dug rally (neither kill nor error)
+        _rally("r0", 120.0, -1, ta, tb, [_c(tb[0], -1, "serve", 1), _c(ta[3], 1, "receive", 1), _c(ta[0], 1, "set", 2), _c(ta[1], 1, "attack", 3), _c(tb[3], -1, "dig", 1), _c(tb[0], -1, "set", 2), _c(tb[1], -1, "attack", 3)]),
+    ]
+    pr_p = pa.pack_rallies(rad_rallies)
+    rc = np.zeros(pr_p.n_c, dtype=np.int8)
+    rd = np.zeros(pr_p.n_c, dtype=np.float64)
+    att_m = (pr_p.c_kind == pr_p.kind_to_id["attack"]) & (pr_p.c_pid == pr_p.key_to_pid[ta[1]])
+    rc[att_m] = 3
+    m_obj = SimpleNamespace(ts=125.0)
+    mg = {"0": [[names[k], mmr_idx[k], 0 if k in ta else 1, 5] for k in ta + tb]}
+    rads = pr.compute_player_radars_adv(len(ta + tb), [m_obj], mg, pr_p, {0: 0}, mmr_idx, rc, rd, {})
+    # 3 kills (1 unt + 1 defl + 1 tool) - 1 stuff err over 5 swings = +40.0% (old buggy code gave 0.0%!)
+    spk_stats = rads[mmr_idx[ta[1]]]["all"][3][0]
+    assert spk_stats[2] == 40.0

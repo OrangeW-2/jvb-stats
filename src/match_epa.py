@@ -129,6 +129,26 @@ def _compute_1step_markov_states(
     return v_a, v_start_f
 
 
+def _compute_lobby_str_from_w(
+    p: pa.PackedRallies,
+    pid_hum: np.ndarray,
+    w_pid: np.ndarray,
+) -> np.ndarray:
+    """Compute symmetric rally lobby strength (mean human RAPM across both teams) from w_pid."""
+    n_r = p.n_r
+    if n_r == 0 or p.n_pid == 0:
+        return np.zeros(n_r, dtype=np.float64)
+    max_m = p.tp_pad.shape[1]
+    sids = np.arange(max_m, dtype=np.int32)[None, :]
+    tp_v = (sids < p.tp_len_pad[:, None]) & pid_hum[p.tp_pad]
+    tn_v = (sids < p.tn_len_pad[:, None]) & pid_hum[p.tn_pad]
+    tp_cnt = np.maximum(1, tp_v.sum(axis=1)).astype(np.float64)
+    tn_cnt = np.maximum(1, tn_v.sum(axis=1)).astype(np.float64)
+    p_s = np.sum(np.where(tp_v, w_pid[p.tp_pad], 0.0), axis=1) / tp_cnt
+    n_s = np.sum(np.where(tn_v, w_pid[p.tn_pad], 0.0), axis=1) / tn_cnt
+    return 0.5 * (p_s + n_s)
+
+
 def _compute_oof_rally_lobby_str(
     p: pa.PackedRallies,
     n_folds: int,
@@ -167,12 +187,9 @@ def _compute_oof_rally_lobby_str(
     w_full = fast_ml.ridge_solve_sparse_gram(
         g_all, xty_all, ys_all, LOBBY_RAPM_ALPHA, True, None, 1e-5, 100,
     )[0]
-    lobby_str = np.zeros(n_r, dtype=np.float64)
     if n_folds < 2:
-        p_s = np.sum(np.where(tp_v, w_full[p.tp_pad], 0.0), axis=1) / tp_cnt
-        n_s = np.sum(np.where(tn_v, w_full[p.tn_pad], 0.0), axis=1) / tn_cnt
-        lobby_str[:] = 0.5 * (p_s + n_s)
-        return lobby_str
+        return _compute_lobby_str_from_w(p, pid_hum, w_full)
+    lobby_str = np.zeros(n_r, dtype=np.float64)
     for f in range(n_folds):
         va = np.flatnonzero(r_folds == f)
         if not va.size:
@@ -204,6 +221,7 @@ def _refine_state_values(
     n_folds: int,
     c_folds: np.ndarray,
     open_coord_m: np.ndarray,
+    train_only_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Refine non-last post-contact state values V*(i) across all five volleyball actions."""
     n_c = p.n_c
@@ -225,6 +243,8 @@ def _refine_state_values(
         & (p.c_side != 0)
         & (p.c_next_side != 0)
     )
+    if train_only_mask is not None:
+        is_att_nl = is_att_nl & train_only_mask
     aci = np.flatnonzero(is_att_nl)
     if aci.size:
         gr_a = ag.classify_attack_grades_packed_ids(p, aci)
@@ -283,6 +303,8 @@ def _refine_state_values(
 
     # 2. Serves (non-last): deflected aces + OOF received-serve pass disruption.
     is_srv_nl = (p.c_kind == srv_id) & (~p.c_is_last) & (p.c_side != 0) & (p.c_next_side != 0)
+    if train_only_mask is not None:
+        is_srv_nl = is_srv_nl & train_only_mask
     sci = np.flatnonzero(is_srv_nl)
     if sci.size:
         s_pen = p.c_is_penult[sci]
@@ -313,6 +335,8 @@ def _refine_state_values(
 
     # 3. 1st-Contact Pass & Dig (non-last, non-block): OOF pass grade V_pg.
     is_pass_nl = (~p.c_is_first) & (~p.c_same_prev) & (p.c_kind != blk_id) & (~p.c_is_last) & (p.c_side != 0)
+    if train_only_mask is not None:
+        is_pass_nl = is_pass_nl & train_only_mask
     pci = np.flatnonzero(is_pass_nl)
     if pci.size:
         ppg = p.c_pg[pci]
@@ -352,6 +376,8 @@ def _refine_state_values(
 
     # 4. Sets (non-last, touch 2): OOF setter delivery grade V_sg.
     is_set_nl = (p.c_kind == set_id) & (p.c_touch == 2) & (~p.c_is_last) & (p.c_side != 0)
+    if train_only_mask is not None:
+        is_set_nl = is_set_nl & train_only_mask
     stci = np.flatnonzero(is_set_nl)
     if stci.size:
         st_sg = p.c_sg[stci]
@@ -375,6 +401,8 @@ def _refine_state_values(
 
     # 5. Non-last Blocks: 6-class OOF post-block outcome (own/cover x err/OOS/G3).
     is_blk_nl = (p.c_kind == blk_id) & (~p.c_is_last) & (p.c_side != 0) & (p.c_next_side != 0)
+    if train_only_mask is not None:
+        is_blk_nl = is_blk_nl & train_only_mask
     bci = np.flatnonzero(is_blk_nl)
     if bci.size:
         b_same = p.c_next_side[bci] == p.c_side[bci]
@@ -535,6 +563,113 @@ def _check_match_epa_invariants(
                     raise ValueError(f"Match EPA {lbl} cohort mean drifted: {mc:.4f} pts/100")
 
 
+def _build_action_buckets(p: pa.PackedRallies, c_hum: np.ndarray) -> np.ndarray:
+    """Assign each contact to one of 8 fine-grained action buckets (per-session designated setters)."""
+    n_c = p.n_c
+    c_rally = p.c_rally
+    desig_setters, desig_spikers = rf.find_designated_sets(p)
+    set_mat, _ = rf._designation_matrices(p, desig_setters, desig_spikers)
+    c_is_dset = np.zeros(n_c, dtype=bool)
+    if c_hum.any():
+        c_is_dset[c_hum] = set_mat[p.r_sess[c_rally[c_hum]], p.c_pid[c_hum]]
+
+    k2i = p.kind_to_id
+    att_id = k2i.get("attack", -1)
+    tip_id = k2i.get("tip", -1)
+    dmp_id = k2i.get("dump", -1)
+    set_id = k2i.get("set", -1)
+    blk_id = k2i.get("block", -1)
+    srv_id = k2i.get("serve", -1)
+
+    # 0=Serve, 1=Block, 2=Pass&Dig 1T, 3=Desig Setter PureSet,
+    # 4=Desig Setter 2T Off, 5=Non-Setter Set, 6=Regular Atk/Tip, 7=Other.
+    bkt = np.full(n_c, 7, dtype=np.int32)
+    is_att_k = (p.c_kind == att_id) | (p.c_kind == tip_id) | (p.c_kind == dmp_id)
+    is_2t = c_hum & c_is_dset & (p.c_touch == 2) & is_att_k
+    is_dset_pure = c_hum & c_is_dset & (p.c_touch == 2) & (p.c_kind == set_id)
+    bkt[is_att_k & (~is_2t)] = 6
+    bkt[(p.c_kind == set_id) & (~is_dset_pure)] = 5
+    bkt[is_2t] = 4
+    bkt[is_dset_pure] = 3
+    bkt[(~p.c_is_first) & (~p.c_same_prev)] = 2
+    bkt[p.c_kind == blk_id] = 1
+    bkt[p.c_kind == srv_id] = 0
+    return bkt
+
+
+def prep_cv_context(p: pa.PackedRallies) -> dict[str, np.ndarray]:
+    """Precompute deterministic rally/session-local masks and action buckets once before CV folds."""
+    pid_hum = rf.human_pid_mask(p)
+    c_hum = (p.c_pid >= 0) & pid_hum[np.clip(p.c_pid, 0, max(p.n_pid - 1, 0))] if p.n_c else np.zeros(0, dtype=bool)
+    open_coord_m, whiff_set_m, soft_m = _untouched_drop_masks(p)
+    bkt = _build_action_buckets(p, c_hum) if p.n_c else np.empty(0, dtype=np.int32)
+    has_coord = p.c_has_coord if (p.c_has_coord is not None and p.c_has_coord.size == p.n_c) else np.zeros(p.n_c, dtype=bool)
+    return {
+        "pid_hum": pid_hum, "c_hum": c_hum, "bkt": bkt, "has_coord": has_coord,
+        "open_coord_m": open_coord_m, "whiff_set_m": whiff_set_m, "soft_m": soft_m,
+    }
+
+
+def score_match_epa_train_fold(
+    p: pa.PackedRallies,
+    ctx: dict[str, np.ndarray],
+    tr_r_mask: np.ndarray,
+    tr_c_mask: np.ndarray,
+    raw_epas_tr: np.ndarray,
+    w_pid_tr: np.ndarray,
+) -> np.ndarray:
+    """Leak-free in-fold Match EPA fitted and evaluated strictly on training rallies (tr_r_mask / tr_c_mask)."""
+    n_c, n_r = p.n_c, p.n_r
+    if n_c == 0 or not tr_c_mask.any():
+        return np.empty(0, dtype=np.float64)
+    nz_r = p.r_lens > 0
+    tr_nz = tr_r_mask & nz_r
+    v_start_tr = float(p.c_won[p.r_starts[tr_nz]].mean()) if tr_nz.any() else 0.5
+
+    raw_full = np.zeros(n_c, dtype=np.float64)
+    raw_full[tr_c_mask] = raw_epas_tr
+    v_a_1s = np.zeros(n_c, dtype=np.float64)
+    m0 = tr_c_mask & (p.c_pos == 0)
+    v_a_1s[m0] = v_start_tr + raw_full[m0]
+    max_pos = int(p.c_pos[tr_c_mask].max())
+    for k in range(1, max_pos + 1):
+        idx_k = np.flatnonzero(tr_c_mask & (p.c_pos == k))
+        if not idx_k.size:
+            break
+        vp = v_a_1s[idx_k - 1]
+        vb = np.where(p.c_same_prev[idx_k], vp, 1.0 - vp)
+        v_a_1s[idx_k] = vb + raw_full[idx_k]
+    v_a_1s[tr_c_mask & p.c_is_last] = p.c_won[tr_c_mask & p.c_is_last]
+
+    z_folds = np.zeros(n_c, dtype=np.int32)
+    open_coord_m = ctx["open_coord_m"]
+    v_star = _refine_state_values(p, v_a_1s, 1, z_folds, open_coord_m, train_only_mask=tr_c_mask)
+
+    v_prev = np.full(n_c, v_start_tr, dtype=np.float64)
+    if n_c > 1:
+        v_prev[1:] = v_star[:-1]
+    v_prev[p.c_is_first] = v_start_tr
+    v_before = np.where(p.c_is_first | p.c_same_prev, v_prev, 1.0 - v_prev)
+    epa_base = v_star - v_before
+
+    full_neut_m = open_coord_m | ctx["whiff_set_m"]
+    if full_neut_m.any():
+        epa_base[full_neut_m] = 0.0
+    if ctx["soft_m"].any():
+        epa_base[ctx["soft_m"]] += UNTOUCHED_DROP_EPA_CREDIT
+
+    lobby_str = _compute_lobby_str_from_w(p, ctx["pid_hum"], w_pid_tr)
+    c_rally = p.c_rally
+    epa_cal = _lobby_center_oof(
+        epa_base, ctx["bkt"], lobby_str[c_rally],
+        p.r_is_vbr[c_rally], ctx["has_coord"], p.r_is_5v5[c_rally],
+        z_folds, 1, ctx["c_hum"] & (~full_neut_m) & tr_c_mask,
+    )
+    if full_neut_m.any():
+        epa_cal[full_neut_m] = 0.0
+    return epa_cal[tr_c_mask]
+
+
 def compute_match_epa_packed(
     p: pa.PackedRallies,
     raw_epas_flat: np.ndarray | None = None,
@@ -591,32 +726,7 @@ def compute_match_epa_packed(
         if ok_d.any():
             r_epa_xfer[d_ri[ok_d]] = epa_raw_star[d_ci[ok_d]]
 
-    desig_setters, desig_spikers = rf.find_designated_sets(p)
-    set_mat, _ = rf._designation_matrices(p, desig_setters, desig_spikers)
-    c_is_dset = np.zeros(n_c, dtype=bool)
-    c_is_dset[c_hum] = set_mat[p.r_sess[c_rally[c_hum]], p.c_pid[c_hum]]
-
-    k2i = p.kind_to_id
-    att_id = k2i.get("attack", -1)
-    tip_id = k2i.get("tip", -1)
-    dmp_id = k2i.get("dump", -1)
-    set_id = k2i.get("set", -1)
-    blk_id = k2i.get("block", -1)
-    srv_id = k2i.get("serve", -1)
-
-    # 0=Serve, 1=Block, 2=Pass&Dig 1T, 3=Desig Setter PureSet,
-    # 4=Desig Setter 2T Off, 5=Non-Setter Set, 6=Regular Atk/Tip, 7=Other.
-    bkt = np.full(n_c, 7, dtype=np.int32)
-    is_att_k = (p.c_kind == att_id) | (p.c_kind == tip_id) | (p.c_kind == dmp_id)
-    is_2t = c_hum & c_is_dset & (p.c_touch == 2) & is_att_k
-    is_dset_pure = c_hum & c_is_dset & (p.c_touch == 2) & (p.c_kind == set_id)
-    bkt[is_att_k & (~is_2t)] = 6
-    bkt[(p.c_kind == set_id) & (~is_dset_pure)] = 5
-    bkt[is_2t] = 4
-    bkt[is_dset_pure] = 3
-    bkt[(~p.c_is_first) & (~p.c_same_prev)] = 2
-    bkt[p.c_kind == blk_id] = 1
-    bkt[p.c_kind == srv_id] = 0
+    bkt = _build_action_buckets(p, c_hum)
 
     lobby_str = _compute_oof_rally_lobby_str(p, n_folds, r_folds, pid_hum)
     has_coord = p.c_has_coord if (p.c_has_coord is not None and p.c_has_coord.size == n_c) else np.zeros(n_c, dtype=bool)

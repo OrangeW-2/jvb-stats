@@ -127,7 +127,7 @@
     };
   });
   const sQualVpmVals = sortedNums(qualPlayers.map(p => p.vpm)), sQualOVpmVals = sortedNums(qualPlayers.map(p => p.o_vpm));
-  const sQualDVpmVals = sortedNums(qualPlayers.map(p => p.d_vpm)), sQualEpaVals = sortedNums(qualPlayers.map(p => p.epa_100r));
+  const sQualDVpmVals = sortedNums(qualPlayers.map(p => p.d_vpm)), sQualEpaVals = sortedNums(qualPlayers.map(p => p.v_eff));
   const SIMPLE_NORM = {
     spiker: fitNormStats(ROLE_STORE.spiker.vals), setter: fitNormStats(ROLE_STORE.setter.vals),
     libero: fitNormStats(ROLE_STORE.libero.vals), srv: fitNormStats(ROLE_STORE.srv.vals), blk: fitNormStats(ROLE_STORE.blk.vals),
@@ -401,7 +401,7 @@
         { key: "vpm", lbl: "vpm", name: "Volleyball Plus-Minus", tip: "Expected team scoring margin per 100 rallies above average (Offense + Defense = VPM)" },
         { key: "o_vpm", lbl: "offense", name: "Offense (O-VPM)", tip: "Offensive points added per 100 rallies above average" },
         { key: "d_vpm", lbl: "defense", name: "Defense (D-VPM)", tip: "Defensive points added per 100 rallies above average" },
-        { key: "epa_100r", lbl: "per-touch", name: "Per-Touch Rating", tip: "Play-by-play per-touch impact on the shared 100 scale (100 = qualified average, ~117+ = Elite)" },
+        { key: "v_eff", lbl: "per-touch", name: "Per-Touch Rating", tip: "Play-by-play per-touch impact (EPA per 100 touches) on the shared 100 scale (100 = qualified average, ~117+ = Elite)" },
         { key: "bt_mmr", lbl: "mmr", name: "Skill Rating (MMR)", tip: "Overall win-loss Skill Rating across verified matches (1500 = average)" }
       ];
       const sk = state.simpleLbSort.key, sd = state.simpleLbSort.dir;
@@ -431,7 +431,7 @@
         const badges = getTop3RoleBadges(pKey(p.name, p.id));
         const recStr = m ? `${m.w}-${m.l} (${Math.round(m.win_pct)}%) · ${p.rallies.toLocaleString()}R` : `${p.rallies.toLocaleString()} rallies · PBP only`;
         const vpmPill = normValuePillHtml(p.vpm, SIMPLE_NORM.vpm, fmt(p.vpm, 1, true));
-        const ptPill = normPillHtml(p.epa_100r, SIMPLE_NORM.epa);
+        const ptPill = normPillHtml(p.v_eff, SIMPLE_NORM.epa);
         const mmrTxt = m ? Math.round(m.bt_mmr).toLocaleString() : "-";
         return `<button type="button" class="s-row s-lb-row" data-midx="${p.mmr_idx}" data-pidx="${p.idx}" title="Open ${esc(p.name)}'s Player Card">
           <div class="s-row-left">
@@ -754,7 +754,7 @@
       pbpRow("overall impact (vpm)", "vpm", sQualVpmVals, v => normValuePillHtml(v, SIMPLE_NORM.vpm, fmt(v, 1, true))),
       pbpRow("offense (o-vpm)", "o_vpm", sQualOVpmVals, v => esc(fmt(v, 1, true))),
       pbpRow("defense (d-vpm)", "d_vpm", sQualDVpmVals, v => esc(fmt(v, 1, true))),
-      pbpRow("per-touch rating", "epa_100r", sQualEpaVals, v => normPillHtml(v, SIMPLE_NORM.epa)),
+      pbpRow("per-touch rating", "v_eff", sQualEpaVals, v => normPillHtml(v, SIMPLE_NORM.epa)),
       { lbl: "skill rating (mmr)", aPct: sPct(pA.bt_mmr, sMmrVals), bPct: sPct(pB.bt_mmr, sMmrVals), aHtml: esc(Math.round(pA.bt_mmr).toLocaleString()), bHtml: esc(Math.round(pB.bt_mmr).toLocaleString()) },
       { lbl: "win rate", tip: "Bar shows raw win rate (0–100%); other bars show percentile among qualified players", aPct: Math.min(99, Math.max(1, Math.round(pA.win_pct))), bPct: Math.min(99, Math.max(1, Math.round(pB.win_pct))), aHtml: esc(`${Math.round(pA.win_pct)}%`), bHtml: esc(`${Math.round(pB.win_pct)}%`) },
       ...ROLE_ORDER.map(k => {

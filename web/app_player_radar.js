@@ -119,7 +119,7 @@
     const okRcv = !!(lb && lb.sr_n >= PC_PCT_MIN_N[5] && lb.sr_eff !== null);
     return [
       mk("Spiking", okSp ? sPct(ROLE_CFG.spiker.eff(sp), ROLE_STORE.spiker.vals) : null,
-        okSp ? [["Spiker Eff", fmtNorm(ROLE_CFG.spiker.eff(sp), SIMPLE_NORM.spiker)], ["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Rank", rkTxt("spiker", sp)]]
+        okSp ? [["Spiker Eff", fmtNorm(ROLE_CFG.spiker.eff(sp), SIMPLE_NORM.spiker)], ["True Hit %", fmtPct(sp.true_hit, 1)], ["Rank", rkTxt("spiker", sp)]]
           : (sp && sp.att > 0 ? smallRow(0, sp.att) : [["Spiker", "No data"]])),
       mk("Setting", okSt ? sPct(ROLE_CFG.setter.eff(st), ROLE_STORE.setter.vals) : null,
         okSt ? [["Setter Eff", fmtNorm(ROLE_CFG.setter.eff(st), SIMPLE_NORM.setter)], ["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Rank", rkTxt("setter", st)]]
@@ -185,9 +185,9 @@
     if (hasPct) {
       const scaleEff = (v, sc) => (v !== null && v !== undefined && Number.isFinite(v)) ? Math.round(50 + 44 * Math.tanh(v / sc)) : null;
       const effs = [sp ? ROLE_CFG.spiker.eff(sp) : null, st ? ROLE_CFG.setter.eff(st) : null, bk ? ROLE_CFG.blk.eff(bk) : null, sr ? ROLE_CFG.srv.eff(sr) : null, (lb && lb.dig_n > 0) ? lb.dig_eff : null, (lb && lb.sr_n > 0) ? lb.sr_eff : null];
-      const sc = effs.map((v, i) => scaleEff(v, [6.5, 2.8, 7.5, 5.5, 3.3, 3.1][i]));
+      const sc = effs.map((v, i) => scaleEff(v, [6.5, 2.8, 4.5, 5.5, 3.3, 3.1][i]));
       const rowsList = [
-        sp ? [["True Hit %", `${fmt(sp.true_hit, 1)}%`], ["Swings", sp.att.toLocaleString()]] : [["Spiker Eff", "No data"]],
+        sp ? [["True Hit %", fmtPct(sp.true_hit, 1)], ["Swings", sp.att.toLocaleString()]] : [["Spiker Eff", "No data"]],
         st ? [["Attackable %", `${fmt(st.att_pct, 1)}%`], ["Sets", st.act.toLocaleString()]] : [["Setter Eff", "No data"]],
         bk ? [["Stuff %", `${fmt(bk.stuff_pct, 1)}%`], ["Blocks", bk.n.toLocaleString()]] : [["Block Eff", "No data"]],
         sr ? [["Disrupt %", sr.disrupt_pct !== null ? `${fmt(sr.disrupt_pct, 1)}%` : "\u2014"], ["Serves", sr.n.toLocaleString()]] : [["Serve Eff", "No data"]],
@@ -337,8 +337,9 @@
           tip.style.left = `${Math.max(24, Math.min(76, (vx / W) * 100)).toFixed(1)}%`;
           tip.style.top = `${Math.max(16, Math.min(86, (vy / H) * 100 - 4)).toFixed(1)}%`;
           tip.style.transform = vy < 76 ? "translate(-50%, 16px)" : "translate(-50%, -100%)";
+          const nSt = PC_PCT_NORM[i];
           const valTxt = ax.has
-            ? (isPct ? sOrd(ax.pct) : (ax.eff !== null && ax.eff !== undefined ? fmt(ax.eff, 1, true) : `${ax.pct}%`))
+            ? (isPct ? sOrd(ax.pct) : (ax.eff !== null && ax.eff !== undefined ? (nSt ? fmtNorm(ax.eff, nSt) : fmt(ax.eff, 1, true)) : `${ax.pct}%`))
             : "\u2014";
           tip.innerHTML = `<div class="pc-rtip-top"><span>${esc(ax.lbl)}</span><span class="tabnum" style="color:${ax.has ? accent : "var(--ink-muted)"};">${esc(valTxt)}</span></div>${ax.rows.map(([k, v]) => `<div class="pc-rtip-row"><span>${esc(k)}</span><span class="tabnum">${esc(v)}</span></div>`).join("")}`;
           tip.classList.remove("hidden");

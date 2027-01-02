@@ -852,6 +852,9 @@ def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_DIAG_CACHE_VER = "2"
+
+
 def load_diag_cache(db_path: pathlib.Path | None) -> dict[str, Any] | None:
     if db_path is None or not db_path.is_file():
         return None
@@ -860,7 +863,10 @@ def load_diag_cache(db_path: pathlib.Path | None) -> dict[str, Any] | None:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "corpus_cache" not in tables:
             return None
-        row = conn.execute("SELECT blob FROM corpus_cache WHERE key = ?", (_DIAG_CACHE_KEY,)).fetchone()
+        row = conn.execute(
+            "SELECT blob FROM corpus_cache WHERE key = ? AND ver = ?",
+            (_DIAG_CACHE_KEY, _DIAG_CACHE_VER),
+        ).fetchone()
         if row is None:
             return None
         return json.loads(bytes(row[0]).decode("utf-8"))
@@ -876,7 +882,7 @@ def save_diag_cache(conn: sqlite3.Connection, doc: dict[str, Any]) -> None:
     meta = _dumps({"updated_utc": doc.get("updated_utc", _utc_now()), "n_rallies": int(doc.get("n_rallies", 0))})
     conn.execute(
         "INSERT OR REPLACE INTO corpus_cache (key, ver, meta_json, blob) VALUES (?, ?, ?, ?)",
-        (_DIAG_CACHE_KEY, "1", meta, sqlite3.Binary(raw)),
+        (_DIAG_CACHE_KEY, _DIAG_CACHE_VER, meta, sqlite3.Binary(raw)),
     )
 
 

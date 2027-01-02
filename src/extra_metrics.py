@@ -140,7 +140,7 @@ def _compute_blockers_unpacked(
     p_names: dict[str, str],
     trends_out: dict[str, list[int | float]] | None = None,
 ) -> dict[str, Any]:
-    rec_cutoff = (float(p.r_ts.max()) if p.n_r else (max(r["ts"] for r in rallies) if rallies else 0.0)) - RECENT_WINDOW_DAYS * 86400.0
+    rec_cutoff = (max(r["ts"] for r in rallies) if rallies else 0.0) - RECENT_WINDOW_DAYS * 86400.0
     import role_trends as rt
     t14_cut, _, _ = rt.window_bounds(rallies)
     n_folds = rm.N_FOLDS

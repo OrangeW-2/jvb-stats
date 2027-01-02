@@ -260,7 +260,7 @@
       cards.push(
         { lbl: "#1 Overall VPM", val: topVpm.name, sub: `${fmt(topVpm.vpm, 2, true)} ±${fmt(topVpm.vpm_se, 1)} (${topVpm.rallies}R)`, tip: "Volleyball Plus-Minus leader among qualified players", mmrIdx: topVpm.mmr_idx },
         { lbl: "#1 Global BT MMR", val: topMmr.name, sub: `${topMmr.bt_mmr.toFixed(1)} ±${fmt(topMmr.bt_se, 0)} (${topMmr.w}-${topMmr.l})`, tip: "Global Regularized Bradley-Terry MMR leader across all players", mmrIdx: topMmr.idx },
-        { lbl: "#1 Touch efficiency (V-Eff)", val: topEff.name, sub: `${fmt(topEff.v_eff, 2, true)} EPA/100T`, tip: "Highest Markov EPA per 100 touches among qualified players", mmrIdx: topEff.mmr_idx },
+        { lbl: "#1 Touch efficiency (V-Eff)", val: topEff.name, sub: `${fmt(topEff.v_eff, 2, true)} EPA/100T`, tip: "Highest lobby-centered outcome-aware EPA per 100 touches among qualified players", mmrIdx: topEff.mmr_idx },
         { lbl: "#1 Lineup RAPM", val: topRapm.name, sub: `${fmt(topRapm.rapm, 2, true)} pts/100R`, tip: "Highest Ridge Regularized Adjusted Plus-Minus", mmrIdx: topRapm.mmr_idx }
       );
     } else {
@@ -354,7 +354,7 @@
     { key: "box_mvp_r", label: "Box Naive MVP / Rally", zero: false },
     { key: "box_margin", label: "Box Team Margin / 100R", zero: true },
     { key: "a_eff", label: "A-Eff (Spiker EPA / 100 Att)", zero: true },
-    { key: "a_arch", label: "A-Arch (Archetype-EB Predictive)", zero: true },
+    { key: "a_arch", label: "A-RAPM (Causal Attack RAPM)", zero: true },
     { key: "s_eff", label: "S-Eff (Setter Archetype EB)", zero: true },
     { key: "l_eff", label: "L-Eff (Libero OAA + Def-RAPM / 100 Threats)", zero: true },
     { key: "sr_eff", label: "SR-OAA (Serve-Receive / 100 SR Threats)", zero: true },

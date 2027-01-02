@@ -26,7 +26,7 @@ RADAR_WINDOWS: tuple[tuple[str, int | None], ...] = (
 # Empirical-Bayes prior counts (n) matching role leaderboard shrinkage, empirical
 # vs-teammate efficiency stds under those priors, and volume-share smoothing priors.
 AXIS_PRIOR_N: tuple[float, ...] = (40.0, 80.0, 60.0, 40.0, 50.0, 50.0)
-AXIS_EFF_STD: tuple[float, ...] = (3.8, 1.6, 3.2, 3.3, 1.8, 1.7)
+AXIS_EFF_STD: tuple[float, ...] = (3.8, 1.6, 2.5, 3.3, 1.8, 1.7)
 AXIS_VOL_PRIOR: tuple[float, ...] = (3.0, 3.0, 1.5, 3.0, 3.0, 3.0)
 SERVE_AXIS_IDX = 3
 ROLE_EFF_WEIGHT = 0.45
@@ -35,7 +35,6 @@ SERVE_TANH_DIV = 1.50
 RADAR_AMP = 44.0
 MIN_TEAMMATE_RALLIES = 5
 MIN_TEAM_SIZE = 2
-FAULT_REASONS: frozenset[str] = frozenset({"line fault", "illegal attack on serve", "serve foul", "foot fault", "four touches"})
 
 
 def _parse_match_ts(ts_str: str) -> float:
@@ -218,17 +217,17 @@ def compute_player_radars_adv(
     c_mi_all = sess_to_mi[p.r_sess[p.c_rally]]
     c_mmr_all = np.where(p.c_pid >= 0, pid_to_mmr[np.clip(p.c_pid, 0, max(n_pid - 1, 0))], -1)
     blk_id = p.kind_to_id.get("block", -1)
-    rsn_fault = np.array([rn in FAULT_REASONS for rn in p.r_reason_names], dtype=bool)
 
-    # 0: Spiking (role_code == 3) -> A-Eff + True Hit %
+    # 0: Spiking (role_code == 3) -> A-Eff + True Hit % (matching role_accum.py:394)
     m_spk = (role_code == 3) & (c_mi_all >= 0) & (c_mmr_all >= 0)
     if m_spk.any():
         ci = np.flatnonzero(m_spk)
         won = p.c_won[ci] == 1.0
         last = p.c_is_last[ci]
         pen = p.c_is_penult[ci]
-        flt = rsn_fault[p.r_reason_id[p.c_rally[ci]]]
-        is_kill = last & won & (~flt)
+        rem = p.c_rlen[ci] - 1 - p.c_pos[ci]
+        opp = p.c_opp_after[ci]
+        is_kill = ((rem - opp) == 0) & (opp <= 1) & won
         is_err = (last & (~won)) | (pen & (p.c_next_side[ci] != p.c_side[ci]) & (p.c_next_kind[ci] == blk_id) & (~won))
         _add_axis(
             0, c_mi_all[ci], c_mmr_all[ci], role_delta[ci],

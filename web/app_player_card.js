@@ -2,7 +2,7 @@
 
   const PC_PAGE_SIZE = 8;
   const PC_IMPACT_SCALE = 3.5;
-  const PC_BLK_EPA_SCALE = 1.5;
+  const PC_BLK_EPA_SCALE = 0.75;
   const PC_NORM_BAR_SCALE = 35;
   const PC_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const _matchGradeErr = new Map();

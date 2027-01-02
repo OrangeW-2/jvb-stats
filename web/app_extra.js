@@ -286,7 +286,7 @@
         })()
       : (() => {
           const bestEpa = [...qList].sort((a, b) => b.blk_epa_r - a.blk_epa_r)[0];
-          return bestEpa ? { lbl: "Top BlkEPA/100R", val: bestEpa.name, sub: `${fmt(bestEpa.blk_epa_r, 2, true)} (${bestEpa.n} blk)`, tip: "Highest Markov block EPA per 100 block-tracked rallies", pickIdx: bestEpa.idx } : { lbl: "Top BlkEPA/100R", val: "-", sub: "" };
+          return bestEpa ? { lbl: "Top BlkEPA/100R", val: bestEpa.name, sub: `${fmt(bestEpa.blk_epa_r, 2, true)} (${bestEpa.n} blk)`, tip: "Highest lobby-centered outcome-aware block EPA per 100 block-tracked rallies", pickIdx: bestEpa.idx } : { lbl: "Top BlkEPA/100R", val: "-", sub: "" };
         })();
 
     const pickSel = idx => { if (isSrv) state.specSelSrv = idx; else state.specSelBlk = idx; renderSpecialistsTab(); };
@@ -376,7 +376,7 @@
       { k: "stuff_pct", lbl: "Stuff%", tip: "Terminal stuff-block rate" },
       { k: "inplay_pct", lbl: "Touch%", tip: "Blocks kept in play" },
       { k: "err_pct", lbl: "Err%", tip: "Block error / tool-out terminal rate" },
-      { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Standard Markov block EPA per 100 block-tracked rallies" },
+      { k: "blk_epa_r", lbl: "BlkEPA/R", tip: "Lobby-centered outcome-aware block EPA per 100 block-tracked rallies" },
       { k: "srv_rapm", lbl: "SrvRAPM", tip: "Breakpoint Serve RAPM (captures no-touch space coverage and funnel blocking)" },
       { k: "rec_eff", lbl: "7d", tip: "Last 7 days Blk-Eff" },
       { k: "vpm", lbl: "VPM", tip: "Overall Volleyball Plus-Minus" }
@@ -529,7 +529,7 @@
     const byNameId = (arr, p) => arr.find(x => (x.name + "::" + x.id) === (p.name + "::" + p.id));
     const specs = [
       { lbl: "Spiker A-Eff", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r ? { v: (100 * r.sum_epa) / (r.att + 40), se: (rm.spk_sigma || 25) / Math.sqrt(r.att + 40), n: r.att + " att" } : null; } },
-      { lbl: "Spiker A-Arch", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r && r.a_arch !== null ? { v: r.a_arch, se: r.a_arch_se || 0, n: r.att + " att" } : null; } },
+      { lbl: "Spiker A-RAPM", lo: -15, hi: 15, get: p => { const r = byNameId(roleSpikers, p); return r && r.a_arch !== null ? { v: r.a_arch, se: r.a_arch_se || 0, n: r.att + " att" } : null; } },
       { lbl: "Setter S-Eff (Arch EB)", lo: -12, hi: 12, get: p => { const r = byNameId(roleSetters, p); return r && r.s_eff !== null ? { v: r.s_eff, se: r.s_arch_se || 0, n: r.act + " act" } : null; } },
       { lbl: "Libero L-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r ? { v: getLiberoEff(r), se: (rm.lib_sigma || 24) / Math.sqrt(Math.max(1, (r.opp_n || r.fc_n) + (rm.libero_opp_shrink || 550))), n: r.fc_n + " FC" } : null; } },
       { lbl: "Libero 2nd-Eff", lo: -12, hi: 12, get: p => { const r = byNameId(roleLiberos, p); return r && r.sec_eff !== null ? { v: r.sec_eff, se: (rm.lib2_sigma || 16) / Math.sqrt(r.sec_n + 25), n: r.sec_n + " 2nd" } : null; } },

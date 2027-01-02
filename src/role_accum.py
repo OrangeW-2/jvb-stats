@@ -129,6 +129,7 @@ def accumulate_main(
     spk_up=None,
     warm_weights=None,
     weights_out=None,
+    blk_epas_flat: np.ndarray | None = None,
 ):
     """Vectorized role accumulator loop equivalent to role_metrics main loop."""
     import role_metrics as rm
@@ -516,7 +517,8 @@ def accumulate_main(
         bsess = c_sess[bidx]
         bset = set_mat[bsess, bpid]
         bspk = spk_mat[bsess, bpid]
-        bepa = std_epas_flat[bidx].astype(np.float64)
+        blk_src = std_epas_flat if blk_epas_flat is None else blk_epas_flat
+        bepa = blk_src[bidx].astype(np.float64)
         p_set_blk_epa = _bc(bpid[bset], bepa[bset])
         p_set_blk_n = _bc(bpid[bset])
         p_spk_blk_epa = _bc(bpid[bspk], bepa[bspk])

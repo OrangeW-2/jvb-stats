@@ -11,6 +11,7 @@ import numpy as np
 
 import extra_metrics as em
 import fast_ml
+import match_epa
 import pbp_arrays as pa
 
 CPU_KEY = "CPU::[CPU]"
@@ -130,21 +131,12 @@ def compute_pbp_and_rapm(
     hum_mask = p.c_pid >= 0
     c_pk[hum_mask] = pid_to_k[p.c_pid[hum_mask]]
 
-    c_bidx = np.full(n_c, 5, dtype=np.int32)
-    bidx_att_mask = _kind_mask(kind_to_id, n_k, ("attack", "tip"))
-    c_bidx[bidx_att_mask[c_kind]] = 4
-    set_dump_mask = _kind_mask(kind_to_id, n_k, ("set", "dump"))
-    c_bidx[(p.c_touch == 2) & set_dump_mask[c_kind]] = 3
-    c_bidx[(~c_is_first) & (~c_same_prev)] = 2
-    c_bidx[c_kind == kind_to_id.get("block", -1)] = 1
-    c_bidx[c_kind == kind_to_id.get("serve", -1)] = 0
-
     r_first_won = np.zeros(n_r, dtype=np.float64)
     nz_r = r_lens > 0
     if n_c:
         r_first_won[nz_r] = c_won[r_starts[nz_r]]
 
-    # 1. OOF Markov EPA scoring (V_nonterm) + overall state table
+    # 1. OOF 1-step Markov state table (for diagnostics) + outcome-aware lobby-centered Match EPA
     t_pm_prep = time.perf_counter()
     if n_folds:
         sess_fold_ids = np.arange(len(sessions), dtype=np.int32) % n_folds
@@ -153,7 +145,6 @@ def compute_pbp_and_rapm(
         s_fold_ids = np.zeros(n_r, dtype=np.int32)
     c_s_fold = s_fold_ids[c_rally]
     s_kind_cache = fast_ml.prep_markov_kinds(c_s_fold, c_kind, c_is_flt, c_pow, c_is_last, n_k)
-    UNTOUCHED_DROP_EPA_CREDIT = 0.25
     epas_raw_all = np.empty(n_c, dtype=np.float64)
     for fold in range(n_folds):
         va_m = c_s_fold == fold
@@ -163,93 +154,9 @@ def compute_pbp_and_rapm(
         )
         epas_raw_all[va_m] = ep_va
 
-    epas_adj_base = epas_raw_all.copy()
-    r_epa_xfer = np.zeros(n_r, dtype=np.float64)
-    if n_c:
-        import match_box
-        set_id_m = kind_to_id.get("set", -1)
-        bump_id_m = kind_to_id.get("bump", -1)
-        blk_id_m = kind_to_id.get("block", -1)
-        def_k_m = np.zeros(n_k, dtype=bool)
-        for kn in match_box.BOX_DEF_KINDS:
-            if kn in kind_to_id:
-                def_k_m[kind_to_id[kn]] = True
-        n_rsn = len(p.r_reason_names)
-        rsn_inb = np.array([rn == "" for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
-        rsn_sflt = np.array([rn in pa.SET_FAULT_REASONS for rn in p.r_reason_names], dtype=bool) if n_rsn else np.zeros(1, dtype=bool)
-        c_rsn_id = p.r_reason_id[c_rally]
-        c_inb_m = rsn_inb[c_rsn_id]
-        c_sflt_m = rsn_sflt[c_rsn_id]
-        term_loss = c_is_last & (c_won == 0.0)
-        fc_m = (~c_is_first) & (~c_same_prev) & (c_kind != blk_id_m)
-        has_coord_all = p.c_has_coord if (p.c_has_coord is not None and p.c_has_coord.size == n_c) else np.zeros(n_c, dtype=bool)
-
-        # 1. Terminal 1st-touch defensive/set drops: full neutralization (0.0 EPA) on coord-verified 4.0m+ in-bounds pops.
-        fc_cand_m = term_loss & fc_m & (def_k_m[c_kind] | ((c_kind == set_id_m) & (~c_sflt_m)))
-        open_coord_m = np.zeros(n_c, dtype=bool)
-        open_noc_m = np.zeros(n_c, dtype=bool)
-        if fc_cand_m.any():
-            fc_idx = np.flatnonzero(fc_cand_m)
-            od_sub = match_box._open_def_drop_mask_packed(
-                p, fc_idx, c_rally[fc_idx], c_kind[fc_idx], bump_id_m, ~c_inb_m[fc_idx]
-            )
-            fc_hc = has_coord_all[fc_idx]
-            open_coord_m[fc_idx[od_sub & fc_hc]] = True
-            open_noc_m[fc_idx[od_sub & (~fc_hc)]] = True
-            # Non-coord 1T set drops without clear open-drop coords keep +0.25 softening.
-            open_noc_m[fc_idx[(c_kind[fc_idx] == set_id_m) & (~(od_sub & fc_hc))]] = True
-
-        # 2. Terminal 2nd-touch set drops: full neutralization on confirmed spiker whiffs, full penalty on confirmed bad sets.
-        set2_drop_m = term_loss & (p.c_touch == 2) & (c_kind == set_id_m) & (~c_sflt_m)
-        r_stag = getattr(p, "r_serr_tag", None)
-        c_stag = r_stag[c_rally] if (r_stag is not None and r_stag.size == n_r) else np.zeros(n_c, dtype=np.int8)
-        whiff_set_m = set2_drop_m & (c_stag == 1)
-        unsnap_set_m = set2_drop_m & (c_stag == 0)
-
-        full_neut_m = open_coord_m | whiff_set_m
-        soft_m = (open_noc_m | unsnap_set_m) & (~full_neut_m)
-        if full_neut_m.any():
-            epas_adj_base[full_neut_m] = 0.0
-        if soft_m.any():
-            epas_adj_base[soft_m] += UNTOUCHED_DROP_EPA_CREDIT
-
-        # Record lost-point EPA to transfer onto identified whiffing spikers and open-drop bail-out teammates.
-        r_wpid = getattr(p, "r_whiff_pid", None)
-        if whiff_set_m.any() and r_wpid is not None and r_wpid.size == n_r:
-            w_ci = np.flatnonzero(whiff_set_m)
-            w_ri = c_rally[w_ci]
-            ok_w = (r_wpid[w_ri] >= 0) & (r_wpid[w_ri] != p.cpu_pid) & (r_wpid[w_ri] != p.c_pid[w_ci])
-            if ok_w.any():
-                r_epa_xfer[w_ri[ok_w]] = epas_raw_all[w_ci[ok_w]]
-        r_dp1 = getattr(p, "r_drop_pid1", None)
-        if open_coord_m.any() and r_dp1 is not None and r_dp1.size == n_r:
-            d_ci = np.flatnonzero(open_coord_m)
-            d_ri = c_rally[d_ci]
-            ok_d = (r_dp1[d_ri] >= 0) & (r_dp1[d_ri] != p.cpu_pid) & (r_dp1[d_ri] != p.c_pid[d_ci])
-            if ok_d.any():
-                r_epa_xfer[d_ri[ok_d]] = epas_raw_all[d_ci[ok_d]]
-
-    c_vbr_b = p.r_is_vbr[c_rally].astype(np.int32) if n_c else np.empty(0, dtype=np.int32)
-    c_bsrc = (c_bidx * 2 + c_vbr_b) if n_c else np.empty(0, dtype=np.int32)
-    role_sum_f = np.zeros((n_folds, 12), dtype=np.float64)
-    role_cnt_f = np.zeros((n_folds, 12), dtype=np.int64)
-    for fold in range(n_folds):
-        va_m = c_s_fold == fold
-        hum_va = c_is_hum[va_m]
-        if hum_va.any():
-            b_h = c_bsrc[va_m][hum_va]
-            role_sum_f[fold] = np.bincount(b_h, weights=epas_adj_base[va_m][hum_va], minlength=12)
-            role_cnt_f[fold] = np.bincount(b_h, minlength=12)
-
-    tot_rsum, tot_rcnt = role_sum_f.sum(axis=0), role_cnt_f.sum(axis=0)
-    fold_rm_mat = np.zeros((n_folds, 12), dtype=np.float64)
-    for fold in range(n_folds):
-        has_tr = int(tot_rcnt.sum() - role_cnt_f[fold].sum()) > 0
-        rs = (tot_rsum - role_sum_f[fold]) if has_tr else tot_rsum
-        rc = (tot_rcnt - role_cnt_f[fold]) if has_tr else tot_rcnt
-        fold_rm_mat[fold] = np.divide(rs, rc, out=np.zeros(12), where=rc > 0)
-
-    epas_adj_all = epas_adj_base - fold_rm_mat[c_s_fold, c_bsrc] if n_c else np.empty(0, dtype=np.float64)
+    epas_adj_all, r_epa_xfer = match_epa.compute_match_epa_packed(
+        p, epas_raw_all, check_invariants=(n_r >= 1000),
+    )
     raw_epas = _per_rally_lists(epas_raw_all, r_ends) if keep_lists else []
     adj_epas = _per_rally_lists(epas_adj_all, r_ends) if keep_lists else []
 
@@ -630,14 +537,9 @@ def compute_pbp_and_rapm(
             fe_ral_f = np.bincount(
                 gkf_fold[rp_r] * n_p + rp_k, minlength=n_folds * n_p
             ).reshape(n_folds, n_p).astype(np.int64)
-            pk_pos_m = c_pk >= 0
-            if pk_pos_m.any():
-                flat_b = ((c_gkf_fold[pk_pos_m] * n_p + c_pk[pk_pos_m]) * 6) + c_bidx[pk_pos_m]
-                pk_b_f = np.bincount(flat_b, minlength=n_folds * n_p * 6).reshape(n_folds, n_p, 6).astype(np.int64)
-            else:
-                pk_b_f = np.zeros((n_folds, n_p, 6), dtype=np.int64)
             tot_fe_ral = fe_ral_f.sum(axis=0)
-            tot_pk_b = pk_b_f.sum(axis=0)
+            me_cv_ctx = match_epa.prep_cv_context(p)
+            k_to_pid = np.array([p.key_to_pid[k] for k in all_keys], dtype=np.int32)
 
             def _run_cv_fold(f_idx: int):
                 tr_i, va_i = folds[f_idx]
@@ -659,24 +561,22 @@ def compute_pbp_and_rapm(
                 else:
                     pred_srv = pred_bt = None
 
+                tr_r_m = gkf_fold != f_idx
                 tr_c_m = c_gkf_fold != f_idx
                 tr_c = np.flatnonzero(tr_c_m)
-                epa_sub = fast_ml.eval_markov_fold(
+                epa_sub_raw = fast_ml.eval_markov_fold(
                     c_gkf_fold, c_kind, c_t, c_is_flt, c_pow, c_is_last, c_won, c_is_first,
                     c_same_prev, gkf_fold, r_first_won, n_k, f_idx, tr_c_m, kind_cache=gkf_kind_cache,
                 )
+                w_pid_tr = np.zeros(n_pid, dtype=np.float64)
+                if k_to_pid.size:
+                    w_pid_tr[k_to_pid] = rc_full[:n_p]
+                epa_sub = match_epa.score_match_epa_train_fold(
+                    p, me_cv_ctx, tr_r_m, tr_c_m, epa_sub_raw, w_pid_tr,
+                )
                 pk_sub = c_pk[tr_c]
                 pk_v = pk_sub >= 0
-                raw_tot = np.bincount(pk_sub[pk_v], weights=epa_sub[pk_v], minlength=n_p) if pk_v.any() else np.zeros(n_p)
-                hum_sub = c_is_hum[tr_c]
-                if hum_sub.any():
-                    b_h = c_bidx[tr_c][hum_sub]
-                    rm_sum = np.bincount(b_h, weights=epa_sub[hum_sub], minlength=6)
-                    rm_cnt = np.bincount(b_h, minlength=6)
-                else:
-                    rm_sum, rm_cnt = np.zeros(6), np.zeros(6, dtype=np.int64)
-                fold_rm = np.divide(rm_sum, rm_cnt, out=np.zeros(6), where=rm_cnt > 0)
-                fe_tot = raw_tot - (tot_pk_b - pk_b_f[f_idx]) @ fold_rm
+                fe_tot = np.bincount(pk_sub[pk_v], weights=epa_sub[pk_v], minlength=n_p) if pk_v.any() else np.zeros(n_p)
                 nr = tot_fe_ral - fe_ral_f[f_idx]
                 e_vec = np.divide(fe_tot, nr, out=np.zeros(n_p), where=nr > 0) * np.divide(nr, nr + 200.0, out=np.zeros(n_p), where=nr > 0)
                 tr_e_s, va_e_s = X_p_tr.matvec(e_vec), X_p_va.matvec(e_vec)
@@ -762,7 +662,7 @@ def compute_pbp_and_rapm(
     if diagnostics:
         cv_bench = [
             ["Serve Baseline"] + eval_lg(oof_srv), ["In-fold BT MMR"] + eval_lg(oof_bt),
-            ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Markov EPA"] + eval_lg(oof_epa),
+            ["Rally RAPM (α=40)"] + eval_lg(oof_rapm), ["PBP Outcome EPA"] + eval_lg(oof_epa),
             [f"Blended VPM ({1.0 - w_epa:.2f}/{w_epa:.2f})"] + eval_lg((1.0 - w_epa) * oof_rapm + w_epa * oof_epa),
         ]
 

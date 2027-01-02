@@ -19,7 +19,6 @@ import fast_ml  # noqa: E402
 import ingest as ing  # noqa: E402
 import role_metrics as rm  # noqa: E402
 import extra_metrics as em  # noqa: E402
-import match_epa  # noqa: E402
 import gold_export as ge  # noqa: E402
 import pbp_arrays  # noqa: E402
 import pbp_model  # noqa: E402
@@ -737,6 +736,7 @@ def build_site(
         roles_res, role_ctx = rm.compute_role_metrics(
             rallies, box_matches, pbp_res["pbp_rows"], mmr_key_to_idx, display_names,
             oof_std_epas=pbp_res["raw_epas"], packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"),
+            blk_epas_flat=pbp_res.get("adj_epas_flat"),
             diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights, weights_out=weights_out,
         ) if has_pbp else (None, None)
         t_roles_main = time.perf_counter()
@@ -755,27 +755,20 @@ def build_site(
                     rallies, role_ctx["sess_fold"], role_ctx["oof_std_epas"],
                     role_ctx["v_pg_by_rally"], mmr_key_to_idx, display_names,
                     {r["key"]: r for r in pbp_res["pbp_rows"]}, role_ctx["p_rallies"], role_ctx["p_names"],
-                    packed=packed, std_epas_flat=pbp_res.get("raw_epas_flat"), trends_out=spec_trends,
+                    packed=packed, std_epas_flat=pbp_res.get("adj_epas_flat"), trends_out=spec_trends,
                     diagnostics=run_diag, cached_diag=diag_cache, warm_weights=warm_weights,
                     weights_out=weights_out, radar_out=radar_ev,
                 )
                 bg_cpu["spec"] = time.perf_counter() - ts0
                 return out
             _f_spec = bg_ex.submit(_timed_spec)
-            match_epas_flat, match_r_epa_xfer = (
-                match_epa.compute_match_epa_packed(
-                    packed, pbp_res.get("raw_epas_flat"),
-                    check_invariants=(packed.n_r >= rm.INVARIANT_MIN_RALLIES),
-                )
-                if packed is not None else (pbp_res.get("adj_epas_flat"), pbp_res.get("r_epa_xfer"))
-            )
             match_grades = em.compute_match_grade_sheets(
                 matches, rallies, pbp_res["adj_epas"],
                 role_ctx["rally_role_deltas"], mmr_key_to_idx, display_names,
-                packed=packed, epas_flat=match_epas_flat,
+                packed=packed, epas_flat=pbp_res.get("adj_epas_flat"),
                 role_code=role_ctx.get("role_code"), role_delta=role_ctx.get("role_delta"),
                 lib_threat_p=role_ctx.get("lib_threat_p"), match_to_sess=match_to_sess,
-                r_epa_xfer=match_r_epa_xfer,
+                r_epa_xfer=pbp_res.get("r_epa_xfer"),
             )
             t_grades_done = time.perf_counter()
             spec_res = _f_spec.result()
