@@ -108,7 +108,7 @@
     return `<div class="mr-et-hdr">
         <div>
           <div class="mr-et-title">${esc(it.name)} · Match EPA</div>
-          <div class="mr-et-desc">Points added vs. an average play</div>
+          <div class="mr-et-desc">Points added vs. a typical play at this lobby level</div>
         </div>
         <b class="mr-et-total ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b>
       </div>

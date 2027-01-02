@@ -1,5 +1,10 @@
 # What's New
 
+## 2027-01-02 — Fairer Match EPA & MVP
+
+- **Spikes that beat defenders or force scrambles now count properly in Match EPA:** Previously, **Match EPA** (the single-game points-added score on Match Recaps) only rewarded clean untouched kills and gave almost the exact same small penalty to every other swing, whether your spike scored off a diving digger, tool-blocked for a point, forced a wild out-of-system scramble, got cleanly dug, or got stuffed. Match EPA now scores each swing by what actually happened next: scoring off a failed dig or block touch earns real positive credit, forcing scrambles and overpasses hurts much less than getting cleanly dug, and getting stuff-blocked hurts more than a dug spike. Serves that shank off the receiver and soft blocks that set up a clean dig or force a missed cover now earn proper credit too.
+- **High-level games stop dragging down Spikers and padding simple sets:** Before, Match EPA judged every touch against casual public-lobby averages, which pulled spikers negative in strong lobbies where defense is much tighter while giving setters and non-setter emergency sets easy free points. Match EPA now measures each kind of play against how that play normally goes at the same lobby level (keeping regular sets, 2nd-touch tips and attacks, and non-setter sets separate). In tough lobbies, **Match EPA** and **MVP** picks now reflect who actually swung the match instead of favoring setters by default, and the Match EPA hover breakdown notes this right in the header.
+
 ## 2027-01-01 — 100-Scale Ratings, Top Players & Contributor Badges
 
 ![Simple role ratings before and now on one shared 100-point scale](changelog/2027-01-01-norm-scale.svg)
