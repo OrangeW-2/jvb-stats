@@ -49,7 +49,7 @@
           </div>
           <div class="about-tile">
             <b>4v4 &amp; 5v5 online</b>
-            <span>Tracks online 4v4 and 5v5 matches across leaderboards, player cards, and role rankings.</span>
+            <span>Tracks online 4v4 and 5v5 matches (15+ rallies) across leaderboards, player cards, and role rankings.</span>
           </div>
         </div>
       </div>

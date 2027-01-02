@@ -1,13 +1,14 @@
 # What's New
 
-## 2027-01-02 — Fairer EPA, Blocking, Per-Touch & Hexagon Fixes
+## 2027-01-02 — 15-Rally Minimum, Fairer EPA, Blocking & Hexagon Fixes
 
 ![Plays now score by what happens next](changelog/2027-01-02-play-ladder.svg)
 
+- **Short games under 15 rallies excluded:** Leaderboards, **MMR**, role ratings, and **Match Recaps** now require at least 15 rallies. Tiny custom games and short late-join replay snippets no longer swing ratings or attach half-empty box scores and **MVP** badges to full matches (keep uploading normally; fuller copies from anyone else in the lobby still count).
 - **Spikes off digs and blocks now count:** **Match EPA**, **Per-Touch** (`V-Eff`, overall per-touch rating), and **Block Eff** (`Blk-Eff`, net blocking rating) now score plays by what happens next instead of lumping non-kills together. Scoring off a failed dig or block earns real credit, forcing scrambles hurts less than clean digs, and stuffs hurt more.
 - **Fairer Blocking and tough-lobby balance:** **Match EPA**, **MVP**, `V-Eff`, `Blk-Eff`, and `BlkEPA/100R` (blocking points per 100 rallies) now judge every play against your lobby's level instead of casual averages. Soft blocks that force an error or set up an easy dig now earn positive credit, and Player Card **Block EPA** bars match the new scale.
 - **Top Players Per-Touch column fixed:** The Simple **Top Players** table and **Compare** view were accidentally showing per-rally points instead of per-touch (`V-Eff`), favoring high-touch setters. Every role is now compared per touch.
-- **Player Card Hexagon fixes:** Fixed a bug showing Spiking `True Hit %` 100x too small (like `0.3%` instead of `27.9%`) and made it count kills off failed digs or blocks. **team** mode tooltips now match the `100`-point scale underneath, and Advanced mode labels are updated (including `A-RAPM`, overall hitting impact).
+- **Player Card Hexagon fixes & JVB refresh:** Restyled both hexagon charts to match the rest of the site with a rounded stepped shape, flat JVB yellow and blue fills, role-colored corner dots, and bold lowercase labels. Also fixed a bug showing Spiking `True Hit %` 100x too small (like `0.3%` instead of `27.9%`), made it count kills off failed digs or blocks, matched **team** mode tooltips to the `100`-point scale underneath, and updated Advanced mode labels (including `A-RAPM`, overall hitting impact).
 
 ## 2027-01-01 — 100-Scale Ratings, Top Players & Contributor Badges
 

@@ -640,7 +640,7 @@ def compute_contributors(
     return {"mmr": _match(mmr_objs), "pbp": _match(pbp_rows)}
 
 
-def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:
+def match_sessions_to_matches(matches: list[Any], p, *, min_rallies: int = 0) -> dict[int, int]:
     """Greedily match MMR matches to packed PBP sessions by timestamp and human overlap."""
     pid_hum = rf.human_pid_mask(p)
     n_pid = p.n_pid
@@ -648,8 +648,10 @@ def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:
     if p.n_r:
         sess_ts = np.full(n_sess, -np.inf, dtype=np.float64)
         np.maximum.at(sess_ts, p.r_sess, p.r_ts)
+        sess_rc = np.bincount(p.r_sess, minlength=n_sess) if min_rallies > 0 else None
     else:
         sess_ts = np.zeros(n_sess, dtype=np.float64)
+        sess_rc = None
     pos_pair, neg_pair = rf.roster_pairs(p, pid_hum)
     if pos_pair.size or neg_pair.size:
         upair = pa.unique_sorted(np.concatenate([pos_pair, neg_pair]))
@@ -673,7 +675,14 @@ def match_sessions_to_matches(matches: list[Any], p) -> dict[int, int]:
         ends_s = np.concatenate((bounds, [s_sorted.size]))
         for st, en in zip(starts_s, ends_s):
             sess_humans[int(s_sorted[st])] = set(p_sorted[st:en].tolist())
-    sess_sorted = sorted(((float(sess_ts[i]), i, sess_humans[i]) for i in range(n_sess)), key=lambda x: x[0])
+    sess_sorted = sorted(
+        (
+            (float(sess_ts[i]), i, sess_humans[i])
+            for i in range(n_sess)
+            if sess_rc is None or int(sess_rc[i]) >= min_rallies
+        ),
+        key=lambda x: x[0],
+    )
     sess_ts_sorted = [x[0] for x in sess_sorted]
     cand_pairs = []
     k2p = p.key_to_pid

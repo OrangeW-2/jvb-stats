@@ -1458,3 +1458,69 @@ def test_profile_dedup_team_switch_clock_skew_and_vbr_incomplete() -> None:
     early = _mk_vbr_pbp_replay("early.vbr", float(base_ts), 555001, 0, 1, 5, 9, 250.0, 2, stw=2)
     rec, status = ing.match_from_vbr_parsed("early.vbr", float(base_ts), early["meta"], early["slots"], early["events"], sl, n2s)
     assert rec is None and status == "skipped_incomplete_or_tie"
+
+
+def test_min_match_rallies_gate_and_sliced_snapped_rallies() -> None:
+    import numpy as np
+    import build_site as bs
+    import extra_metrics as em
+    import ingest as ing
+    import pbp_arrays as pa
+
+    base_ts = 1798000000.0
+    names = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn", "Gina", "Hank"]
+    ta = [f"NAME::{n}" for n in names[:4]]
+    tb = [f"NAME::{n}" for n in names[4:]]
+
+    # 1. Profile MatchRecord tracks set_scores rally totals; missing scores stay None (allowed).
+    def _pl(i: int, side: int) -> dict[str, Any]:
+        return {"name": names[i], "sid": f"765611980000000{i + 10}", "side": side, "pts": 2, "spk": 2, "blk": 0, "rcv": 1, "set": 1, "ast": 1, "ace": 0, "dig": 1}
+
+    pls = [_pl(i, 1 if i < 4 else -1) for i in range(8)]
+    p_short = {"match_token": "ps", "ts": base_ts, "online": True, "mode": "4v4", "stage": "grass", "my_name": "Alice", "home_sets": 0, "away_sets": 2, "my_sets": 2, "their_sets": 0, "set_scores": [[5, 1], [5, 1]], "players": pls}
+    p_full = {"match_token": "pf", "ts": base_ts + 600, "online": True, "mode": "4v4", "stage": "grass", "my_name": "Alice", "home_sets": 0, "away_sets": 2, "my_sets": 2, "their_sets": 0, "set_scores": [[15, 10], [15, 12]], "players": pls}
+    p_blank = {"match_token": "pb", "ts": base_ts + 1200, "online": True, "mode": "4v4", "stage": "grass", "my_name": "Alice", "home_sets": 2, "away_sets": 1, "my_sets": 2, "their_sets": 1, "set_scores": [], "my_score": 0, "their_score": 0, "players": pls}
+    blobs = [("p.json", {"profiles": [{"match_history": [p_short, p_full, p_blank]}]})]
+    sl, _, n2s = ing.build_identity_maps(blobs)
+    precs, _ = ing.load_profile_matches(blobs, sl, n2s)
+    by_tok = {r.source_id: r for r in precs}
+    assert by_tok["ps"].rally_count == 12 and not bs._meets_min_match_rallies(by_tok["ps"])
+    assert by_tok["pf"].rally_count == 52 and bs._meets_min_match_rallies(by_tok["pf"])
+    assert by_tok["pb"].rally_count is None and bs._meets_min_match_rallies(by_tok["pb"])
+
+    # 2. VBR MatchRecord records observed point count; <15-pt late joins are gated for VBR-only MMR.
+    v_short = _mk_vbr_pbp_replay("vs.vbr", base_ts, 888001, 2, 0, 14, 10, 60.0, 14)
+    v_full = _mk_vbr_pbp_replay("vf.vbr", base_ts + 600, 888002, 2, 1, 14, 10, 420.0, 15)
+    r_vs, st_vs = ing.match_from_vbr_parsed("vs.vbr", base_ts, v_short["meta"], v_short["slots"], v_short["events"], sl, n2s)
+    r_vf, st_vf = ing.match_from_vbr_parsed("vf.vbr", base_ts + 600, v_full["meta"], v_full["slots"], v_full["events"], sl, n2s)
+    assert st_vs == "kept" and r_vs is not None and r_vs.rally_count == 14 and not bs._meets_min_match_rallies(r_vs)
+    assert st_vf == "kept" and r_vf is not None and r_vf.rally_count == 15 and bs._meets_min_match_rallies(r_vf)
+
+    # 3. Packed session filter drops <15R sessions, remaps snapped_rallies indices, and gates match recaps.
+    def _mk_rallies(sess: str, seed: int, ts: float, n: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "rally_id": f"{sess}#{i + 1}", "session": sess, "seed": seed, "ts": ts + i, "mode": "4v4",
+                "team_pos": ta, "team_neg": tb, "winner_side": 1 if i % 2 == 0 else -1, "reason": "", "src": "vbr",
+                "contacts": [{"side": 1, "kind": "serve", "touch_no": 1, "power": 0.6, "is_float": False, "key": ta[0], "name": "Alice"}],
+            }
+            for i in range(n)
+        ]
+
+    rs_all = _mk_rallies("short.vbr#1", 1, base_ts, 6) + _mk_rallies("full.vbr#2", 2, base_ts + 600, 16)
+    packed = pa.pack_rallies(rs_all)
+    packed.r_seed = np.array([r["seed"] for r in rs_all], dtype=np.int64)
+    packed.r_orig_idx = np.array([int(r["rally_id"].split("#")[-1]) for r in rs_all], dtype=np.int32)
+    packed.snapped_rallies = {2: rs_all[2], 10: rs_all[10], 21: rs_all[21]}
+    m_pair = [
+        ing.MatchRecord("vbr", "m_short", base_ts, "4v4", "grass", ta, tb, "A", 2, 0, seed=1, rally_count=6),
+        ing.MatchRecord("vbr", "m_full", base_ts + 600, "4v4", "grass", ta, tb, "A", 2, 0, seed=2, rally_count=16),
+    ]
+    assert set(em.match_sessions_to_matches(m_pair, packed, min_rallies=bs.MIN_MATCH_RALLIES).keys()) == {1}
+
+    filt = bs._filter_min_session_rallies_packed(packed)
+    assert filt is not None and filt.n_r == 16 and filt.sess_names == ["full.vbr#2"]
+    assert list(filt.r_seed) == [2] * 16 and list(filt.r_orig_idx) == list(range(1, 17))
+    assert set(filt.snapped_rallies.keys()) == {4, 15}
+    assert filt.snapped_rallies[4]["rally_id"] == "full.vbr#2#5"
+    assert filt.snapped_rallies[15]["rally_id"] == "full.vbr#2#16"

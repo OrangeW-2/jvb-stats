@@ -75,6 +75,7 @@ class MatchRecord:
     kind: str = ""
     end_score: tuple[int, int] | None = None
     vbr_meta_sig: dict[str, Any] | None = None
+    rally_count: int | None = None
 
 
 def strip_cpu_suffix(name: str) -> tuple[str, bool]:
@@ -312,6 +313,27 @@ def _parse_profile_match_header(m: dict, check_parity: bool = False) -> tuple[tu
         return None, "malformed"
 
 
+def _parse_profile_set_scores(m: dict, tot_sets: int) -> tuple[list[list[int]], int, int]:
+    raw_set_scores = m.get("set_scores", []) or []
+    if not isinstance(raw_set_scores, list):
+        raise ValueError("set_scores must be a list")
+    all_sets_you_opp = [
+        [sanitize.strict_int(s[0], field="set_score[0]"), sanitize.strict_int(s[1], field="set_score[1]")]
+        for s in raw_set_scores
+        if isinstance(s, (list, tuple)) and len(s) >= 2
+    ]
+    if len(all_sets_you_opp) != len(raw_set_scores):
+        raise ValueError("Malformed entry in set_scores")
+    if len(all_sets_you_opp) < tot_sets:
+        all_sets_you_opp.append([
+            sanitize.strict_int(m.get("my_score", 0), field="my_score"),
+            sanitize.strict_int(m.get("their_score", 0), field="their_score"),
+        ])
+    you_r = sum(s[0] for s in all_sets_you_opp)
+    opp_r = sum(s[1] for s in all_sets_you_opp)
+    return all_sets_you_opp, you_r, opp_r
+
+
 def load_profile_matches(
     profile_blobs: list[tuple[str, dict]], sid_latest_name: dict[str, str], name_to_sid: dict[str, str],
     raw_by_token: dict[str, dict] | None = None,
@@ -327,9 +349,11 @@ def load_profile_matches(
         if hdr is None:
             stats[f"skipped_{err}"] += 1
             continue
-        _, _, sets_a, sets_b, winner = hdr
+        _, tot_sets, sets_a, sets_b, winner = hdr
         try:
             ts_val = sanitize.strict_float(m.get("ts", 0), field="match.ts")
+            _, you_r, opp_r = _parse_profile_set_scores(m, tot_sets)
+            tot_r = you_r + opp_r
             team_a, team_b = [], []
             names_a, names_b = set(), set()
             nk_a, nk_b = defaultdict(set), defaultdict(set)
@@ -355,6 +379,7 @@ def load_profile_matches(
             team_a=team_a, team_b=team_b, winner=winner, sets_a=sets_a, sets_b=sets_b,
             raw_names_a=names_a, raw_names_b=names_b, name_keys_a=dict(nk_a), name_keys_b=dict(nk_b),
             kind=str(m.get("kind") or ""), end_score=sanitize.profile_last_set_score(m),
+            rally_count=tot_r if tot_r > 0 else None,
         ))
         stats["kept"] += 1
     return records, dict(stats)
@@ -378,23 +403,7 @@ def extract_box_matches(
             continue
         my_init_side, tot_sets, sets_a, sets_b, winner = hdr
         try:
-            raw_set_scores = m.get("set_scores", []) or []
-            if not isinstance(raw_set_scores, list):
-                raise ValueError("set_scores must be a list")
-            all_sets_you_opp = [
-                [sanitize.strict_int(s[0], field="set_score[0]"), sanitize.strict_int(s[1], field="set_score[1]")]
-                for s in raw_set_scores
-                if isinstance(s, (list, tuple)) and len(s) >= 2
-            ]
-            if len(all_sets_you_opp) != len(raw_set_scores):
-                raise ValueError("Malformed entry in set_scores")
-            if len(all_sets_you_opp) < tot_sets:
-                all_sets_you_opp.append([
-                    sanitize.strict_int(m.get("my_score", 0), field="my_score"),
-                    sanitize.strict_int(m.get("their_score", 0), field="their_score"),
-                ])
-            you_rallies = sum(s[0] for s in all_sets_you_opp)
-            opp_rallies = sum(s[1] for s in all_sets_you_opp)
+            all_sets_you_opp, you_rallies, opp_rallies = _parse_profile_set_scores(m, tot_sets)
             total_rallies = you_rallies + opp_rallies
             if total_rallies <= 0:
                 skipped["zero_rallies"] += 1
@@ -634,6 +643,7 @@ def match_from_vbr_parsed(
             raw_names_a=names_a, raw_names_b=names_b, vbr_rank=(vbr_trust, len(events)),
             end_score=sanitize.vbr_end_score(meta),
             vbr_meta_sig={"home_sets": hs, "away_sets": aws, "sets_to_win": stw, "home_score": meta.get("home_score"), "away_score": meta.get("away_score"), "duration": dur},
+            rally_count=len(pts),
         ),
         "kept",
     )

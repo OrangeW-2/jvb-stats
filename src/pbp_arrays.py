@@ -822,10 +822,26 @@ def slice_packed_rallies(
     p.r_fz = src.r_fz[r_sel]
     p.r_has_floor = src.r_has_floor[r_sel]
     p.r_has_snap = src.r_has_snap[r_sel] if getattr(src, "r_has_snap", None) is not None else np.zeros(n_r, dtype=bool)
-    for opt_a in ("r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move", "r_serr_tag", "r_whiff_pid", "r_drop_pid1", "r_drop_pid2"):
+    for opt_a in (
+        "r_srv_snap_ok", "r_srv_dive", "r_srv_2dive", "r_srv_move",
+        "r_serr_tag", "r_whiff_pid", "r_drop_pid1", "r_drop_pid2",
+        "r_seed", "r_orig_idx",
+    ):
         ov = getattr(src, opt_a, None)
         setattr(p, opt_a, ov[r_sel] if ov is not None else None)
-    p.snapped_rallies = None
+    src_snapped = getattr(src, "snapped_rallies", None)
+    if src_snapped is not None:
+        if src_snapped and n_r:
+            old_to_new = np.full(src.n_r, -1, dtype=np.int32)
+            old_to_new[r_sel] = np.arange(n_r, dtype=np.int32)
+            p.snapped_rallies = {
+                ni: r for oi, r in src_snapped.items()
+                if 0 <= oi < src.n_r and (ni := int(old_to_new[oi])) >= 0
+            }
+        else:
+            p.snapped_rallies = {}
+    else:
+        p.snapped_rallies = None
     p.pid_names = getattr(src, "pid_names", None)
 
     if n_c:

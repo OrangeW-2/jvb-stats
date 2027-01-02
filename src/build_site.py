@@ -74,12 +74,7 @@ def _is_supporter_key(pk: str, hashes: set[str]) -> bool:
 CPU_KEY = ing.CPU_KEY
 ALLOWED_MODES = {"4v4", "5v5"}
 MAX_CPUS_PER_TEAM = 1
-OFFENSE_KINDS = {"attack", "tip", "dump", "set", "serve"}
-DEFENSE_KINDS = {"receive", "bump", "dig", "block", "carom", "shank"}
-ATTACK_KINDS = {"attack", "tip", "dump"}
-FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "block"}
-SERVE_FAILED_RETURN_KINDS = {"bump", "carom", "dig", "shank", "receive", "set"}
-DIRECT_ERROR_REASONS = {"ball out", "outside the antenna", "four touches", "line fault"}
+MIN_MATCH_RALLIES = 15
 
 BOX_STATS_8 = ["pts", "spk", "blk", "rcv", "set", "ast", "ace", "dig"]
 MVP_WEIGHTS = {"pts": 3.0, "ace": 2.0, "blk": 2.0, "ast": 2.0, "dig": 2.0, "set": 1.0, "rcv": 1.0}
@@ -329,30 +324,23 @@ def _is_allowed_game(mode: str, team_a: list[str], team_b: list[str]) -> bool:
     )
 
 
+def _meets_min_match_rallies(m: ing.MatchRecord) -> bool:
+    return m.rally_count is None or m.rally_count >= MIN_MATCH_RALLIES
+
+
+def _filter_min_session_rallies_packed(p: pbp_arrays.PackedRallies | None) -> pbp_arrays.PackedRallies | None:
+    if p is None or not p.n_r:
+        return p
+    sess_rc = np.bincount(p.r_sess, minlength=len(p.sess_names))
+    if not np.any(sess_rc < MIN_MATCH_RALLIES):
+        return p
+    return pbp_arrays.slice_packed_rallies(p, sess_rc[p.r_sess] >= MIN_MATCH_RALLIES)
+
+
 def _rally_sort_key(r: dict) -> tuple[float, str, int]:
     rid = r["rally_id"]
     idx = rid.rfind("#")
     return (r["ts"], r["session"], int(rid[idx + 1 :]) if idx >= 0 else 0)
-
-
-def _contact_role_bucket(cs: list[dict], i: int) -> str:
-    c = cs[i]
-    kind = c["kind"]
-    if kind == "serve":
-        return "serve"
-    if kind == "block":
-        return "block"
-    if i > 0 and cs[i - 1]["side"] != c["side"]:
-        return "first_contact"
-    if c["touch_no"] == 2 and kind in ("set", "dump"):
-        return "set"
-    if kind in ("attack", "tip"):
-        return "attack"
-    return "other"
-
-
-_ROLE_BUCKETS = ("serve", "block", "first_contact", "set", "attack", "other")
-_ROLE_B_IDX = {b: i for i, b in enumerate(_ROLE_BUCKETS)}
 
 
 def compute_pbp_and_rapm(
@@ -445,7 +433,7 @@ def build_site(
         vbr_recs, _ = ing.load_vbr_matches(local_root, submissions_dir, include_local, sid_latest, name_to_sid, vbr_cache_path=ROOT_DIR / ".cache" / "vbr_cache.json.gz", match_only=True, parsed_pbp_out=preparsed_vbr)
         t_vbr = time.perf_counter()
         matches, _ = ing.verify_and_deduplicate(prof_recs, vbr_recs, [])
-        matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b)]
+        matches = [m for m in matches if _is_allowed_game(m.mode, m.team_a, m.team_b) and _meets_min_match_rallies(m)]
         t_dedup = time.perf_counter()
 
         display_names = {CPU_KEY: "[CPU]", **{f"SID::{sid}": nm for sid, nm in sid_latest.items()}}
@@ -533,7 +521,7 @@ def build_site(
         box_data = ing.extract_box_matches(blobs, sid_latest, name_to_sid, raw_by_token=raw_by_token)
         box_matches = [
             bm for bm in box_data["matches"]
-            if _is_allowed_game(
+            if bm["total_rallies"] >= MIN_MATCH_RALLIES and _is_allowed_game(
                 bm.get("mode", ""),
                 [p["key"] for p in bm["players"] if p["team"] == "A"],
                 [p["key"] for p in bm["players"] if p["team"] == "B"],
@@ -588,6 +576,8 @@ def build_site(
                 r for r in pbp_data["rallies"]
                 if _is_allowed_game(r.get("mode", ""), r.get("team_pos", []), r.get("team_neg", []))
             ]
+            sess_rc = Counter(r["session"] for r in rallies)
+            rallies = [r for r in rallies if sess_rc[r["session"]] >= MIN_MATCH_RALLIES]
             rallies.sort(key=_rally_sort_key)
             t_pbp_sort = time.perf_counter()
             if has_sidecar:
@@ -612,7 +602,8 @@ def build_site(
             has_pbp = len(rallies) >= 200 and len({r["session"] for r in rallies}) >= 5
             packed = pbp_arrays.pack_rallies(rallies) if has_pbp else None
         else:
-            has_pbp = packed.n_r >= 200 and len(packed.sess_names) >= 5
+            packed = _filter_min_session_rallies_packed(packed)
+            has_pbp = packed is not None and packed.n_r >= 200 and len(packed.sess_names) >= 5
             if not has_pbp:
                 packed = None
         n_rallies_total = packed.n_r if packed is not None else len(rallies)
@@ -688,7 +679,11 @@ def build_site(
             "ranked_k_epa": None, "ranked_w_epa": None,
         }
 
-        match_to_sess = em.match_sessions_to_matches(matches, packed) if (has_pbp and packed is not None) else {}
+        match_to_sess = (
+            em.match_sessions_to_matches(matches, packed, min_rallies=MIN_MATCH_RALLIES)
+            if (has_pbp and packed is not None)
+            else {}
+        )
 
         def _compute_ranked_pbp() -> tuple[list[list], dict]:
             rk_sess_ids = {si for mi, si in match_to_sess.items() if matches[mi].kind == "ranked"}
