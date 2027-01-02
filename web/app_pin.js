@@ -225,7 +225,8 @@
     }
     const target = res.isPbpOnly ? res.pbp : res.pl;
     btn.classList.remove("hidden");
-    btn.innerHTML = `<span class="pin-star" aria-hidden="true">★</span><span class="nav-pin-name">${esc(target.name)}</span>`;
+    const navHead = typeof portraitNavHeadHtml === "function" ? portraitNavHeadHtml(target) : "";
+    btn.innerHTML = `${navHead || `<span class="pin-star" aria-hidden="true">★</span>`}<span class="nav-pin-name">${esc(target.name)}</span>`;
     btn.title = `Open pinned profile: ${target.name}`;
     if (!btn.dataset.boundPinNav) {
       btn.dataset.boundPinNav = "1";
@@ -264,14 +265,14 @@
     if (!el) return;
     const res = resolvePinnedPlayer();
     if (!res) {
-      el.classList.remove("is-supporter");
+      el.classList.remove("is-supporter", "has-portrait-full");
       el.classList.add("hidden");
       el.innerHTML = "";
       return;
     }
     el.classList.remove("hidden");
     if (res.missing) {
-      el.classList.remove("is-supporter");
+      el.classList.remove("is-supporter", "has-portrait-full");
       el.innerHTML = `
         <div class="between s-pin-missing" style="flex-wrap:wrap;gap:10px;">
           <span class="muted">Pinned profile <strong>${esc(res.raw)}</strong> was not found in the current dataset (display name may have changed).</span>
@@ -288,8 +289,10 @@
     const actionsHtml = `<div class="s-pin-actions"><button type="button" class="btn btn-sm btn-primary" id="s-pin-open">open card</button><button type="button" class="btn btn-sm" id="s-pin-unpin">unpin</button></div>`;
     const staleHtml = _staleUploadNoteHtml(target);
 
+    const fullHtml = typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(res.pl, res.pbp, res.isPbpOnly) : "";
     el.classList.toggle("is-supporter", isSupporterRow(res.pl) || isSupporterRow(res.pbp));
-    el.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(res.pl, res.pbp, res.isPbpOnly, actionsHtml)}<div class="pc-chart-card">${histRes ? _renderBannerTrackerHtml(histRes, res.pl, res.pbp, res.isPbpOnly) : `<div class="pc-chart-empty muted">Loading history...</div>`}</div>${staleHtml}`;
+    el.classList.toggle("has-portrait-full", Boolean(fullHtml));
+    el.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(res.pl, res.pbp, res.isPbpOnly, actionsHtml)}${fullHtml}<div class="pc-chart-card">${histRes ? _renderBannerTrackerHtml(histRes, res.pl, res.pbp, res.isPbpOnly) : `<div class="pc-chart-empty muted">Loading history...</div>`}</div>${staleHtml}`;
 
     const openBtn = document.getElementById("s-pin-open");
     if (openBtn) openBtn.addEventListener("click", () => {

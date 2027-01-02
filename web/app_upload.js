@@ -3,6 +3,8 @@
     crc32, GodotVarReader, parseVbrFile, parseVbrBatch,
     inflateGzipBlock, createVbrInflateCore, createVbrParserCore
   } = typeof __jvbVbrParser !== "undefined" ? __jvbVbrParser : globalThis.__jvbVbrParser;
+  const _portraitMod = typeof __jvbUploadPortraits !== "undefined"
+    ? __jvbUploadPortraits : (globalThis.__jvbUploadPortraits || null);
   const UPLOAD_ENDPOINT = "https://jvb-upload.jvb-stats.workers.dev/upload";
   const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
   const MAX_ZIP_ENTRIES = 200;
@@ -30,7 +32,8 @@
     "rcv", "ready_name", "rk", "set", "sid", "side", "spk"
   ]);
   const RK_KEEP_KEYS = new Set(["d", "from", "to"]);
-  const SKIP_DIRS = new Set(["cache", "shader_cache", "logs", "match_logs", "vulkan", "prof"]);
+  const SKIP_DIRS = new Set(["shader_cache", "logs", "match_logs", "vulkan", "prof"]);
+  const MAX_PORTRAIT_ZIP_BYTES = 256 * 1024;
 
   const utf8Enc = new TextEncoder();
   const utf8Dec = new TextDecoder("utf-8", { fatal: true });
@@ -77,7 +80,7 @@
     const p = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
     const m = p.match(/(?:^|\/)volleyball\/(.+)$/i);
     if (m) return m[1];
-    if (/^(?:data|replays|save[_ ]backups)\//i.test(p)) return p;
+    if (/^(?:data|replays|cache|save[_ ]backups)\//i.test(p)) return p;
     const idx = p.indexOf("/");
     return idx >= 0 ? p.slice(idx + 1) : p;
   }
@@ -96,6 +99,10 @@
     }
     if (/^replays\/[^/]+\.vbr$/i.test(rel)) {
       return { kind: "vbr", zipPath: rel };
+    }
+    const pm = low.match(/^cache\/portraits\/(head|upper|full)\.png$/);
+    if (pm) {
+      return { kind: "portrait", crop: pm[1], zipPath: `portraits/${pm[1]}.webp` };
     }
     return null;
   }
@@ -232,11 +239,14 @@
     if (parts.some(p => p === "..")) return null;
     if (norm.endsWith("/")) {
       if (uncompSize !== 0) return null;
-      return /^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays)\/$/.test(norm) ? { norm, kind: "dir" } : null;
+      return /^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays|portraits)\/$/.test(norm) ? { norm, kind: "dir" } : null;
     }
     if (parts.some(p => !p)) return null;
     if (norm === "manifest.json") return { norm, kind: "manifest" };
     if (norm === "replays/vbr_replays.json") return { norm, kind: "replays" };
+    if (/^portraits\/(?:head|upper|full)\.(?:webp|png)$/.test(norm)) {
+      return (uncompSize > 0 && uncompSize <= MAX_PORTRAIT_ZIP_BYTES) ? { norm, kind: "portrait" } : null;
+    }
     if (/^data\/(?:flagged\/)?profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
     if (/^save_backups\/(?:[^/]+\/)*profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
     return null;
@@ -290,8 +300,9 @@
     return { ok: true, entries: seen.size };
   }
 
-  async function buildBundleFromFiles(items, onProgress) {
+  async function buildBundleFromFiles(items, onProgress, opts = {}) {
     checkBrowserUploadCaps();
+    const includePortraits = opts && opts.includePortraits !== undefined ? Boolean(opts.includePortraits) : true;
     const picked = [];
     for (const it of items) {
       const file = it.file || it;
@@ -302,11 +313,13 @@
     const profItems = picked.filter(x => x.kind === "profile").sort((a, b) => a.zipPath.localeCompare(b.zipPath));
     const bakItems = picked.filter(x => x.kind === "backup").sort((a, b) => a.zipPath.localeCompare(b.zipPath));
     const vbrItems = picked.filter(x => x.kind === "vbr").sort((a, b) => a.zipPath.localeCompare(b.zipPath));
+    const portraitItems = includePortraits ? picked.filter(x => x.kind === "portrait").sort((a, b) => a.crop.localeCompare(b.crop)) : [];
 
     const counts = {
       profiles_scanned: 0, profiles_saved: 0, profiles_deduped: 0,
       save_backups_scanned: 0, save_backups_saved: 0, save_backups_deduped: 0,
-      vbr_scanned: 0, vbr_online_saved: 0, vbr_skipped_offline: 0, vbr_errors: 0
+      vbr_scanned: 0, vbr_online_saved: 0, vbr_skipped_offline: 0, vbr_errors: 0,
+      portraits_saved: 0
     };
     const seenHashes = new Set();
     const seenZipPaths = new Set();
@@ -350,6 +363,13 @@
     counts.vbr_errors = batch.errorCount;
     for (const err of batch.errors) errors.push(err);
     zipEntries.push({ name: "replays/vbr_replays.json", data: utf8Enc.encode("[" + batch.onlineJsons.join(",") + "]") });
+
+    if (portraitItems.length && _portraitMod && typeof _portraitMod.processPortraitItems === "function") {
+      if (onProgress) onProgress("Packing character portrait...");
+      const pRes = await _portraitMod.processPortraitItems(portraitItems);
+      for (const ent of pRes.entries) zipEntries.push(ent);
+      counts.portraits_saved = pRes.saved;
+    }
 
     const { playerName, playerSid } = detectPlayerIdentity(primaryRoot ? [primaryRoot, ...fallbackRoots] : fallbackRoots);
     if (!STEAM_ID_RE.test(playerSid)) {
@@ -449,6 +469,7 @@
   }
 
   const UPLOAD_GUIDE_DISMISSED_KEY = "jv_upload_guide_dismissed";
+  const INCLUDE_PORTRAIT_KEY = "jv_include_portrait";
   const LAST_UPLOAD_KEY = "jv_last_upload";
   const UPLOAD_IDB_NAME = "jvb_upload_db";
   const UPLOAD_IDB_STORE = "handles";
@@ -504,6 +525,7 @@
         <ul class="upload-what-list">
           <li><code>data/profiles.json</code> (and backups): match results &amp; box scores</li>
           <li><code>replays/*.vbr</code>: play-by-play contacts, coordinates, &amp; key-moment snapshots (incl. derived state like airborne/stamina/block-hit) from your last ~75 matches</li>
+          <li><code>cache/portraits/*.png</code> (optional): flat character portrait images only (never shares your skin config or import code)</li>
           <li><code>save_backups/</code>: older profile backups if present</li>
         </ul>
       </div>
@@ -533,6 +555,10 @@
         <button id="upload-forget-saved" type="button" class="btn btn-sm">Forget</button>
       </div>
     </div>
+    <label class="upload-opt-row">
+      <input id="upload-include-portrait" type="checkbox" checked />
+      <span><strong>Show my character portrait</strong> on my profile (flat image only, never shares skin code; requires 5+ matches)</span>
+    </label>
     <label id="upload-folder-drop" class="upload-drop" for="upload-folder">
       <input id="upload-folder" type="file" webkitdirectory multiple />
       <span><strong>Open <code>volleyball</code> folder</strong> or drag &amp; drop it here</span>
@@ -575,6 +601,11 @@
   if (guideHideBtn) guideHideBtn.addEventListener("click", () => { writeLocal(UPLOAD_GUIDE_DISMISSED_KEY, "1"); setGuideVisible(false); });
   if (guideShowBtn) guideShowBtn.addEventListener("click", () => { writeLocal(UPLOAD_GUIDE_DISMISSED_KEY, "0"); setGuideVisible(true); });
   const folderDrop = document.getElementById("upload-folder-drop"), folderInput = document.getElementById("upload-folder");
+  const portraitChk = document.getElementById("upload-include-portrait");
+  if (portraitChk) {
+    portraitChk.checked = readLocal(INCLUDE_PORTRAIT_KEY) !== "0";
+    portraitChk.addEventListener("change", () => writeLocal(INCLUDE_PORTRAIT_KEY, portraitChk.checked ? "1" : "0"));
+  }
   const savedRow = document.getElementById("upload-saved-row"), savedNameEl = document.getElementById("upload-saved-name");
   const syncSavedBtn = document.getElementById("upload-sync-saved"), forgetSavedBtn = document.getElementById("upload-forget-saved");
   let savedHandle = null;
@@ -662,7 +693,8 @@
     busy = true; cachedBundle = null; zipSubmit.disabled = true;
     try {
       checkBrowserUploadCaps(); setStatus("Scanning folder...");
-      const { zipBytes, manifest } = await buildBundleFromFiles(items, msg => setStatus(msg));
+      const includePortraits = portraitChk ? portraitChk.checked : true;
+      const { zipBytes, manifest } = await buildBundleFromFiles(items, msg => setStatus(msg), { includePortraits });
       const sid4 = manifest && manifest.player_sid ? String(manifest.player_sid).slice(-4) : "";
       await postBundle(zipBytes, `${manifest.player_name}'s bundle (${(zipBytes.byteLength / 1024).toFixed(0)} KB)`, false, sid4);
     } catch (e) { setStatus(e && e.message ? e.message : "Failed to process folder.", "err"); }
@@ -688,9 +720,11 @@
     if (mode === "top" || mode === "volleyball") {
       if (low === "data") return "data";
       if (low === "replays") return "replays";
+      if (low === "cache") return "cache";
       if (low === "save backups" || low === "save_backups") return "save_backups";
       return (mode === "top" || low === "volleyball") ? "volleyball" : null;
     }
+    if (mode === "cache" && low === "portraits") return "portraits";
     if (mode === "data" && low === "flagged") return "flagged";
     if (mode === "save_backups") return "save_backups";
     return null;

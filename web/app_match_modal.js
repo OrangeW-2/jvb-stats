@@ -386,10 +386,16 @@
   // bx: 0=kill,1=att,2=att_err,3=stuffed,4=t2_kill,5=t2_n,6=t2_err,
   // 7=other_kill,8=stuff,9=blk,10=ace,11=srv,12=srv_err,13=rcv,14=dig,15=def,16=def_err,
   // 17=hit_err,18=set_err,19=other_err
+  function mrPortraitChip(it) {
+    if (typeof portraitHeadChipHtml !== "function") return "";
+    const tgt = it.mmrIdx >= 0 ? it.mmrIdx : (it.pbpIdx >= 0 ? players[it.pbpIdx] : null);
+    return tgt !== null ? portraitHeadChipHtml(tgt, "is-xs") : "";
+  }
+
   function mrSimpleRow(it, scale) {
     const r = it.raw, bx = it.bx;
     const attr = it.canClick ? ` class="mr-brow clickable" data-modal-mmr="${it.mmrIdx}" data-modal-pbp="${it.pbpIdx}" tabindex="0"` : ` class="mr-brow"`;
-    const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname">${esc(it.name)}</span>${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
+    const nameCell = `<td class="left"><div class="mr-bcell"><span class="mr-role-ic is-${it.role}">${MR_IC[it.role + "Sm"]}</span><span class="mr-bname">${esc(it.name)}</span>${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</div></td>`;
     const epaAttr = it.ep ? ` class="mr-epa-trig" data-epa-idx="${it.epIdx}"` : ` title="${esc(`Match EPA: ${fmt(it.epa, 2, true)}`)}"`;
     const epaCell = `<td${epaAttr}><div class="mr-bepa"><span class="mr-bepa-val ${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</span>${mrBarHtml(it.epa, scale)}</div></td>`;
     if (!bx) {
@@ -548,7 +554,7 @@
     return `<tr${attr}>
       <td class="left"><div class="mr-aname">
         <span class="mr-role-ic is-${it.role}${it.isSub ? " is-sub" : ""}">${MR_IC[it.role + "Sm"]}</span>
-        <div><b>${esc(it.name)}</b>${it.mvp ? ` <span class="mr-mvp-pill" title="Match MVP" style="margin-left:4px;">mvp</span>` : ""}<span class="mr-vsub" style="margin-top:0;">${esc(subMeta)}</span></div>
+        <div><span class="row" style="gap:5px;"><b>${esc(it.name)}</b>${mrPortraitChip(it)}${it.mvp ? `<span class="mr-mvp-pill" title="Match MVP">mvp</span>` : ""}</span><span class="mr-vsub" style="margin-top:0;">${esc(subMeta)}</span></div>
       </div></td>
       <td${epaAdvAttr}><b class="${mrSignedCls(it.epa)}">${fmt(it.epa, 2, true)}</b></td>
       <td${epaAdvAttr}>${mrBarHtml(it.epa, scale)}</td>

@@ -147,7 +147,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                             res["profile_matches_added"] or res["profile_matches_updated"] or res["vbr_added"] or res["vbr_updated"]
                         )
                         batch_dedup_changed |= match_changed
-                        batch_data_changed |= bool(match_changed or res["pbp_sessions_updated"])
+                        batch_data_changed |= bool(match_changed or res["pbp_sessions_updated"] or res.get("portraits_updated"))
                 except rs.QUARANTINE_EXCS as exc:
                     try:
                         bc.execute(f"ROLLBACK TO {sp}")
@@ -223,7 +223,7 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                     valid_keys.append(k)
                     manifest_map[k] = m_info
                     any_pbp_del |= bool(res.get("pbp_deleted"))
-                    data_changed |= bool(match_changed or (res.get("skipped", 0) == 0 and res["pbp_sessions_updated"]))
+                    data_changed |= bool(match_changed or (res.get("skipped", 0) == 0 and (res["pbp_sessions_updated"] or res.get("portraits_updated"))))
                 except rs.QUARANTINE_EXCS as exc:
                     _mark_quarantined(k, bp, exc)
                 finally:
@@ -262,6 +262,10 @@ def run_validate_inbox(args: argparse.Namespace) -> int:
                 cur_counts = silver_split.get_hot_aware_counts(gc)
                 corpus_db.verify_monotonic(prev_counts, cur_counts)
                 corpus_db.verify_integrity(gc)
+                import portraits
+                if portraits.has_pending_r2_sync(gc):
+                    ps = portraits.sync_pending_to_r2(get_client(), gc, dry_run=args.dry_run)
+                    print(f"Synced {ps['synced']} portrait set(s) ({ps['objects']} object(s)) to R2 avatars/")
                 vt["verify_db"] = time.perf_counter() - t_vd0
             finally:
                 gc.close()
@@ -404,6 +408,10 @@ def run_compact(args: argparse.Namespace) -> int:
             print(f"No valid R2 submissions/ compacted (quarantined={len(quarantined_keys)}, history_seeded={bool(seeded)}).")
             return 0
 
+        import portraits
+        if portraits.has_pending_r2_sync(conn):
+            ps = portraits.sync_pending_to_r2(client, conn, dry_run=args.dry_run)
+            print(f"Synced {ps['synced']} pending portrait set(s) ({ps['objects']} object(s)) to R2 avatars/")
         if not (val_ok and pending.get("validated_backfill_ran")):
             corpus_db.backfill_compat_columns(conn)
         if not (val_ok and pending.get("validated_cache_ran")):

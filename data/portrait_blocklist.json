@@ -1,0 +1,4 @@
+{
+  "note": "SHA-256 hex digests of SteamID64s whose uploaded portraits are hidden. Never commit raw SteamID64s.",
+  "sha256": []
+}

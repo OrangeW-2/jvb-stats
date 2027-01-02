@@ -142,7 +142,9 @@ function createMockR2(initialObjects = []) {
         key: obj.key,
         size: obj.size,
         etag: obj.etag,
+        body: obj.bytes,
         customMetadata: obj.customMetadata,
+        async arrayBuffer() { return obj.bytes.slice().buffer; },
         async json() { return JSON.parse(new TextDecoder().decode(obj.bytes)); }
       };
     },
@@ -535,4 +537,54 @@ test("worker.scheduled passes promise to ctx.waitUntil and catches list errors",
   await worker.scheduled({}, brokenEnv, ctx);
   assert.ok(waited && typeof waited.then === "function");
   await assert.doesNotReject(waited);
+});
+
+test("inspectZip allows valid portraits/*.webp|png entries and rejects oversized or invalid portrait paths", async () => {
+  const webpStub = new Uint8Array(64);
+  const okZip = makeValidZip({}, [
+    { name: "data/profiles.json", data: JSON.stringify({ profiles: [] }) },
+    { name: "portraits/head.webp", data: webpStub },
+    { name: "portraits/upper.webp", data: webpStub },
+    { name: "portraits/full.png", data: webpStub }
+  ]);
+  const res = await inspectZip(okZip);
+  assert.equal(res.error, undefined);
+  assert.equal(res.portraitCount, 3);
+
+  const badExtZip = makeValidZip({}, [
+    { name: "data/profiles.json", data: JSON.stringify({ profiles: [] }) },
+    { name: "portraits/head.jpg", data: webpStub }
+  ]);
+  const badExtRes = await inspectZip(badExtZip);
+  assert.match(badExtRes.error || "", /Disallowed ZIP entry path/);
+
+  const bigZip = makeValidZip({}, [
+    { name: "data/profiles.json", data: JSON.stringify({ profiles: [] }) },
+    { name: "portraits/head.png", data: new Uint8Array(262145) }
+  ]);
+  const bigRes = await inspectZip(bigZip);
+  assert.match(bigRes.error || "", /Disallowed ZIP entry path/);
+});
+
+test("GET and HEAD /avatar/:id/:crop.:ext serve immutable portraits from R2 and reject bad routes", async () => {
+  const bytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x20, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+  const r2 = createMockR2([{ key: "avatars/a1b2c3d4e5f6/h.webp", body: bytes, etag: '"e1"' }]);
+  const env = makeEnv({ UPLOADS: r2 });
+
+  const getRes = await worker.fetch(new Request("https://jvb-upload.jvb-stats.workers.dev/avatar/a1b2c3d4e5f6/h.webp"), env, {});
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.headers.get("Content-Type"), "image/webp");
+  assert.match(getRes.headers.get("Cache-Control") || "", /immutable/);
+  assert.equal(getRes.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), bytes);
+
+  const headRes = await worker.fetch(new Request("https://jvb-upload.jvb-stats.workers.dev/avatar/a1b2c3d4e5f6/h.webp", { method: "HEAD" }), env, {});
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get("Content-Type"), "image/webp");
+
+  const missRes = await worker.fetch(new Request("https://jvb-upload.jvb-stats.workers.dev/avatar/ffffffffffff/u.webp"), env, {});
+  assert.equal(missRes.status, 404);
+
+  const badMethod = await worker.fetch(new Request("https://jvb-upload.jvb-stats.workers.dev/avatar/a1b2c3d4e5f6/h.webp", { method: "POST" }), env, {});
+  assert.equal(badMethod.status, 405);
 });

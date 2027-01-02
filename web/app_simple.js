@@ -357,16 +357,19 @@
     ].filter(Boolean);
 
     const kpiEl = document.getElementById("s-home-kpis");
-    kpiEl.innerHTML = kpiCards.map((c, i) => `
-      <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}" data-hkpi="${i}" role="button" tabindex="0" title="${esc(c.tip)}">
-        ${c.hero ? VB_WATERMARK_SVG : ""}
+    kpiEl.innerHTML = kpiCards.map((c, i) => {
+      const kpiArt = typeof portraitUpperCutoutHtml === "function" ? portraitUpperCutoutHtml(c, "sk-kpi-upper") : "";
+      return `
+      <div class="${c.hero ? "s-hero-card" : "s-kpi-card is-clickable"}${kpiArt ? " has-portrait" : ""}" data-hkpi="${i}" role="button" tabindex="0" title="${esc(c.tip)}">
+        ${c.hero ? VB_WATERMARK_SVG : ""}${kpiArt}
         <div class="s-kpi-head">
           ${c.hero ? `<span class="role-badge is-hero">${esc(c.badge)}</span>` : roleBadgeHtml(c.roleKey, ROLE_CFG[c.roleKey], "role-badge-sm")}
           <span class="s-kpi-lbl" style="${c.ink ? `color:${c.ink};` : ""}">${esc(c.lbl)}</span>
         </div>
         <div class="s-kpi-val">${esc(c.val)}</div>
         <div class="s-kpi-sub">${esc(c.sub)}</div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
     kpiEl.querySelectorAll("[data-hkpi]").forEach(el => {
       const c = kpiCards[Number(el.dataset.hkpi)];
       if (c) {
@@ -437,7 +440,7 @@
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
-              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(p) ? " is-supporter" : (isContributorRow(p) ? " is-contributor" : "")}">${esc(p.name)}</span>${supporterMarkHtml(p)}${contributorMarkHtml(p)}${dupTagHtml(dups, p)}${roleTagsHtml(badges)}</div>
+              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(p) ? " is-supporter" : (isContributorRow(p) ? " is-contributor" : "")}">${esc(p.name)}</span>${typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(p) : ""}${supporterMarkHtml(p)}${contributorMarkHtml(p)}${dupTagHtml(dups, p)}${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${esc(recStr)}</span>
             </div>
           </div>
@@ -481,7 +484,7 @@
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
             <div class="s-row-main">
-              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(m) ? " is-supporter" : (isContributorRow(m) ? " is-contributor" : "")}">${esc(m.name)}</span>${supporterMarkHtml(m)}${contributorMarkHtml(m)}${dupTagHtml(dups, m)}${roleTagsHtml(badges)}</div>
+              <div class="s-row-title-line"><span class="s-row-title${isSupporterRow(m) ? " is-supporter" : (isContributorRow(m) ? " is-contributor" : "")}">${esc(m.name)}</span>${typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(m) : ""}${supporterMarkHtml(m)}${contributorMarkHtml(m)}${dupTagHtml(dups, m)}${roleTagsHtml(badges)}</div>
               <span class="s-row-sub">${m.w}-${m.l} (${Math.round(m.win_pct)}% win rate)${streakTxt}</span>
             </div>
           </div>
@@ -644,7 +647,7 @@
       const rowsHtml = shown.map(({ r, eff }, idx) => `<button type="button" class="s-row s-role-row" data-ri="${idx}" title="Open ${esc(r.name)}'s Player Card">
           <div class="s-row-left">
             ${rankBadgeHtml(idx + 1)}
-            <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title${isSupporterRow(r) ? " is-supporter" : (isContributorRow(r) ? " is-contributor" : "")}">${esc(r.name)}</span>${supporterMarkHtml(r)}${contributorMarkHtml(r)}${dupTagHtml(dups, r)}</div><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
+            <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title${isSupporterRow(r) ? " is-supporter" : (isContributorRow(r) ? " is-contributor" : "")}">${esc(r.name)}</span>${typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(r) : ""}${supporterMarkHtml(r)}${contributorMarkHtml(r)}${dupTagHtml(dups, r)}</div><span class="s-row-sub">${esc(cfg.sub(r))}</span></div>
           </div>
           ${cfg.cols.map(c => `<span class="s-role-col ${c.main ? "is-main" : ""}">${cellHtml(c, r, eff)}</span>`).join("")}
           <div class="s-role-mob">${cfg.cols.map(c => `<span>${esc(c.lbl)} ${c.norm ? cellHtml(c, r, eff) : `<b style="color:var(--ink);">${esc(c.val(r, eff))}</b>`}</span>`).join("")}</div>
@@ -716,11 +719,15 @@
       <span class="s-pill-score">vs</span>
       <button type="button" class="s-h2h-pill is-b" data-open-mmr="${pB.idx}">${esc(pB.name)}</button>
     </div>`;
-    const sideHtml = (pl, pbp, isB) => `<div class="s-h2h-side">
+    const sideHtml = (pl, pbp, isB) => {
+      const h2hArt = typeof portraitUpperCutoutHtml === "function" ? portraitUpperCutoutHtml(pl, "sk-h2h-upper") : "";
+      return `<div class="s-h2h-side${h2hArt ? " has-portrait" : ""}">
+      ${h2hArt}
       <div class="between"><h3><span class="dot" style="background:${isB ? "var(--chart-2)" : "var(--chart-1)"};"></span>${esc(pl.name)}</h3><button type="button" class="quick-link" data-open-mmr="${pl.idx}">open card</button></div>
       <div class="tabnum" style="font-family:var(--font-display);font-size:var(--text-heading);font-weight:700;">${Math.round(pl.bt_mmr).toLocaleString()} mmr <span class="muted" style="font-weight:600;">(#${pl.rank})</span></div>
       <div class="muted tabnum">${pl.w}-${pl.l} (${Math.round(pl.win_pct)}% win rate) · ${pbp && pbp.qualified ? `${fmt(pbp.vpm, 1, true)} VPM` : `Peak ${Math.round(pl.peak_elo).toLocaleString()}`}</div>
     </div>`;
+    };
 
     let h2hLine;
     if (IS_SPLIT_DATA && pA.timeline === null) {

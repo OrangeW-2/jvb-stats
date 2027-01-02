@@ -176,8 +176,9 @@ def init_db(db_path: pathlib.Path) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(_SCHEMA_SQL)
         _cc.ensure_compat_columns(conn)
-        import pbp_packed_io
+        import pbp_packed_io, portraits
         pbp_packed_io.ensure_cache_tables(conn)
+        portraits.ensure_portraits_table(conn)
 
         row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is not None:
@@ -618,20 +619,15 @@ def ingest_bundle(
         raise FileNotFoundError(f"Bundle not found: {path}")
 
     digest = _sha256_file(path)
-    if skip_if_seen:
-        seen = conn.execute("SELECT 1 FROM ingested_bundles WHERE sha256 = ?", (digest,)).fetchone()
-        if seen is not None:
-            return {
-                "skipped": 1, "profile_matches_added": 0, "profile_matches_updated": 0,
-                "vbr_added": 0, "vbr_updated": 0, "pbp_sessions_updated": 0,
-                "pbp_rallies_total": 0, "recent_uploads_added": 0, "pbp_deleted": 0,
-            }
+    if skip_if_seen and conn.execute("SELECT 1 FROM ingested_bundles WHERE sha256 = ?", (digest,)).fetchone() is not None:
+        return {k: 0 for k in ("profile_matches_added", "profile_matches_updated", "vbr_added", "vbr_updated", "pbp_sessions_updated", "pbp_rallies_total", "recent_uploads_added", "pbp_deleted", "portraits_updated")} | {"skipped": 1}
 
     staged_profiles: dict[str, tuple[int, tuple[int, int, int, int], dict[str, Any]]] = {}
     staged_vbr: dict[str, tuple[float, dict[str, Any]]] = {}
     staged_vbr_rich: dict[str, tuple[int, int, int, int]] = {}
     staged_pbp: dict[str, list[dict[str, Any]]] = {}
     staged_uploads: dict[tuple[str, str], tuple[str, str]] = {}
+    staged_portrait: dict[str, Any] | None = None
     ref_now = time.time()
 
     low = path.name.lower()
@@ -650,18 +646,19 @@ def ingest_bundle(
             return data
 
         with zipfile.ZipFile(path, "r") as zf:
-            man_nm = r2_sync.find_zip_member(zf, "manifest.json")
-            if man_nm is not None:
+            import portraits
+            man_sid = man_at = ""
+            if (man_nm := r2_sync.find_zip_member(zf, "manifest.json")) is not None:
                 man_doc = sanitize.loads_strict_json(_read_zip_capped(zf, man_nm, MANIFEST_MAX_BYTES))
-                if isinstance(man_doc, dict) and man_doc.get("collected_at_utc") not in (None, ""):
-                    sanitize.validate_iso_utc(man_doc["collected_at_utc"], field="manifest.collected_at_utc", now_ts=ref_now)
-                if manifest_out is not None and isinstance(man_doc, dict):
-                    manifest_out.update({
-                        "player_name": str(man_doc.get("player_name") or "").strip(),
-                        "player_sid": str(man_doc.get("player_sid") or "").strip(),
-                        "collected_at_utc": str(man_doc.get("collected_at_utc") or man_doc.get("submitted_at_utc") or "").strip(),
-                    })
+                if isinstance(man_doc, dict):
+                    if man_doc.get("collected_at_utc") not in (None, ""):
+                        man_at = sanitize.validate_iso_utc(man_doc["collected_at_utc"], field="manifest.collected_at_utc", now_ts=ref_now)
+                    man_sid = str(man_doc.get("player_sid") or "").strip()
+                    man_at = man_at or str(man_doc.get("submitted_at_utc") or "").strip()
+                    if manifest_out is not None:
+                        manifest_out.update({"player_name": str(man_doc.get("player_name") or "").strip(), "player_sid": man_sid, "collected_at_utc": man_at})
                 _stage_upload(man_doc, staged_uploads)
+            staged_portrait = portraits.stage_zip_portraits(zf, _read_zip_capped, man_sid, man_at)
 
             zip_records = 0
             seen_prof_digests: set[bytes] = set()
@@ -775,6 +772,7 @@ def ingest_bundle(
     })
 
     now_iso = _utc_now_iso()
+    import portraits as _portraits
     with (conn if manage_txn else contextlib.nullcontext()):
         (
             profile_added, profile_updated, vbr_added, vbr_updated,
@@ -783,6 +781,7 @@ def ingest_bundle(
             conn, staged_profiles, staged_vbr, staged_vbr_rich, staged_pbp, staged_uploads,
             digest=digest, source_name=path.name, now_iso=now_iso, chunk_size=_SQL_IN_CHUNK,
         )
+        portraits_updated = _portraits.upsert_staged_portrait(conn, staged_portrait)
 
     if pbp_deleted and vacuum and manage_txn:
         conn.execute("VACUUM")
@@ -792,6 +791,7 @@ def ingest_bundle(
         "skipped": 0, "profile_matches_added": profile_added, "profile_matches_updated": profile_updated,
         "vbr_added": vbr_added, "vbr_updated": vbr_updated, "pbp_sessions_updated": pbp_sessions_updated,
         "pbp_rallies_total": pbp_rallies_total, "recent_uploads_added": uploads_added, "pbp_deleted": int(pbp_deleted),
+        "portraits_updated": portraits_updated,
     }
 
 

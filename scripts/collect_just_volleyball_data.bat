@@ -307,47 +307,12 @@ public static class JvCollector {
             return count;
         }
 
-        public uint U32() {
-            Ensure(4);
-            uint v = BitConverter.ToUInt32(_buf, Pos);
-            Pos += 4;
-            return v;
-        }
-
-        public int I32() {
-            Ensure(4);
-            int v = BitConverter.ToInt32(_buf, Pos);
-            Pos += 4;
-            return v;
-        }
-
-        public long I64() {
-            Ensure(8);
-            long v = BitConverter.ToInt64(_buf, Pos);
-            Pos += 8;
-            return v;
-        }
-
-        public ulong U64() {
-            Ensure(8);
-            ulong v = BitConverter.ToUInt64(_buf, Pos);
-            Pos += 8;
-            return v;
-        }
-
-        public float F32() {
-            Ensure(4);
-            float v = BitConverter.ToSingle(_buf, Pos);
-            Pos += 4;
-            return v;
-        }
-
-        public double F64() {
-            Ensure(8);
-            double v = BitConverter.ToDouble(_buf, Pos);
-            Pos += 8;
-            return v;
-        }
+        public uint U32() { Ensure(4); uint v = BitConverter.ToUInt32(_buf, Pos); Pos += 4; return v; }
+        public int I32() { Ensure(4); int v = BitConverter.ToInt32(_buf, Pos); Pos += 4; return v; }
+        public long I64() { Ensure(8); long v = BitConverter.ToInt64(_buf, Pos); Pos += 8; return v; }
+        public ulong U64() { Ensure(8); ulong v = BitConverter.ToUInt64(_buf, Pos); Pos += 8; return v; }
+        public float F32() { Ensure(4); float v = BitConverter.ToSingle(_buf, Pos); Pos += 4; return v; }
+        public double F64() { Ensure(8); double v = BitConverter.ToDouble(_buf, Pos); Pos += 8; return v; }
 
         private object FNum(bool dbl) {
             if (dbl) {
@@ -719,6 +684,36 @@ public static class JvCollector {
         }
     }
 
+    public static byte[] SanitizePortraitPng(string path, int expW, int expH) {
+        byte[] raw = File.ReadAllBytes(path);
+        if (raw.Length < 33 || raw.Length > 262144) return null;
+        byte[] sig = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 };
+        for (int i = 0; i < 8; i++) if (raw[i] != sig[i]) return null;
+        var safe = new HashSet<string>(StringComparer.Ordinal) { "IHDR", "PLTE", "tRNS", "sRGB", "gAMA", "cHRM", "IDAT", "IEND" };
+        using (var ms = new MemoryStream(raw.Length)) {
+            ms.Write(sig, 0, 8);
+            int pos = 8; bool sawHdr = false, sawDat = false, sawEnd = false;
+            while (pos + 12 <= raw.Length) {
+                int len = (raw[pos] << 24) | (raw[pos + 1] << 16) | (raw[pos + 2] << 8) | raw[pos + 3];
+                if (len < 0 || pos + 12 + len > raw.Length) return null;
+                string ct = Encoding.ASCII.GetString(raw, pos + 4, 4);
+                if (!sawHdr) {
+                    if (ct != "IHDR" || len != 13) return null;
+                    int w = (raw[pos + 8] << 24) | (raw[pos + 9] << 16) | (raw[pos + 10] << 8) | raw[pos + 11];
+                    int h = (raw[pos + 12] << 24) | (raw[pos + 13] << 16) | (raw[pos + 14] << 8) | raw[pos + 15];
+                    byte colorType = raw[pos + 17];
+                    if (w != expW || h != expH || (colorType != 3 && colorType != 4 && colorType != 6)) return null;
+                    sawHdr = true;
+                }
+                if (ct == "IDAT") sawDat = true;
+                if (safe.Contains(ct)) ms.Write(raw, pos, 12 + len);
+                pos += 12 + len;
+                if (ct == "IEND") { sawEnd = true; break; }
+            }
+            return (sawHdr && sawDat && sawEnd) ? ms.ToArray() : null;
+        }
+    }
+
     public static void BuildZip(string stageDir, string zipPath) {
         if (File.Exists(zipPath)) File.Delete(zipPath);
         string root = Path.GetFullPath(stageDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -770,6 +765,7 @@ $counts = [ordered]@{
     vbr_online_saved = 0
     vbr_skipped_offline = 0
     vbr_errors = 0
+    portraits_saved = 0
 }
 
 $activeProfPath = Join-Path $appDataRoot 'data\profiles.json'
@@ -925,6 +921,17 @@ try {
     [void](New-Item -ItemType Directory -Path $replaysOutDir -Force)
     [System.IO.File]::WriteAllText((Join-Path $replaysOutDir 'vbr_replays.json'), [JvCollector]::SerializeJson($vbrSummaries), $utf8NoBom)
     Write-Host "  Extracted $($counts.vbr_online_saved) online replay(s) ($($counts.vbr_skipped_offline) offline skipped, $($counts.vbr_errors) error(s))."
+    $portDir = Join-Path $appDataRoot 'cache\portraits'
+    if (Test-Path -LiteralPath $portDir) {
+        $pOut = Join-Path $stageDir 'portraits'
+        foreach ($ps in @(@('head',512,512), @('upper',512,512), @('full',480,620))) {
+            $pf = Join-Path $portDir "$($ps[0]).png"
+            if (Test-Path -LiteralPath $pf) {
+                $pb = [JvCollector]::SanitizePortraitPng($pf, $ps[1], $ps[2])
+                if ($null -ne $pb) { [void](New-Item -ItemType Directory -Path $pOut -Force); [System.IO.File]::WriteAllBytes((Join-Path $pOut "$($ps[0]).png"), $pb); $counts.portraits_saved++ }
+            }
+        }
+    }
 
     # Write manifest.json
     $manifest = [ordered]@{

@@ -2,6 +2,8 @@ const MAX_ZIP_BYTES = 15 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 200;
 const MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_PORTRAIT_BYTES = 256 * 1024;
+const AVATAR_PATH_RE = /^\/avatar\/([0-9a-f]{12})\/([huf])\.(webp|png)$/;
 const ALLOWED_COLLECTOR_VERSIONS = new Set(["1.0", "1.1", "1.2"]);
 const STEAM_ID_RE = /^7656119\d{10}$/;
 const DISPATCH_STATE_KEY = "meta/dispatch_state.json";
@@ -92,7 +94,7 @@ function isAllowedZipPath(rawName, uncompSize) {
   if (parts.some(p => p === "..")) return null;
   if (norm.endsWith("/")) {
     if (uncompSize !== 0) return null;
-    if (/^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays)\/$/.test(norm)) {
+    if (/^(?:data(?:\/flagged)?|save_backups(?:\/[^/]+)*|replays|portraits)\/$/.test(norm)) {
       return { norm, kind: "dir" };
     }
     return null;
@@ -100,6 +102,9 @@ function isAllowedZipPath(rawName, uncompSize) {
   if (parts.some(p => !p)) return null;
   if (norm === "manifest.json") return { norm, kind: "manifest" };
   if (norm === "replays/vbr_replays.json") return { norm, kind: "replays" };
+  if (/^portraits\/(?:head|upper|full)\.(?:webp|png)$/.test(norm)) {
+    return (uncompSize > 0 && uncompSize <= MAX_PORTRAIT_BYTES) ? { norm, kind: "portrait" } : null;
+  }
   if (/^data\/(?:flagged\/)?profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
   if (/^save_backups\/(?:[^/]+\/)*profiles[^/]*\.json(?:\.[^/]+)?$/i.test(norm)) return { norm, kind: "profile" };
   return null;
@@ -206,6 +211,7 @@ export async function inspectZip(bytes, nowMs = Date.now()) {
   let totalUncompressed = 0;
   let hasProfile = false;
   let hasReplays = false;
+  let portraitCount = 0;
   let manifestEntry = null;
 
   for (let idx = 0; idx < totalEntries; idx++) {
@@ -260,6 +266,7 @@ export async function inspectZip(bytes, nowMs = Date.now()) {
 
     if (allowed.kind === "profile") hasProfile = true;
     else if (allowed.kind === "replays") hasReplays = true;
+    else if (allowed.kind === "portrait") portraitCount += 1;
     else if (allowed.kind === "manifest") {
       manifestEntry = { method, compSize, uncompSize, dataStart: lh.dataStart };
     }
@@ -331,7 +338,7 @@ export async function inspectZip(bytes, nowMs = Date.now()) {
   if (profileCount > 0 && !hasProfile) return { error: "manifest.counts reports profiles missing from ZIP" };
   if (replayCount > 0 && !hasReplays) return { error: "manifest.counts reports replays missing from ZIP" };
 
-  return { collectorVersion, playerSid: m.player_sid, playerName: pname, profileCount, replayCount };
+  return { collectorVersion, playerSid: m.player_sid, playerName: pname, profileCount, replayCount, portraitCount };
 }
 
 async function sha256Hex(bytes) {
@@ -342,8 +349,9 @@ async function sha256Hex(bytes) {
 async function notifyDiscord(env, info) {
   if (!env.DISCORD_WEBHOOK_URL) return;
   const safeName = info.playerName.replace(/[\r\n`@]/g, " ").slice(0, 60);
+  const pNote = info.portraitCount > 0 ? `, ${info.portraitCount} portrait${info.portraitCount === 1 ? "" : "s"}` : "";
   const msg = `New JVB upload from **${safeName}** (…${info.playerSid.slice(-4)}, v${info.collectorVersion}): `
-    + `${info.replayCount} replays, ${info.profileCount} profiles (${(info.bytes / 1024).toFixed(1)} KB zip) -> \`${info.key}\``;
+    + `${info.replayCount} replays, ${info.profileCount} profiles${pNote} (${(info.bytes / 1024).toFixed(1)} KB zip) -> \`${info.key}\``;
   try {
     const res = await fetch(env.DISCORD_WEBHOOK_URL, {
       method: "POST",
@@ -512,10 +520,55 @@ export async function runScheduledCheck(env, fetchImpl = fetch, nowMs = Date.now
   return { checked: true, pending: true, triggered: dispatch.triggered, reason };
 }
 
+async function serveAvatar(req, env, ctx, match) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { "Allow": "GET, HEAD" } });
+  }
+  const [, id, crop, ext] = match;
+  const r2Key = `avatars/${id}/${crop}.${ext}`;
+  const cache = typeof caches !== "undefined" && caches && caches.default ? caches.default : null;
+  const cacheReq = cache ? new Request(req.url, { method: "GET" }) : null;
+  if (cache && req.method === "GET") {
+    const hit = await cache.match(cacheReq);
+    if (hit) return hit;
+  }
+  if (!env || !env.UPLOADS || typeof env.UPLOADS.get !== "function") {
+    return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
+  const obj = req.method === "HEAD" && typeof env.UPLOADS.head === "function"
+    ? await env.UPLOADS.head(r2Key)
+    : await env.UPLOADS.get(r2Key);
+  if (!obj) {
+    return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=60" } });
+  }
+  const headers = {
+    "Content-Type": ext === "webp" ? "image/webp" : "image/png",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": "inline",
+    "Access-Control-Allow-Origin": "*",
+    ...(obj.httpEtag ? { "ETag": obj.httpEtag } : (obj.etag ? { "ETag": obj.etag } : {}))
+  };
+  if (req.method === "HEAD") return new Response(null, { status: 200, headers });
+  const body = obj.body !== undefined ? obj.body : await obj.arrayBuffer();
+  const res = new Response(body, { status: 200, headers });
+  if (cache && cacheReq) {
+    const putP = cache.put(cacheReq, res.clone()).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putP);
+  }
+  return res;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const origin = req.headers.get("Origin");
     try {
+      const path = new URL(req.url).pathname;
+      const avatarMatch = AVATAR_PATH_RE.exec(path);
+      if (avatarMatch) {
+        return await serveAvatar(req, env, ctx, avatarMatch);
+      }
+
       const allowedOrigins = getAllowedOrigins(env);
       const originAllowed = Boolean(origin && allowedOrigins.includes(origin));
       if (origin && !originAllowed) {
@@ -523,7 +576,6 @@ export default {
         return jsonRes({ ok: false, error: "Origin not allowed" }, 403, env, origin);
       }
 
-      const path = new URL(req.url).pathname;
       if (req.method === "OPTIONS" && path === "/upload") {
         return new Response(null, { status: 204, headers: corsHeaders(env, origin) });
       }

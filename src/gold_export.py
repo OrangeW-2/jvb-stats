@@ -25,6 +25,7 @@ CSS_FILES: tuple[str, ...] = (
     "app_base.css",
     "app_simple.css",
     "app_badges.css",
+    "app_portraits.css",
     "app_tour.css",
     "app_match_modal.css",
 )
@@ -33,12 +34,14 @@ UPLOAD_JS_FILES: tuple[str, ...] = (
     "app_vbr_inflate.js",
     "app_vbr_frames.js",
     "app_vbr_parser.js",
+    "app_upload_portraits.js",
     "app_upload.js",
 )
 
 CORE_JS_FILES: tuple[str, ...] = (
     "app_state.js",
     "app_core.js",
+    "app_portraits.js",
     "app_roles.js",
     "app_extra.js",
     "app_views.js",
@@ -111,6 +114,7 @@ SUMMARY_PASSTHROUGH_KEYS: tuple[str, ...] = (
     "specialists",
     "supporters",
     "contributors",
+    "portraits",
 )
 
 _THEME_INIT_JS = (
@@ -127,7 +131,7 @@ _CSP_SPLIT = (
     'style-src \'self\' \'unsafe-inline\' https://fonts.googleapis.com; '
     'font-src https://fonts.gstatic.com; '
     'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
-    'img-src \'self\' data:; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
+    'img-src \'self\' data: https://jvb-upload.jvb-stats.workers.dev; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
 )
 
 _CSP_INLINE = (
@@ -137,7 +141,7 @@ _CSP_INLINE = (
     'style-src \'unsafe-inline\' https://fonts.googleapis.com; '
     'font-src https://fonts.gstatic.com; '
     'connect-src \'self\' https://jvb-upload.jvb-stats.workers.dev; '
-    'img-src \'self\' data:; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
+    'img-src \'self\' data: https://jvb-upload.jvb-stats.workers.dev; manifest-src \'self\'; base-uri \'none\'; form-action \'none\';" />'
 )
 
 _SPLIT_PREAMBLE_JS = """(async function () {
@@ -253,10 +257,12 @@ def _compute_data_ver(
     mmr_players: list[list[Any]],
     supporters: dict[str, Any] | None = None,
     contributors: dict[str, Any] | None = None,
+    portraits: dict[str, Any] | None = None,
 ) -> str:
     last_ts = str(matches[-1][0]) if matches else ""
     sup_sig = json.dumps(supporters, sort_keys=True, separators=(",", ":")) if supporters else ""
     con_sig = json.dumps(contributors, sort_keys=True, separators=(",", ":")) if contributors else ""
+    por_sig = json.dumps(portraits, sort_keys=True, separators=(",", ":")) if portraits else ""
     sig = "|".join([
         str(meta.get("generated_utc", "")),
         str(len(matches)),
@@ -267,6 +273,7 @@ def _compute_data_ver(
         last_ts,
         sup_sig,
         con_sig,
+        por_sig,
     ])
     return hashlib.sha256(sig.encode("utf-8")).hexdigest()[:10]
 
@@ -359,16 +366,27 @@ def _precompute_player_history(
     return peak_elo, low_elo, cur_streak, longest_win, timelines, perfs
 
 
+def _replace_dir_retry(src: pathlib.Path, dst: pathlib.Path) -> None:
+    for attempt in range(6):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _swap_dir(staged_dir: pathlib.Path, target_dir: pathlib.Path, backup_dir: pathlib.Path) -> None:
     """Replace target_dir with staged_dir safely, restoring backup_dir on failure."""
     had_target = target_dir.exists()
     if had_target:
-        target_dir.replace(backup_dir)
+        _replace_dir_retry(target_dir, backup_dir)
     try:
-        staged_dir.replace(target_dir)
+        _replace_dir_retry(staged_dir, target_dir)
     except Exception:
         if had_target and backup_dir.exists() and not target_dir.exists():
-            backup_dir.replace(target_dir)
+            _replace_dir_retry(backup_dir, target_dir)
         raise
     if had_target and backup_dir.exists():
         shutil.rmtree(backup_dir)
@@ -580,7 +598,7 @@ def export_site(
     t_ge_hist = time.perf_counter()
 
     data_ver = _compute_data_ver(
-        bundle["meta"], matches, mmr_players, bundle.get("supporters"), bundle.get("contributors")
+        bundle["meta"], matches, mmr_players, bundle.get("supporters"), bundle.get("contributors"), bundle.get("portraits")
     )
     summary_meta = dict(bundle["meta"])
     summary_meta.update({

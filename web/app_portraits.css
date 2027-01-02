@@ -1,0 +1,154 @@
+    /* PLAYER CHARACTER PORTRAITS (FLAT R2 WEBP/PNG) */
+    .sk-guard {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      pointer-events: none;
+    }
+    .sk-guard.is-broken { display: none !important; }
+    .sk-img {
+      display: block;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-user-drag: none;
+      pointer-events: none;
+    }
+
+    /* Inline head chip (leaderboards, role leaders, search, match recap, duos) */
+    .sk-head-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 9999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      flex-shrink: 0;
+      vertical-align: middle;
+    }
+    .sk-head-chip .sk-img { width: 100%; height: 100%; object-fit: contain; }
+    .sk-head-chip.is-sm { width: 22px; height: 22px; }
+    .sk-head-chip.is-xs { width: 20px; height: 20px; }
+
+    /* Top navbar pinned profile pill head icon */
+    .sk-nav-head {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 9999px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--surface-subtle);
+      border: 1px solid var(--line);
+    }
+    .sk-nav-head .sk-img { width: 100%; height: 100%; object-fit: contain; }
+
+    /* Player Card & Pinned Home Hero: desktop full cutout + mobile upper badge */
+    @media (min-width: 820px) {
+      .pc-hero.has-portrait-full {
+        grid-template-columns: minmax(0, 1.08fr) auto minmax(260px, 0.9fr);
+        gap: 16px;
+      }
+    }
+    .sk-hero-full {
+      display: none;
+      position: relative;
+      z-index: 1;
+      align-items: flex-end;
+      justify-content: center;
+      align-self: stretch;
+      margin: -12px 0 -18px;
+      padding: 0 2px;
+    }
+    @media (min-width: 820px) {
+      .pc-hero.has-portrait-full .sk-hero-full { display: flex; }
+      .pc-hero.has-portrait-full .sk-hero-upper.is-mobile-only { display: none; }
+    }
+    .sk-hero-full .sk-img {
+      height: 174px;
+      width: auto;
+      max-width: 148px;
+      object-fit: contain;
+      object-position: bottom center;
+      filter: drop-shadow(0 4px 8px rgba(17, 24, 39, 0.18));
+    }
+    .sk-hero-upper {
+      display: inline-flex;
+      align-items: flex-end;
+      justify-content: center;
+      width: 58px;
+      height: 58px;
+      border-radius: 14px;
+      background: var(--surface-subtle);
+      border: 1.5px solid var(--line);
+      overflow: hidden;
+      flex-shrink: 0;
+      padding: 2px 2px 0;
+    }
+    .sk-hero-upper .sk-img { width: 100%; height: 100%; object-fit: contain; object-position: bottom center; }
+
+    /* Home #1 spotlight cards & Head-to-Head side cards (upper cutout) */
+    .s-hero-card.has-portrait,
+    .s-kpi-card.has-portrait {
+      position: relative;
+      overflow: hidden;
+      padding-right: 88px;
+    }
+    .s-hero-card.has-portrait > :not(.sk-upper-cutout):not(.vb-wm),
+    .s-kpi-card.has-portrait > :not(.sk-upper-cutout),
+    .s-h2h-side.has-portrait > :not(.sk-upper-cutout) {
+      position: relative;
+      z-index: 2;
+    }
+    .sk-upper-cutout {
+      position: absolute;
+      right: 4px;
+      bottom: 0;
+      z-index: 1;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-end;
+    }
+    .sk-kpi-upper .sk-img {
+      width: 82px;
+      height: 82px;
+      object-fit: contain;
+      object-position: bottom right;
+      filter: drop-shadow(0 2px 5px rgba(17, 24, 39, 0.16));
+    }
+    .s-h2h-side.has-portrait {
+      position: relative;
+      overflow: hidden;
+      padding-right: 106px;
+    }
+    .sk-h2h-upper .sk-img {
+      width: 96px;
+      height: 96px;
+      object-fit: contain;
+      object-position: bottom right;
+      filter: drop-shadow(0 2px 5px rgba(17, 24, 39, 0.16));
+    }
+
+    /* Upload modal portrait opt-in checkbox row */
+    .upload-opt-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--line);
+      font-size: var(--text-sm);
+      cursor: pointer;
+      line-height: 1.35;
+    }
+    .upload-opt-row input[type="checkbox"] {
+      margin-top: 2px;
+      flex-shrink: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }

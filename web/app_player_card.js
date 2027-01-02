@@ -165,8 +165,9 @@
     if (!pick.length) return "";
     return `<div class="s-standout-grid">${pick.map(x => {
       const nm = safeName(x.r[0], "");
+      const pChip = x.r[1] >= 0 && typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(x.r[1], "is-xs") : "";
       return `<div><span class="muted">${esc(x.lbl)}:</span> ${x.r[1] >= 0
-        ? `<button type="button" class="quick-link" data-open-mmr="${x.r[1]}">${esc(nm)}</button>`
+        ? `<button type="button" class="quick-link" data-open-mmr="${x.r[1]}">${esc(nm)}</button>${pChip}`
         : `<b>${esc(nm)}</b>`} <span class="muted">(${esc(x.txt)})</span></div>`;
     }).join("")}</div>`;
   }
@@ -314,13 +315,19 @@
       const sp = ROLE_STORE.spiker.byKey.get(key), st = ROLE_STORE.setter.byKey.get(key), lb = ROLE_STORE.libero.byKey.get(key);
       const roleLbl = pcRoleSummaryLabel(sp, st, lb);
       const ptsG = pcPtsPerGame(pbp);
+      const pUpper = typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(null, pbp, true) : "";
       return `<div class="pc-banner-left">
         <div class="pc-identity">
-          <div class="pc-banner-top-row">
-            <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${supporterPillHtml(isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
-            ${headerActionsHtml || ""}
+          <div class="pc-banner-id">
+            ${pUpper}
+            <div style="min-width:0;flex:1;">
+              <div class="pc-banner-top-row">
+                <div class="pc-name-row"><h2 class="pc-name">${esc(pbp.name)}</h2>${supporterPillHtml(isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pbp))}${dupTagHtml(_pcPbpDups, pbp)}${roleTagsHtml(badges)}</div>
+                ${headerActionsHtml || ""}
+              </div>
+              <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
+            </div>
           </div>
-          <div class="pc-tier-sub tabnum">${vpmRank ? `#${vpmRank} vpm · ` : ""}${pbp.rallies.toLocaleString()} rallies${roleLbl ? ` · ${esc(roleLbl)}` : ""}</div>
         </div>
         <div class="pc-banner-kpis">
           <div class="pc-bkpi"><b class="tabnum ${pbp.vpm >= 0 ? "pos" : "neg"}">${esc(fmt(pbp.vpm, 1, true))}</b><span>impact</span></div>
@@ -354,10 +361,11 @@
     const gamesSub = rankedCount ? `${rankedCount} ranked` : "matches";
     const metaParts = [rankInfo ? esc(rankInfo.label) : "", `<span class="pc-banner-mmr tabnum">${Math.round(pl.bt_mmr).toLocaleString()}</span>`, `#${pl.rank} overall`];
     if (roleLbl) metaParts.push(esc(roleLbl));
+    const pUpper = typeof portraitHeroUpperHtml === "function" ? portraitHeroUpperHtml(pl, pbp, false) : "";
     return `<div class="pc-banner-left">
       <div class="pc-identity">
         <div class="pc-banner-id">
-          ${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
+          ${pUpper}${rankInfo ? pcRankEmblemImg(rankInfo, 40) : ""}
           <div style="min-width:0;flex:1;">
             <div class="pc-banner-top-row">
               <div class="pc-name-row"><h2 class="pc-name">${esc(pl.name)}</h2>${supporterPillHtml(isSupporterRow(pl) || isSupporterRow(pbp))}${contributorPillHtml(contribUploadCount(pl) || contribUploadCount(pbp))}${dupTagHtml(_pcMmrDups, pl)}${roleTagsHtml(badges)}</div>
@@ -390,9 +398,11 @@
 
     const heroEl = document.getElementById("pc-hero");
     const pbpSup = isSupporterRow(pbp);
+    const fullHtml = typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(null, pbp, true) : "";
     heroEl.classList.toggle("is-supporter", pbpSup);
     heroEl.classList.toggle("is-contributor", !pbpSup && isContributorRow(pbp));
-    heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(null, pbp, true, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
+    heroEl.classList.toggle("has-portrait-full", Boolean(fullHtml));
+    heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(null, pbp, true, "")}${fullHtml}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(null, pbp, true);
     const bodyEl = document.getElementById("pc-body");
@@ -508,9 +518,11 @@
 
     const heroEl = document.getElementById("pc-hero");
     const plSup = isSupporterRow(pl) || isSupporterRow(pbp);
+    const fullHtml = typeof portraitHeroFullHtml === "function" ? portraitHeroFullHtml(pl, pbp, false) : "";
     heroEl.classList.toggle("is-supporter", plSup);
     heroEl.classList.toggle("is-contributor", !plSup && (isContributorRow(pl) || isContributorRow(pbp)));
-    heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(pl, pbp, false, "")}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
+    heroEl.classList.toggle("has-portrait-full", Boolean(fullHtml));
+    heroEl.innerHTML = `${VB_WATERMARK_SVG}${pcBannerLeftHtml(pl, pbp, false, "")}${fullHtml}<div id="pc-banner-chart" class="pc-chart-card"></div>`;
 
     if (typeof renderPlayerPinAndMovement === "function") renderPlayerPinAndMovement(pl, pbp, false);
     const bodyEl = document.getElementById("pc-body");
@@ -669,9 +681,10 @@
         ? `<p class="muted">No shared matches recorded yet.</p>`
         : `<div class="s-row-list">${arr.map(x => {
             const w = isOpp ? x.vw : x.ww, l = isOpp ? x.vl : x.wl, tot = w + l, pct = Math.round(100 * w / tot);
+            const pChip = typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(x.idx, "is-sm") : "";
             return `<button type="button" class="s-row" data-open-mmr="${x.idx}">
               <div class="s-row-left">
-                <div class="s-row-main"><span class="s-row-title">${esc(x.name)}</span><span class="s-row-sub">${tot} games ${isOpp ? "against" : "together"} · ${Math.round(x.bt_mmr)} mmr</span></div>
+                <div class="s-row-main"><div class="s-row-title-line"><span class="s-row-title">${esc(x.name)}</span>${pChip}</div><span class="s-row-sub">${tot} games ${isOpp ? "against" : "together"} · ${Math.round(x.bt_mmr)} mmr</span></div>
               </div>
               <div class="s-row-right">
                 <span class="s-row-val ${pct >= 50 ? "pos" : "neg"}">${w}-${l} (${pct}%)</span>

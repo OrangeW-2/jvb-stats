@@ -9,14 +9,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const vbrInflateSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_inflate.js"), "utf8");
 const vbrFramesSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_frames.js"), "utf8");
 const vbrParserSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_vbr_parser.js"), "utf8");
+const uploadPortraitsSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_upload_portraits.js"), "utf8");
 const uploadSrc = fs.readFileSync(path.resolve(__dirname, "../web/app_upload.js"), "utf8");
 
 function loadUploadApi() {
   delete globalThis.__jvbVbrInflate;
   delete globalThis.__jvbVbrFrames;
   delete globalThis.__jvbVbrParser;
+  delete globalThis.__jvbUploadPortraits;
   delete globalThis.__jvbUploadApi;
-  const loader = new Function("document", `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadSrc}`);
+  const loader = new Function("document", `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadPortraitsSrc}\n${uploadSrc}`);
   loader(undefined);
   assert.ok(globalThis.__jvbUploadApi, "Expected __jvbUploadApi to be populated when document is undefined");
   return globalThis.__jvbUploadApi;
@@ -647,7 +649,7 @@ test("split upload bundle copy-path buttons and copyText fallbacks work across b
     };
     try {
       const splitLoader = new Function("document", "window",
-        `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadSrc}`);
+        `"use strict";\n${vbrInflateSrc}\n${vbrFramesSrc}\n${vbrParserSrc}\n${uploadPortraitsSrc}\n${uploadSrc}`);
       splitLoader(mockDoc, {});
       byId.get("upload-copy-path").click();
       byId.get("upload-copy-deck-path").click();
@@ -658,4 +660,31 @@ test("split upload bundle copy-path buttons and copyText fallbacks work across b
     assert.equal(copiedTexts[0], "%APPDATA%\\Godot\\app_userdata\\volleyball");
     assert.match(copiedTexts[1], /compatdata\/5037200\/.*\/volleyball$/);
   }
+});
+
+test("validateRawZipBytes accepts valid portraits/*.webp|png and parsePngDims validates headers", async () => {
+  const pm = globalThis.__jvbUploadPortraits;
+  assert.ok(pm);
+  const pngHdr = new Uint8Array(26);
+  pngHdr.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 0);
+  const dv = new DataView(pngHdr.buffer);
+  dv.setUint32(16, 480, false);
+  dv.setUint32(20, 620, false);
+  pngHdr[25] = 6;
+  assert.deepEqual(pm.parsePngDims(pngHdr), { w: 480, h: 620, colorType: 6 });
+
+  const zipOk = await api.buildZipBytes([
+    { name: "manifest.json", data: JSON.stringify({ collector_version: "1.2" }) },
+    { name: "data/profiles.json", data: "{}" },
+    { name: "portraits/head.webp", data: new Uint8Array(40) },
+    { name: "portraits/full.png", data: new Uint8Array(40) }
+  ]);
+  assert.equal(api.validateRawZipBytes(zipOk).ok, true);
+
+  const zipBad = await api.buildZipBytes([
+    { name: "manifest.json", data: JSON.stringify({ collector_version: "1.2" }) },
+    { name: "data/profiles.json", data: "{}" },
+    { name: "portraits/head.gif", data: new Uint8Array(40) }
+  ]);
+  assert.equal(api.validateRawZipBytes(zipBad).ok, false);
 });

@@ -579,14 +579,15 @@
       mainSearchResults.classList.remove("hidden"); mainSearchInput.setAttribute("aria-expanded", "true"); return;
     }
     searchShown = matches.slice(0, 12);
-    const ddOpt = (idx, left, right) => `<button type="button" id="main-search-opt-${idx}" role="option" aria-selected="false" class="dd-item" data-ri="${idx}"><span>${left}</span><span class="tabnum muted">${right}</span></button>`;
+    const ddOpt = (idx, left, right) => `<button type="button" id="main-search-opt-${idx}" role="option" aria-selected="false" class="dd-item" data-ri="${idx}"><span class="row" style="gap:6px;min-width:0;">${left}</span><span class="tabnum muted">${right}</span></button>`;
+    const sChip = tgt => typeof portraitHeadChipHtml === "function" ? portraitHeadChipHtml(tgt, "is-xs") : "";
     mainSearchResults.innerHTML = searchShown.map((it, idx) => {
       if (isSimple) {
-        if (it.mmr) { const m = it.mmr; return ddOpt(idx, `<b>${esc(m.name)}</b> <span class="muted">${esc(m.id)}</span>`, `Rating <b style="color:var(--ink)">${Math.round(m.bt_mmr).toLocaleString()}</b> (#${m.rank}) · ${m.w}-${m.l} (${Math.round(m.win_pct)}% wins)`); }
-        const p = it.pbp; return ddOpt(idx, `<b>${esc(p.name)}</b> <span class="muted">${esc(p.id)}</span>`, `${p.rallies.toLocaleString()} tracked rallies`);
+        if (it.mmr) { const m = it.mmr; return ddOpt(idx, `<b>${esc(m.name)}</b>${sChip(m)} <span class="muted">${esc(m.id)}</span>`, `Rating <b style="color:var(--ink)">${Math.round(m.bt_mmr).toLocaleString()}</b> (#${m.rank}) · ${m.w}-${m.l} (${Math.round(m.win_pct)}% wins)`); }
+        const p = it.pbp; return ddOpt(idx, `<b>${esc(p.name)}</b>${sChip(p)} <span class="muted">${esc(p.id)}</span>`, `${p.rallies.toLocaleString()} tracked rallies`);
       }
-      if (it.kind === "pbp") { const p = it.pbp; return ddOpt(idx, `<b>${esc(p.name)}</b> <span class="muted">${esc(p.id)} · ${ARCH_NAMES[p.arch]}</span>`, `VPM <b style="color:var(--ink)">${fmt(p.vpm, 2, true)}</b> · V-Eff <b>${fmt(p.v_eff, 2, true)}</b> · RAPM <b>${fmt(p.rapm, 2, true)}</b> · ${p.rallies}R`); }
-      const m = it.mmr; return ddOpt(idx, `<b>${esc(m.name)}</b> <span class="muted">${esc(m.id)} · MMR only</span>`, `BT MMR <b style="color:var(--ink)">${fmt(m.bt_mmr, 1)}</b> (#${m.rank}) · ${m.w}-${m.l} (${m.gp} GP)`);
+      if (it.kind === "pbp") { const p = it.pbp; return ddOpt(idx, `<b>${esc(p.name)}</b>${sChip(p)} <span class="muted">${esc(p.id)} · ${ARCH_NAMES[p.arch]}</span>`, `VPM <b style="color:var(--ink)">${fmt(p.vpm, 2, true)}</b> · V-Eff <b>${fmt(p.v_eff, 2, true)}</b> · RAPM <b>${fmt(p.rapm, 2, true)}</b> · ${p.rallies}R`); }
+      const m = it.mmr; return ddOpt(idx, `<b>${esc(m.name)}</b>${sChip(m)} <span class="muted">${esc(m.id)} · MMR only</span>`, `BT MMR <b style="color:var(--ink)">${fmt(m.bt_mmr, 1)}</b> (#${m.rank}) · ${m.w}-${m.l} (${m.gp} GP)`);
     }).join("");
     mainSearchResults.classList.remove("hidden"); mainSearchInput.setAttribute("aria-expanded", "true");
   }

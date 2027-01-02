@@ -24,6 +24,7 @@ import pbp_arrays  # noqa: E402
 import pbp_model  # noqa: E402
 import role_fast  # noqa: E402
 import player_history  # noqa: E402
+import portraits  # noqa: E402
 import r2_sync  # noqa: E402
 import sanitize  # noqa: E402
 
@@ -851,6 +852,7 @@ def build_site(
         all_uploads = _uploads_fut.result()
         recent_uploads = all_uploads[-30:]
         contributors = em.compute_contributors(all_uploads, mmr_objs, pbp_res["pbp_rows"], min_uploads=15)
+        portraits_data = portraits.build_portraits_export(db_path, mmr_objs, pbp_res["pbp_rows"])
         t_roles = time.perf_counter()
 
         bundle = {
@@ -874,7 +876,7 @@ def build_site(
             "markov_kinds": pbp_res["markov_kinds"], "markov_states": pbp_res["markov_states"],
             "cv_bench": pbp_res["cv_bench"], "bpm_weights": box_res["weights"], "reliability": pbp_res["reliability"],
             "roles": roles_res, "specialists": spec_res, "match_grades": match_grades,
-            "supporters": supporters, "contributors": contributors,
+            "supporters": supporters, "contributors": contributors, "portraits": portraits_data,
             "_mmr_hist": mmr_hist, "_pbp_hist": pbp_only_hist,
             "_mmr_t14": mmr_t14, "_pbp_t14": pbp_only_t14,
             "_player_radars": player_radars,
